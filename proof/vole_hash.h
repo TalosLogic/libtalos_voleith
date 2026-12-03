@@ -45,4 +45,75 @@
 void voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
                        size_t ell, unsigned int lambda);
 
+/*
+ * VOLEHash-CRT (FAEST v3, spec Section 4.2.3): the four-output F2^lambda-linear
+ * universal hash used by the v3 KOS consistency check (spec Section 6 / 10.6).
+ *
+ * Input is two field-element arrays: x0 of `n0` elements (the hashed data) and
+ * x1 of exactly 4 elements (the hiding blinders), each element lambda/8 bytes.
+ * Output `out` is 4 lambda-bit elements (4 * lambda/8 bytes).
+ *
+ * Keys come from chall1 (8*lambda + 64 bits = 8*(lambda/8) + 8 bytes):
+ *   sd = s0 | s1 | s2 | s3 | s4 | r0 | r1 | r2 | r3
+ * with s0..s3, r0..r3 in F2^lambda (lambda/8 bytes each) and s4 in F2^64
+ * (8 bytes).  This byte order is the module's own; the byte-exact match to
+ * faest-ref's chall1 parse is pinned later with the v3 KATs.
+ *
+ *   y_j   = Horner_{F2^lambda}(x0, s_j)   for j in [0..5)   (chunk 0 = top power)
+ *           (s4 is a 64-bit-valued F2^lambda element, high bits zero; the
+ *            evaluation stays in F2^lambda, so VOLEHash is F2^lambda-linear)
+ *   out_i = r_i * y_0 + y_{i+1} + x1[i]   for i in [0..4)
+ *
+ * out is lambda-linear in (x0, x1): VOLEHash(V + Delta*u) = VOLEHash(V) +
+ * Delta*VOLEHash(u), which is what lets the verifier form
+ * D = e~Q + Delta*e~u = e~V for an honest prover.
+ */
+void voleith_vole_hash_crt(uint8_t *out, const uint8_t *sd, const uint8_t *x0,
+                           size_t n0, const uint8_t *x1, unsigned int lambda);
+
+/*
+ * v3 KOS consistency-check assembly (spec Section 6, analyzed Section 10.6).
+ *
+ * Runs the committed CRT VOLE through the four-output VOLEHash above.  The
+ * hashed data x0 is the ell witness rows followed by the first nmask-4 masks
+ * (spec Cor 10.27 / Fig 8.2 lines 8-13: x0 = (rows, mask_0..mask_{dzk-2}),
+ * dzk-1 = nmask-4 of them, the masks that also ride the QuickSilver response);
+ * the four hiding blinders x1 are the last four of the nmask CRT masks.
+ * Because VOLEHash is F2^lambda-linear and the committed VOLE
+ * satisfies Q = V + Delta*u (rows) and qbar = vbar + Delta*ubar (masks), the
+ * digests satisfy e~Q = e~V + Delta*e~u, so the verifier's
+ *   D := e~Q + Delta*e~u
+ * equals the prover's e~V exactly when the committed VOLE is consistent.  The
+ * prover transmits e~u; e~u and e~V (= D on the verifier) then bind into
+ * chall2 on each side.
+ *
+ * Which four masks and the exact chall1 byte order are the module's own for
+ * now (see voleith_vole_hash_crt); they get pinned byte-exactly with the v3
+ * KATs.  The linearity the check relies on is independent of both choices.
+ *
+ * All field elements are lambda/8 bytes.  nmask must be >= 4.  Return 0 on
+ * success, -1 on bad argument / allocation failure.
+ */
+
+/* Prover side: e~u (4 elts) from (u, ubar) and e~V (4 elts) from (V, vbar).
+ * u is ceil(ell/8) witness bits; each bit j is lifted to the F2^lambda element
+ * 0 or 1.  V is ell row pointers (CRT-lifted tags).  x0 appends ubar/vbar[0..
+ * nmask-4); the blinders x1 are ubar/vbar[nmask-4..nmask).  eu and eV are
+ * 4*lambda/8 bytes each. */
+int voleith_vole_check_prove_crt(uint8_t *eu, uint8_t *eV, const uint8_t *sd,
+                                 const uint8_t *u, const uint8_t *const *V,
+                                 size_t ell, const uint8_t *ubar,
+                                 const uint8_t *vbar, unsigned int nmask,
+                                 unsigned int lambda);
+
+/* Verifier side: e~Q from (Q, qbar) with x0 appending qbar[0..nmask-4) and the
+ * blinders x1 = qbar[nmask-4..nmask), then D = e~Q + Delta*e~u.  Q is ell row
+ * pointers (CRT-lifted q-tags); delta is the lambda-bit Delta; eu is the
+ * prover's transmitted e~u (4 elts).  D is 4*lambda/8 bytes. */
+int voleith_vole_check_verify_crt(uint8_t *D, const uint8_t *sd,
+                                  const uint8_t *const *Q, size_t ell,
+                                  const uint8_t *qbar, unsigned int nmask,
+                                  const uint8_t *delta, const uint8_t *eu,
+                                  unsigned int lambda);
+
 #endif /* VOLEITH_VOLE_HASH_H */

@@ -37,6 +37,7 @@
 #include "gf16_prover_internal.h"
 #include "gf16_circuit.h"
 #include "qs_degree.h"
+#include "qs_bitness.h"
 #include "../core/field.h"
 #include "../core/field16.h"
 #include "../core/util.h"
@@ -906,16 +907,21 @@ typedef struct {
     uint8_t tag_a[32], tag_b[32], tag_c[32];
     uint8_t emb_a[32], emb_b[32], emb_c[32];
     uint8_t v0[32], v1[32], v2[32];
-    uint8_t prod[32];
+    uint8_t prod[32], acc[32];
     uint8_t tmp1[32], tmp2[32];
 } gf16p_accum_scratch_t;
 
-/* One MUL gate check (output wire w).  Byte-identical to the inline Step-4. */
+/* One MUL gate check (output wire w).
+ *
+ * value-form (zero_form == 0): q_a*q_b + q_c, top v2 = embed(val_a*val_b).
+ * v3 zero-form (zero_form != 0): output folded up one degree (q_a*q_b +
+ * Delta*q_c), top v2 = embed(a*b) + emb_c = 0 for a valid gate, dropped from
+ * the opening (design doc 3c). */
 static void
 gf16p_accumulate_mul(gf16p_zk_hash_3_ctx *hasher, const gf16_wire_entry_t *e,
                      gf16_wire_id w, const uint8_t *bit_tags,
                      const voleith_gf16_t *wire_vals, unsigned int lambda,
-                     unsigned int nb, const uint8_t *beta,
+                     unsigned int nb, const uint8_t *beta, int zero_form,
                      gf16p_accum_scratch_t *sc)
 {
     gf16_wire_id wa = e->a, wb = e->b;
@@ -933,16 +939,25 @@ gf16p_accumulate_mul(gf16p_zk_hash_3_ctx *hasher, const gf16_wire_entry_t *e,
     gf16p_embed(sc->emb_b, val_b, lambda);
     gf16p_embed(sc->emb_c, val_c, lambda);
 
-    gf16p_gf_mul(sc->prod, sc->tag_a, sc->tag_b, lambda);
-    for (unsigned int k = 0; k < nb; k++)
-        sc->v0[k] = sc->prod[k] ^ sc->tag_c[k];
-
+    gf16p_gf_mul(sc->prod, sc->tag_a, sc->tag_b, lambda); /* tag_a*tag_b */
     gf16p_gf_mul(sc->v1, sc->tag_a, sc->emb_b, lambda);
-    gf16p_gf_mul(sc->prod, sc->tag_b, sc->emb_a, lambda);
-    for (unsigned int k = 0; k < nb; k++)
-        sc->v1[k] ^= sc->prod[k] ^ sc->emb_c[k];
+    gf16p_gf_mul(sc->acc, sc->tag_b, sc->emb_a, lambda);
+    gf16p_embed(sc->v2, voleith_gf16_mul(val_a, val_b),
+                lambda); /* embed(a*b) */
 
-    gf16p_embed(sc->v2, voleith_gf16_mul(val_a, val_b), lambda);
+    if (zero_form) {
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v0[k] = sc->prod[k];
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v1[k] ^= sc->acc[k] ^ sc->tag_c[k];
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v2[k] ^= sc->emb_c[k];
+    } else {
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v0[k] = sc->prod[k] ^ sc->tag_c[k];
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v1[k] ^= sc->acc[k] ^ sc->emb_c[k];
+    }
 
     const uint8_t *vv[3] = {sc->v0, sc->v1, sc->v2};
     gf16p_zk_hash_3_update(hasher, vv, 3, sc->tmp1, sc->tmp2);
@@ -955,7 +970,8 @@ gf16p_accumulate_constraint(gf16p_zk_hash_3_ctx *hasher,
                             const uint8_t *bit_tags,
                             const voleith_gf16_t *wire_vals,
                             unsigned int lambda, unsigned int nb,
-                            const uint8_t *beta, gf16p_accum_scratch_t *sc)
+                            const uint8_t *beta, int zero_form,
+                            gf16p_accum_scratch_t *sc)
 {
     switch (c->kind) {
     case GF16_CONSTRAINT_PRODUCT: {
@@ -976,17 +992,27 @@ gf16p_accumulate_constraint(gf16p_zk_hash_3_ctx *hasher,
         gf16p_embed(sc->emb_b, val_b, lambda);
         gf16p_embed(sc->emb_c, val_c, lambda);
 
-        gf16p_gf_mul(sc->prod, sc->tag_a, sc->tag_b, lambda);
-        for (unsigned int k = 0; k < nb; k++)
-            sc->v0[k] = sc->prod[k] ^ sc->tag_c[k];
-
+        gf16p_gf_mul(sc->prod, sc->tag_a, sc->tag_b, lambda); /* tag_a*tag_b */
         gf16p_gf_mul(sc->v1, sc->tag_a, sc->emb_b, lambda);
-        gf16p_gf_mul(sc->prod, sc->tag_b, sc->emb_a, lambda);
-        for (unsigned int k = 0; k < nb; k++)
-            sc->v1[k] ^= sc->prod[k] ^ sc->emb_c[k];
+        gf16p_gf_mul(sc->acc, sc->tag_b, sc->emb_a, lambda);
 
-        /* v2 = embed(val_c): the claimed product value (soundness). */
-        gf16p_embed(sc->v2, val_c, lambda);
+        if (zero_form) {
+            /* v3 zero-form: q_a*q_b + Delta*q_c; top = embed(a*b) + emb_c. */
+            gf16p_embed(sc->v2, voleith_gf16_mul(val_a, val_b), lambda);
+            for (unsigned int k = 0; k < nb; k++)
+                sc->v0[k] = sc->prod[k];
+            for (unsigned int k = 0; k < nb; k++)
+                sc->v1[k] ^= sc->acc[k] ^ sc->tag_c[k];
+            for (unsigned int k = 0; k < nb; k++)
+                sc->v2[k] ^= sc->emb_c[k];
+        } else {
+            for (unsigned int k = 0; k < nb; k++)
+                sc->v0[k] = sc->prod[k] ^ sc->tag_c[k];
+            for (unsigned int k = 0; k < nb; k++)
+                sc->v1[k] ^= sc->acc[k] ^ sc->emb_c[k];
+            /* v2 = embed(val_c): the claimed product value (soundness). */
+            gf16p_embed(sc->v2, val_c, lambda);
+        }
 
         const uint8_t *vv[3] = {sc->v0, sc->v1, sc->v2};
         gf16p_zk_hash_3_update(hasher, vv, 3, sc->tmp1, sc->tmp2);
@@ -1056,6 +1082,7 @@ typedef struct {
     size_t c0, c1, c2;            /* cumulative segment bounds               */
     unsigned int lambda, nb;
     int syn_ref_mode;
+    int zero_form; /* v3: MUL/PRODUCT fold output up one degree (dzk+3) */
 } gf16p_accum_shared_t;
 
 /* Hash one contiguous [g0, g1) sub-range of the canonical item stream. */
@@ -1072,11 +1099,12 @@ gf16p_qs_accum_range(const gf16p_accum_shared_t *sh, size_t blk, size_t g0,
         if (g < sh->c0) {
             gf16_wire_id w = sh->mul_ids[g];
             gf16p_accumulate_mul(h, &sh->wires[w], w, sh->bit_tags,
-                                 sh->wire_vals, lambda, nb, sh->beta, sc);
+                                 sh->wire_vals, lambda, nb, sh->beta,
+                                 sh->zero_form, sc);
         } else if (g < sh->c1) {
             gf16p_accumulate_constraint(h, &sh->constraints[g - sh->c0],
                                         sh->bit_tags, sh->wire_vals, lambda, nb,
-                                        sh->beta, sc);
+                                        sh->beta, sh->zero_form, sc);
         } else if (g < sh->c2) {
             const gf16_lt_entry_t *lt = &sh->lts[g - sh->c1];
             if (gf16p_accumulate_lt(h, lt, sh->lt_bits + lt->bits_off,
@@ -1120,14 +1148,36 @@ voleith_gf16_qs_ellhat(const voleith_gf16_circuit_t *circuit,
     return 2u * ell + ((d + 1u) * lambda + UNIVERSAL_HASH_B_BITS + 7u) / 8u;
 }
 
+size_t
+voleith_gf16_qs_ellhat_params(const voleith_gf16_circuit_t *circuit,
+                              const voleith_params_t *params)
+{
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT) {
+        /* FAEST v3 (spec Fig 6.1): 2*ell + ceil(nmask*d0 / 8).  Zero-form
+         * QuickSilver (design doc 3c, Cor 10.27): nmask = d_zk + 3 =
+         * (d_zk - 1) response masks + 4 KOS-check masks; the degree-d_zk zero
+         * error is dropped from the opening. */
+        unsigned int nmask = voleith_gf16_circuit_qs_degree(circuit) + 3u;
+        return 2u * voleith_gf16_qs_ell(circuit) +
+               ((size_t)nmask * voleith_crt_d0(params) + 7u) / 8u;
+    }
+    return voleith_gf16_qs_ellhat(circuit, params->lambda);
+}
+
 static int
 gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
                    const voleith_gf16_t *witness,
                    const voleith_gf16_t *instance, unsigned int lambda,
-                   const uint8_t *u, const uint8_t **V, const uint8_t *chall_2,
-                   uint8_t *d_out, uint8_t *const *a_out, int reject_invalid,
+                   const uint8_t *u, const uint8_t **V, const uint8_t *ubar,
+                   const uint8_t *vbar, const uint8_t *chall_2, uint8_t *d_out,
+                   uint8_t *const *a_out, int reject_invalid,
                    struct ichor_pool *pool)
 {
+    /* v3 (FAEST CRT): ubar/vbar are the nmask CRT mask field elements from
+     * VOLECommit; non-NULL selects the v3 path (bit-ness constraints + the
+     * staircase sourced from the CRT masks instead of the VOLE correction
+     * columns).  v2 passes NULL and is byte-identical to before. */
+    const int v3 = (ubar != NULL);
     if (!circuit || !witness || !u || !V || !chall_2 || !d_out || !a_out)
         return -1;
     if (voleith_gf16_circuit_instance_count(circuit) > 0 && !instance)
@@ -1160,8 +1210,9 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
     uint8_t *bit_tags = NULL; /* n_wires * 16 * nb bytes */
     uint8_t *V_T = NULL;
     /* deg mask blocks of lambda columns (x1 staircase); scales with d (was
-     * 2*lambda, d=2 only). */
-    size_t n_bit_cols = ell * GF16_ELEM_BITS + (size_t)d * lambda;
+     * 2*lambda, d=2 only).  v3 sources masks from ubar/vbar, so V carries only
+     * the ell*16 witness+mul bit-columns (no correction region). */
+    size_t n_bit_cols = ell * GF16_ELEM_BITS + (v3 ? 0u : (size_t)d * lambda);
 
     /* The squaring matrix used for SQUARE-gate tag propagation. */
     uint16_t sq_matrix[16];
@@ -1175,9 +1226,20 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
     if (!bit_tags)
         goto oom;
 
-    V_T = gf16p_transpose_matrix(V, lambda, nb, n_bit_cols, pool);
-    if (!V_T)
-        goto oom;
+    /* v2 receives V as lambda VOLE rows and transposes; v3 receives V already
+     * in the V_T-column orientation (ell*16 pointers, each the CRT-lifted
+     * lambda-bit tag of one committed bit), so gather instead of transpose. */
+    if (v3) {
+        V_T = calloc(n_bit_cols, nb);
+        if (!V_T)
+            goto oom;
+        for (size_t cc = 0; cc < n_bit_cols; cc++)
+            memcpy(V_T + cc * nb, V[cc], nb);
+    } else {
+        V_T = gf16p_transpose_matrix(V, lambda, nb, n_bit_cols, pool);
+        if (!V_T)
+            goto oom;
+    }
 
     /* Precompute beta as a GF(2^lambda) element: embed(0x0002) = beta^1. */
     uint8_t beta[32] = {0};
@@ -1291,6 +1353,24 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
     gf16p_zk_hash_3_ctx hasher;
     gf16p_zk_hash_3_init(&hasher, chall_2, lambda, d);
 
+    /* v3 FAEST (spec Figs 7.18/7.19): prepend the ell*16 committed-bit bit-ness
+     * constraints <w[j]>*(1-<w[j]>)=0 into the master hasher before the OWF
+     * constraints (tag of committed bit j = V_T column j).  The OWF blocks fold
+     * on top (canonical [bit-ness | OWF] order the verifier mirrors). */
+    if (v3) {
+        uint8_t zc[VOLEITH_QS_COEFFS_MAX * 32];
+        const uint8_t *zcp[VOLEITH_QS_COEFFS_MAX];
+        size_t n_cbits = ell * GF16_ELEM_BITS;
+
+        for (unsigned int i = 0; i <= d; i++)
+            zcp[i] = zc + (size_t)i * nb;
+        for (size_t j = 0; j < n_cbits; j++) {
+            voleith_qs_bitness_prove(zc, V_T + j * nb, d, lambda);
+            gf16p_zk_hash_3_update(&hasher, zcp, d + 1u, tmp1, tmp2);
+        }
+        voleith_secure_zero(zc, sizeof(zc));
+    }
+
     {
         /*
          * Segmented reduction over the canonical update stream
@@ -1396,6 +1476,7 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
         sh.lambda = lambda;
         sh.nb = nb;
         sh.syn_ref_mode = voleith_gf16_syndrome_ref_mode;
+        sh.zero_form = v3;
 
         int perr;
         if (W <= 1)
@@ -1442,9 +1523,20 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
     uint8_t x1[VOLEITH_QS_COEFFS_MAX][32], tmp3[32];
     {
         size_t corr_start = ell * GF16_ELEM_BITS;
+        /* v3 (zero-form, dzk+3) drops the degree-d zero error, so only d-1
+         * response mask pairs ride the staircase (x1[d] stays 0); v2 uses d. */
+        unsigned int npairs = (v3 && d > 0) ? d - 1u : d;
         for (unsigned int i = 0; i <= d; i++)
             memset(x1[i], 0, nb);
-        for (unsigned int j = 0; j < d; j++) {
+        for (unsigned int j = 0; j < npairs; j++) {
+            if (v3) {
+                /* v3: v*_j = vbar[j], u*_j = ubar[j] (first d-1 of nmask). */
+                for (unsigned int k = 0; k < nb; k++) {
+                    x1[j][k] ^= vbar[(size_t)j * nb + k];
+                    x1[j + 1][k] ^= ubar[(size_t)j * nb + k];
+                }
+                continue;
+            }
             size_t off = corr_start + (size_t)j * lambda;
 
             gf16p_sum_poly_cols(tmp3, tmp1, V_T, lambda, nb, off, lambda);
@@ -1506,8 +1598,8 @@ voleith_gf16_qs_prove(const voleith_gf16_circuit_t *circuit,
                       const uint8_t *chall_2, uint8_t *d_out,
                       uint8_t *const *a_out)
 {
-    return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, chall_2,
-                              d_out, a_out, 1, NULL);
+    return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL,
+                              NULL, chall_2, d_out, a_out, 1, NULL);
 }
 
 int
@@ -1518,8 +1610,8 @@ voleith_gf16_qs_prove_ex(const voleith_gf16_circuit_t *circuit,
                          const uint8_t *chall_2, uint8_t *d_out,
                          uint8_t *const *a_out, struct ichor_pool *pool)
 {
-    return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, chall_2,
-                              d_out, a_out, 1, pool);
+    return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL,
+                              NULL, chall_2, d_out, a_out, 1, pool);
 }
 
 int
@@ -1530,8 +1622,32 @@ voleith_gf16_qs_prove_unchecked(const voleith_gf16_circuit_t *circuit,
                                 const uint8_t **V, const uint8_t *chall_2,
                                 uint8_t *d_out, uint8_t *const *a_out)
 {
-    return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, chall_2,
-                              d_out, a_out, 0, NULL);
+    return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL,
+                              NULL, chall_2, d_out, a_out, 0, NULL);
+}
+
+/*
+ * FAEST v3 (CRT) QuickSilver prove (GF(2^16)).  As voleith_gf16_qs_prove, but
+ * the response masks come from the CRT mask field elements ubar/vbar (the nmask
+ * masks from VOLECommit; first d response, last 4 consistency-check) rather
+ * than the VOLE correction columns, and the ell*16 committed-bit bit-ness
+ * constraints are prepended (spec Figs 7.18/7.19).  V carries only the ell*16
+ * witness+mul bit-columns (CRT-lifted tags).  ubar/vbar are nmask*(lambda/8)
+ * bytes.  Serial.
+ */
+int
+voleith_gf16_qs_prove_crt(const voleith_gf16_circuit_t *circuit,
+                          const voleith_gf16_t *witness,
+                          const voleith_gf16_t *instance, unsigned int lambda,
+                          const uint8_t *u, const uint8_t **V,
+                          const uint8_t *ubar, const uint8_t *vbar,
+                          const uint8_t *chall_2, uint8_t *d_out,
+                          uint8_t *const *a_out)
+{
+    if (!ubar || !vbar)
+        return -1;
+    return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, ubar,
+                              vbar, chall_2, d_out, a_out, 1, NULL);
 }
 
 static int

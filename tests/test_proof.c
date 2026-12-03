@@ -819,9 +819,12 @@ test_params_validate(void)
     p = voleith_params_em_128f;
     p.tau = 0;
     CHECK(voleith_params_validate(&p) != 0, "X-7: tau=0 rejected");
-    p.tau = 33;
+    p.tau = 33; /* FAEST v3 em_256f tau; within VOLEITH_MAX_TAU */
+    CHECK(voleith_params_validate(&p) == 0,
+          "X-7: tau=33 accepted (within VOLEITH_MAX_TAU)");
+    p.tau = VOLEITH_MAX_TAU + 1u;
     CHECK(voleith_params_validate(&p) != 0,
-          "X-7: tau=33 rejected (exceeds i_delta[32])");
+          "X-7: tau > VOLEITH_MAX_TAU rejected");
     p.tau = UINT_MAX;
     CHECK(voleith_params_validate(&p) != 0, "X-7: tau=UINT_MAX rejected");
 

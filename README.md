@@ -47,8 +47,9 @@ milliseconds.
 | Standard | Used for |
 |----------|----------|
 | FAEST v2.0 (NIST PQC Round 2 additional signatures) | VOLEitH protocol, QuickSilver proof system, GGM vector commitment, ConvertToVOLE, parameter sets |
+| FAEST v3 (CRT masks + KOS check) | Optional v3 prover/verifier: CRT-sourced QuickSilver masks and the KOS 4-output check, enabling cheap high-degree constraints (degree-7 AES/Grøstl, degree-16 Keccak). Opt-in via the `em_*_v3` param sets; v2 byte-identical |
 | FIPS 197 (AES) | AES-128 and AES-256 encryption - both as standard-eval primitive (for the PRG) and as Boolean / GF(2^8) circuit |
-| FIPS 202 (SHA-3 / SHAKE) | SHAKE-128 and SHAKE-256 for Fiat-Shamir transform, commitment hashing, and challenge derivation |
+| FIPS 202 (SHA-3 / SHAKE) | SHAKE-128 and SHAKE-256 for Fiat-Shamir, commitment hashing, and challenge derivation; and SHAKE128/256 + SHA3-224/256/384/512 as in-circuit GF(2) degree-16 circuits (Keccak-f[1600] permutation + sponge) and as base-GF(2) Merkle node hashes |
 | NIST SP 800-38A | AES-ECB validation vectors |
 | NIST SP 800-108r1 | KDF in Counter Mode (KDF-CTR) using AES-CMAC as PRF |
 | RFC 4493 | AES-CMAC subkey derivation, padding, and CBC-MAC chaining |
@@ -110,6 +111,14 @@ the frozen circuits (same fingerprints and KATs), so adopting it is a drop-in
 choice.  See the building-blocks table below and
 [`docs/DESIGN.md`](docs/DESIGN.md#faest-norm-s-box-arithmetization).
 
+Under the optional **FAEST v3** prover (the `em_*_v3` parameter sets), cheap
+high-degree constraints make an even smaller degree-7 *`_d7`* S-box form the
+recommended choice: `_d7` commits the smallest witness of the frozen / norm /
+d7 family and, on its v3 path, yields the smallest proof.  (The value-form
+`norm` family is v2-only and is rejected under v3 params; `_d7` is its v3
+replacement.)  v3 is strictly opt-in and additive: with the v2 `em_*` sets the
+prover and proofs are byte-identical.
+
 A minimal GF(2⁸) usage sketch:
 
 ```c
@@ -167,15 +176,18 @@ for further composition.
 | AES-CMAC (RFC 4493) | `aes_cmac_circuit` / `aes_cmac_gf8_circuit` | 128- or 256-bit key. |
 | KDF-CTR (NIST SP 800-108r1 §4.1) | `kdf_ctr_cmac_circuit` / `kdf_ctr_cmac_gf8_circuit` | AES-CMAC as PRF; 32-bit BE counter wired as circuit constants. |
 | Norm S-box variants (optional, GF(2⁸)) | `aes{128,256}_norm_gf8_circuit`, `grostl{256,512}_norm_gf8_circuit`, `aes_cmac_norm_gf8_circuit`, `kdf_ctr_cmac_norm_gf8_circuit`, and the `*_norm` node-hash vts | FAEST paired-round arithmetization: byte-identical output, ~25% fewer VOLE slots (clean 0.75 for Grøstl, ~0.8 for keyed primitives) and lower verify-side constraint count. Additive beside the frozen circuits; same fingerprints/KATs unchanged. |
+| Degree-7 (d7) S-box variants (optional, GF(2⁸), FAEST v3) | `aes{128,256}_d7_gf8_circuit`, `grostl{256,512}_d7`, and the `*_d7` node-hash vts | FAEST v3 meet-in-the-middle degree-7 S-box: byte-identical output, the smallest witness of the frozen/norm/d7 family. Cheap only under the v3 prover (`em_*_v3`); the recommended v3 S-box. Additive; frozen unchanged. |
+| Keccak / FIPS 202 (GF(2) circuit) | `voleith_keccak_f1600_circuit` (degree-16 permutation), `voleith_keccak_sponge_circuit` (SHAKE128/256, SHA3-224/256/384/512) | Clean-room FIPS 202. The degree-16 round-match (commit every 6th state) keeps the permutation small; rides the v3 degree-d engine. |
 | Merkle path (Davies-Meyer / CMAC nodes, 16-byte, 2⁶⁴ CR) | `merkle_circuit` / `merkle_gf8_circuit` | Public-dir and secret-dir variants. |
 | Merkle path (Grøstl wide nodes) | `merkle_grostl_gf8_circuit` | Four node variants (`GROSTL_{256, 256_T27, 512, 512_T59}`) covering 2¹⁰⁸ to 2²⁵⁶ CR.  Public-dir and secret-dir. |
 | Merkle path (any hash, hash-agnostic) | `merkle_vt_gf8_path_circuit` (+ `_secret_dir`) | Generic body parameterised by `voleith_node_hash_vt`; ships with vts for AES-DM, AES-128-CMAC, the four Grøstl variants, the two fixed-input Grøstl variants (`grostl256_fixed` / `grostl512_fixed`: full 2¹²⁸ / 2²⁵⁶ CR at single-compression cost), and Hirose-AES-256. |
 | Indexed Merkle non-membership | `indexed_merkle_circuit` / `indexed_merkle_gf8_nonmember_circuit` / `indexed_merkle_grostl_gf8_nonmember_circuit` | DM/CMAC or Grøstl-node; public-dir and secret-dir. |
 | Indexed Merkle non-membership (any hash, hash-agnostic) | `merkle_vt_gf8_indexed_nonmember_circuit` (+ `_secret_dir`) | Same vt coverage as the generic Merkle path. |
+| Base-GF(2) SHAKE / SHA-3 Merkle (FIPS 202 node) | `merkle_bit_vt_path_circuit` (+ `_secret_dir`), `indexed_merkle_bit_vt_nonmember_circuit` (+ `_secret_dir`), parameterised by `voleith_node_hash_bit_vt` | The all-FIPS-202 tree: SHAKE128-256b, SHAKE256-512b, SHA3-256, SHA3-512 node hashes on the Keccak sponge, with independent leaf/inode hash choice (same node width). GF(2)-typed; standalone (does not compose into the GF(2⁸) ring signature). |
 | Ring signatures (RSv1) | `voleith_rsv1_sign` / `_verify`, `voleith_rs_membership_build_circuit`, `voleith_ring_sig_pack` / `_unpack` | Anonymous-member signature over a published ring with optional revocation.  Parameterised over any `voleith_node_hash_vt`; composes the OWF leaf hash, the secret-dir Merkle path, and the secret-dir indexed-Merkle non-member branch into one circuit. |
 | Ring signatures (composable V2/V3/V4) | `voleith_rs_sign` / `_verify`, `voleith_rs_build_circuit`, `voleith_rs_sig_pack` / `_unpack` | Superset of RSv1 with independently-enableable modules: V2 linkable nullifier `T = AES-CMAC(sk, scope)` (+ optional in-circuit spent-set) , V3 hidden-attribute predicates (`EQ` / `RANGE` over `OWF(sk \|\| attributes)`), V4 claimable commitment `C = H(id \|\| rand)`.  One composed Fiat-Shamir transcript with a module-bitmap domain tag; `"VRSC"` wire format.  See [`docs/RING_SIGNATURES_DESIGN.md`](docs/RING_SIGNATURES_DESIGN.md). |
 | Ring signatures (forward-secure V6) | `voleith_rs_epoch_keygen` / `_sign`, `voleith_rs_epoch_state_advance`, `voleith_rs_epoch_derive_sk` | Composable module (bit 5) adding per-identity epoch key evolution: a key captured at epoch t cannot sign for any earlier epoch.  Epoch tree walked in-circuit with public directions (bits of t) via the free scale-by-instance gate; GGM key schedule with erasure lives out of circuit.  Versioned forward-secure state.  See [`docs/RING_SIGNATURES_DESIGN.md`](docs/RING_SIGNATURES_DESIGN.md). |
-| Ring signatures (designated opener V5) | `voleith_rs_opener_seal` / `voleith_rs_opener_verify` (+ the `enable_opener` config path) | Composable module (bit 6) adding post-quantum code-based traceability: a designated opener holding a QC-MDPC key recovers the signer's identity from a per-signature tag `prim_id \|\| s \|\| tag_ct`, while every other verifier learns only that some member signed.  Syndrome-based (no trapdoor); split-custody deployment.  Opens QuickSilver at degree 16-18 via the sparse syndrome + less-than gadgets.  See [`docs/RING_SIGNATURES_DESIGN.md`](docs/RING_SIGNATURES_DESIGN.md). |
+| Ring signatures (designated opener V5) | `voleith_rs_opener_seal` / `voleith_rs_opener_verify` (+ the `enable_opener` config path) | Composable module (bit 6) adding post-quantum code-based traceability: a designated opener holding a QC-MDPC key recovers the signer's identity from a per-signature tag `prim_id \|\| s \|\| tag_ct`, while every other verifier learns only that some member signed.  Syndrome-based (no trapdoor); split-custody deployment.  Opens QuickSilver at degree 16-18 via the sparse syndrome + less-than gadgets, so it benefits from the v3 prover: under `em_*_v3` with d7 node hashes the opener proof is ~8% smaller at λ128 and ~15% at λ256.  See [`docs/RING_SIGNATURES_DESIGN.md`](docs/RING_SIGNATURES_DESIGN.md). |
 | Bounded-range assertion | `assert_in_range_gf8` | Constrains `low <= value <= high` (inclusive) over little-endian byte-vector wires; builds on the indexed-Merkle comparison routine. |
 
 For each building block, see [`docs/CIRCUIT_DESIGN.md`](docs/CIRCUIT_DESIGN.md):
@@ -343,6 +355,14 @@ through `voleith_params_em_256s`.
 The `f` variants are strongly recommended for most applications; pick `s`
 only when proof bytes on the wire are the binding constraint.
 
+Each set has an optional **FAEST v3** twin (`voleith_params_em_128f_v3` …
+`voleith_params_em_256s_v3`) that selects the v3 prover (CRT masks + KOS
+check).  v3 is required to make high-degree constraints cheap, so it is the
+path for the degree-7 `_d7` S-box circuits and the degree-16 Keccak / SHAKE /
+SHA-3 circuits; with the v2 `em_*` sets the prover and proofs are
+byte-identical.  v3 is selected purely by the param set (a `vole_kind` byte in
+the 48-byte proof header); the same prove/verify entry points dispatch on it.
+
 Concrete proof sizes by parameter set (GF(2⁸) AES-128 circuit, ℓ = 216),
 the `f`-vs-`s` trade-off in detail, and what "EM" names (the
 leaf-commitment parameter family, not an Even-Mansour OWF; the AES-128
@@ -356,10 +376,10 @@ example proves *standard* AES-128, the FAEST-128f statement): see
 Both proving and verifying can run across multiple cores.  The prover threads
 its VOLE commit and its QuickSilver phase; the verifier threads the matching
 VOLE reconstruct and QuickSilver-verify phase.  Threading is opt-in through the
-`_ex` entry points (`voleith_gf8_prove_v2_ex`, `voleith_gf8_verify_v2_ex`, and
-the commit / reconstruct / respond variants beside them), which take a
-`voleith_threading_opts_t` selecting the worker count; the plain entry points
-stay single-threaded, so existing callers are unaffected.
+`_ex` entry points (`voleith_gf8_prove_v2_ex`, `voleith_gf8_verify_v2_ex`,
+`voleith_rs_sign_ex`, and the commit / reconstruct / respond variants beside
+them), which take a `voleith_threading_opts_t` selecting the worker count; the
+plain entry points stay single-threaded, so existing callers are unaffected.
 
 Work is partitioned on public structure only (the tau repetitions, circuit DAG
 levels, column blocks), so a threaded proof or verify is **bit-identical** to
@@ -516,6 +536,7 @@ floor.
 | `VOLEITH_PMULL`        | ON  | Compile the aarch64 PMULL field-multiply backend |
 | `VOLEITH_BUILD_SHARED` | OFF | Build shared library (`libtalos_voleith.so`/`.dylib`) in addition to the static library |
 | `VOLEITH_SANITIZE`     | OFF | Instrument the library, tests, and examples with ASan + UBSan (dev/CI; see [Sanitizer builds](#sanitizer-builds-asan--ubsan)) |
+| `VOLEITH_SANITIZE_THREAD` | OFF | Instrument the library, tests, and examples with ThreadSanitizer to find data races in the pooled prover/verifier paths (dev/CI; mutually exclusive with `VOLEITH_SANITIZE`/`VOLEITH_FUZZ`; see [Sanitizer builds](#sanitizer-builds-asan--ubsan)) |
 
 A lean build deployed to a hardware-capable host emits a one-shot stderr
 notice naming the missing backend and the configure flag that re-enables
@@ -557,6 +578,42 @@ Notes:
 - `VOLEITH_SANITIZE` is ignored when `VOLEITH_FUZZ=ON`, which already applies the
   same sanitizers plus libFuzzer. Always configure into a fresh build directory;
   reusing one with different flags picks up a stale CMake cache.
+
+### ThreadSanitizer builds (data races)
+
+`-DVOLEITH_SANITIZE_THREAD=ON` instruments everything with ThreadSanitizer, the
+data-race detector for the pooled prover/verifier paths (BAVC commit/reconstruct,
+ConvertToVOLE, QuickSilver accumulate, the opener syndrome t-loop). TSan reports
+the exact racing read/write pair with both stacks on a **single** run: it does
+not need the race to actually produce a wrong answer, so one run of a pooled test
+localizes a race that otherwise reproduces only intermittently. It shares
+shadow-memory machinery with ASan and cannot be combined with `VOLEITH_SANITIZE`
+or `VOLEITH_FUZZ`; use a dedicated build directory and keep `VOLEITH_THREADS=ON`
+(a serial build has nothing to race).
+
+```sh
+cmake -B build-tsan -DVOLEITH_SANITIZE_THREAD=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-tsan -j$(nproc)
+
+# The pooled opener verify is the slow opener tests, so run them (not -LE slow):
+cd build-tsan
+TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:history_size=4 \
+ctest -R "opener|thread_determinism" --output-on-failure
+
+# Or a single heavy test directly:
+TSAN_OPTIONS=halt_on_error=1 ./tests/test_rs_bit_opener
+```
+
+Notes:
+
+- On Linux hosts with high mmap randomization (`vm.mmap_rnd_bits=32`), prefix the
+  run with `setarch "$(uname -m)" -R` so TSan can map its shadow memory, exactly
+  as the ASan workaround above. The CI `sanitize-thread` job does this.
+- ichor's lock-free pool internals may draw TSan reports that reflect *its* own
+  synchronization rather than a voleith bug; the frames that matter here are in
+  `proof/verifier.c`, `proof/prover.c`, `vole/vole_crt.c`, and `vole/vc.c`. A TSan
+  suppressions file (`TSAN_OPTIONS=suppressions=...`) can silence third-party
+  frames if they drown out the signal.
 
 ### Minimal example
 
@@ -633,8 +690,9 @@ block in both proof-system variants, plus the Bristol Fashion parser:
 | `example_rs_chunk_membership.c`                   | RS storage use case end-to-end: FWK-blinded chunk membership certificate, retriever verify/dedup/decode, and the capability-3 consistency check |
 | `example_rs_heal.c`                               | Healer repair flow: decode a dataset once from k survivors, then re-encode several lost chunks bit-identically (digests unchanged) |
 | `example_rs_wire.c`                               | The RS dataset on the wire: serialize the descriptor and per-chunk packet, then parse them back, recompute R, and verify the certificate from the bytes |
-| `example_aes_norm_gf8.c`                          | AES-128 / AES-256 key knowledge with the frozen S-box and the FAEST norm S-box side by side: identical ciphertext, ~25% fewer data-path witness bytes, and a lower verify-side constraint count |
-| `example_membership_vt_norm_gf8.c`               | Depth-10 Merkle ring-membership (hidden leaf) comparing frozen vs `_norm` node-hash vts across the leaf / node hash choices a deployment would pick |
+| `example_aes_norm_d7_gf8.c`                       | AES-128 / AES-256 key knowledge with the frozen, FAEST norm, and degree-7 S-boxes side by side, benched under both the v2 and v3 provers: identical ciphertext, frozen > norm > d7 witness bytes, and the v2-vs-v3 degree / proof-size trade-off |
+| `example_membership_vt_norm_d7_gf8.c`            | Depth-10 Merkle ring-membership (hidden leaf) comparing frozen vs `_norm` vs `_d7` node-hash vts (v3 prover) across the leaf / node hash choices a deployment would pick |
+| `example_membership_bit_vt_fips202.c`            | Depth-10 base-GF(2) Merkle membership size breakdown across FIPS 202 node hashes: SHAKE128 and SHA3-256 (lambda 128), SHAKE256, the SHA3-512-leaf/SHAKE256-inode mix, and pure SHA3-512 (lambda 256) |
 | `example_threading_aes_gf8.c` / `example_threading_membership_vt_gf8.c` / `example_threading_rlnc_gf16.c` | Prover speedup from the tau-rep thread pool at varying worker counts (AES, depth-10 Merkle membership, and the GF(2¹⁶) RLNC counterpart); the emitted proof is bit-identical at every count |
 | `example_threading_verify_aes_gf8.c` / `example_threading_verify_membership_vt_gf8.c` | Verifier-side speedup from the thread pool (the verify twins of the prover threading examples); accept / reject is bit-identical at every worker count |
 

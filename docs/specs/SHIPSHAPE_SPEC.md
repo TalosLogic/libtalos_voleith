@@ -2,8 +2,9 @@
 
 **Format name:** Shipshape. **File extension:** `.ship`
 (RECOMMENDED; §1.1). **Format version:** `.shipshape 1.1`
-(semver; §1.4). **Stdlib version:** `crypto-v1` / `crypto-v2` / `crypto-v3`.
-**Spec revision:** 2026-11-05 (r5).
+(semver; §1.4). **Stdlib version:** `crypto-v1` / `crypto-v2` / `crypto-v3` /
+`crypto-v4`.
+**Spec revision:** 2026-11-27 (r6).
 
 **Status: normative; draft until the first conformant parser
 ships.** Draft revisions MAY change the language itself: r3 named
@@ -13,13 +14,14 @@ format axis and added the `SCALE_INSTANCE` opcode as the first
 additive MINOR bump (`.shipshape 1.1`; §1.4, §4.2.5). r5 added the
 `crypto-v3` stdlib version (norm S-box entries and node-hash types,
 §7.8), an additive Tier 2a registry version that leaves the format
-axis unchanged. After the first
+axis unchanged. r6 added the `crypto-v4` stdlib version (degree-7
+S-box standalone entries, §7.9), likewise additive over v3. After the first
 parser release, a spec revision MUST NOT change which files parse (§1.4).
 This is the single, self-contained normative specification of the
 Shipshape circuit description language and the single source of truth
 for it: the surface syntax and formal grammar (Appendix A, Appendix
 B), the IR semantics, opcodes, costs, lowering, and fingerprint (§§2,
-4, 5, 6, 8), the crypto-v1/v2/v3 registry tables and their freeze/CI
+4, 5, 6, 8), the crypto-v1/v2/v3/v4 registry tables and their freeze/CI
 process (§7), and the parser implementation-security invariants (§8.5) are
 all consolidated here. Where any other document disagrees with this
 one, this one wins.
@@ -33,9 +35,10 @@ subcircuit inlining, the resource bounds (§3.7), and the canonical
 fingerprint serialization (§8) all parse and lower to a
 `voleith_gf8_circuit_t`, with the generic Tier 1 witness generator
 completing the full witness array from the external input (including
-the norm-gadget commitments of the `crypto-v3` entries). The
-`crypto-v2` (§7.7) and `crypto-v3` (§7.8) registries are implemented
-and frozen. The worked
+the norm-gadget commitments of the `crypto-v3` entries, and the
+meet-in-the-middle committed states of the `crypto-v4` entries). The
+`crypto-v2` (§7.7), `crypto-v3` (§7.8), and `crypto-v4` (§7.9)
+registries are implemented and frozen. The worked
 examples in §9 are hand-checked against the Appendix A grammar and
 MUST be promoted to parser conformance fixtures. The open issue
 recorded in r1 (KDF output-length parameter)
@@ -131,14 +134,15 @@ Three version identifiers move independently:
   (`ERR_OPCODE_VERSION`), distinct from an unknown opcode (`ERR_GATE`).
   The declared version is the minimum required; under-declaring a
   newer opcode is an error, over-declaring is legal.
-- The **stdlib version** (`stdlib crypto-v1`, `crypto-v2`, or
-  `crypto-v3` header line) names the Tier 2a registry the file calls
-  into (§7).  Registry changes are always a new version, never an
-  in-place edit.  Each version is ADDITIVE over the previous one:
-  every entry of an earlier version remains callable under a later
+- The **stdlib version** (`stdlib crypto-v1`, `crypto-v2`,
+  `crypto-v3`, or `crypto-v4` header line) names the Tier 2a registry
+  the file calls into (§7).  Registry changes are always a new version,
+  never an in-place edit.  Each version is ADDITIVE over the previous
+  one: every entry of an earlier version remains callable under a later
   one.  `crypto-v2` adds the hash-parametric crypto extension entries
   (§7.7); `crypto-v3` adds the norm S-box entries and node-hash types
-  (§7.8).  A parser that supports a given version MUST also bundle the
+  (§7.8); `crypto-v4` adds the degree-7 S-box standalone entries
+  (§7.9).  A parser that supports a given version MUST also bundle the
   complete tables of every earlier version.  There is no cross-version
   substitution in either direction: a file is parsed solely against the
   table of the version it declares, so a `crypto-v1` file parsed by a
@@ -422,11 +426,13 @@ the grammar).
   declared field, and the proof-system binding refuses to verify a
   proof whose committed field does not match. This document
   specifies only the GF(2^8) instance; the IR is field-parametric.
-- `stdlib <id>` declares the Tier 2a registry version (§7). Three
+- `stdlib <id>` declares the Tier 2a registry version (§7). Four
   values are defined: `crypto-v1` (the original 13-entry table, §7.2),
   `crypto-v2` (additive superset that adds the hash-parametric crypto
-  extensions of §7.7), and `crypto-v3` (additive superset that adds the
-  norm S-box standalone entries and node-hash types of §7.8). The
+  extensions of §7.7), `crypto-v3` (additive superset that adds the
+  norm S-box standalone entries and node-hash types of §7.8), and
+  `crypto-v4` (additive superset that adds the degree-7 S-box standalone
+  entries of §7.9). The
   parser MUST have the declared registry bundled or reject the file.
   There is no cross-version substitution: a `crypto-v1` file is always
   parsed against the v1 table even when the parser also bundles a later
@@ -1393,6 +1399,59 @@ call to a norm entry, or a bracket selecting a norm node-hash type,
 under `crypto-v1` or `crypto-v2` is a parse error (`ERR_REGISTRY`),
 exactly as an unknown name would be: the construction is simply absent
 from those versions' tables.
+
+---
+
+### 7.9 crypto-v4 registry: degree-7 S-box entries
+
+This section is normative under `stdlib crypto-v4`. `crypto-v4` is an
+additive superset of `crypto-v3` (§1.4): a `crypto-v4` parser MUST
+bundle the complete `crypto-v1` (§7.2), `crypto-v2` (§7.7), and
+`crypto-v3` (§7.8) tables, and every entry and node-hash type of those
+versions remains callable under `crypto-v4` with an unchanged body
+hash. `crypto-v4` adds no new opcode and no new syntax, so the format
+version (`.shipshape`) is unaffected.
+
+The additions use the FAEST v3 degree-7 S-box arithmetization: the
+S-box `x -> x^254` is evaluated via Galois conjugates (6 field
+multiplications) and the affine layer as an F2^8-linear combination of
+conjugates, and the AES encryption uses meet-in-the-middle round
+matching (the full state is committed only on even rounds, with a
+forward and a backward degree-7 evaluation matched at the intervening
+state). A d7 entry computes the SAME cipher output as its frozen twin
+(validated against the twin and the primitive's public test vectors),
+but commits a different witness and lowers to a different circuit, so
+its body hash (§8) differs from both the frozen and the norm twins. The
+key schedule is unchanged (the frozen 8-bit expansion), and each inner
+AES block produces a committed output, so CMAC composition is identical
+to the frozen and norm twins.
+
+#### 7.9.1 Standalone entries
+
+Six entries are added, each with the same signature, kind, and
+parameter bounds as its frozen twin (§7.2); only the body differs.
+
+| FQN (`stdlib/crypto/...`) | Kind | Frozen twin |
+| --- | --- | --- |
+| `aes/encrypt_rounds_128_d7` | FIXED | `aes/encrypt_rounds_128` |
+| `aes/encrypt_128_d7` | FIXED | `aes/encrypt_128` |
+| `aes/encrypt_rounds_256_d7` | FIXED | `aes/encrypt_rounds_256` |
+| `aes/encrypt_256_d7` | FIXED | `aes/encrypt_256` |
+| `cmac/aes_128_d7` | PARAMETRIC | `cmac/aes_128` |
+| `cmac/aes_256_d7` | PARAMETRIC | `cmac/aes_256` |
+
+There is no `aes/sbox_d7` or `aes/keyschedule_*_d7`: the degree-7 form
+is a meet-in-the-middle arithmetization with no standalone single-S-box
+body, and the key schedule is unchanged from the frozen entry. Grostl
+and node-hash degree-7 twins are not part of `crypto-v4` (a later
+additive version may add them).
+
+#### 7.9.2 Gating
+
+Every entry carries a minimum stdlib version. A call to a d7 entry
+under `crypto-v1`, `crypto-v2`, or `crypto-v3` is a parse error
+(`ERR_REGISTRY`), exactly as an unknown name would be: the construction
+is simply absent from those versions' tables.
 
 ---
 

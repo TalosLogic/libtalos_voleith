@@ -139,7 +139,7 @@ typedef struct {
     const char *buf;     /* input buffer, for body re-lexing */
     size_t buf_len;
     const voleith_shipshape_limits_t *eff;
-    int stdlib_version; /* 1 = crypto-v1; 2 = crypto-v2; 3 = crypto-v3 */
+    int stdlib_version; /* 1=crypto-v1 2=crypto-v2 3=crypto-v3 4=crypto-v4 */
     int format_minor;   /* declared `.shipshape` minor (major is fixed at 1) */
 } ss_parse_ctx_t;
 
@@ -704,7 +704,7 @@ match_header_line(ss_lexer_t *lx, const char *const *expect)
 
 /*
  * Parse the three mandatory header lines in order (FORMAT 3.1).  Accepts
- * `stdlib crypto-v1`, `crypto-v2`, or `crypto-v3` on the third line and
+ * `stdlib crypto-v1`, `crypto-v2`, `crypto-v3`, or `crypto-v4` on the third line and
  * reports which was found via *version (set to 1, 2, or 3).  Returns 0 on
  * success or a negative voleith_shipshape_error_t.
  */
@@ -717,6 +717,7 @@ parse_header(ss_lexer_t *lx, int *version, int *format_minor)
     static const char kw_v1[] = "crypto-v1";
     static const char kw_v2[] = "crypto-v2";
     static const char kw_v3[] = "crypto-v3";
+    static const char kw_v4[] = "crypto-v4";
     const char *w;
     size_t wl;
     int r;
@@ -728,7 +729,7 @@ parse_header(ss_lexer_t *lx, int *version, int *format_minor)
 
     /*
      * Third line: skip blank/comment lines, then match "stdlib" followed by
-     * "crypto-v1", "crypto-v2", or "crypto-v3" (FORMAT 3.1).
+     * "crypto-v1", "crypto-v2", "crypto-v3", or "crypto-v4" (FORMAT 3.1).
      */
     for (;;) {
         r = voleith_shipshape_lex_read_line(lx);
@@ -744,7 +745,10 @@ parse_header(ss_lexer_t *lx, int *version, int *format_minor)
         voleith_const_memcmp(w, kw_stdlib, wl) != 0)
         return VOLEITH_SHIPSHAPE_ERR_HEADER;
     lex_next_word(lx, &w, &wl);
-    if (wl == sizeof(kw_v3) - 1 && voleith_const_memcmp(w, kw_v3, wl) == 0) {
+    if (wl == sizeof(kw_v4) - 1 && voleith_const_memcmp(w, kw_v4, wl) == 0) {
+        *version = 4;
+    } else if (wl == sizeof(kw_v3) - 1 &&
+               voleith_const_memcmp(w, kw_v3, wl) == 0) {
         *version = 3;
     } else if (wl == sizeof(kw_v2) - 1 &&
                voleith_const_memcmp(w, kw_v2, wl) == 0) {

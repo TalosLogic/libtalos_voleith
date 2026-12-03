@@ -187,6 +187,19 @@ extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed96;
 extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed96_norm;
 
 /*
+ * Hirose degree-7 (d7) S-box vts (ticket N1).  Byte-identical node
+ * output to the three voleith_node_hash_hirose* vts (same construction,
+ * IV / c constants, 128-bit CR, 14 AES-256 rounds), but the two inner
+ * AES-256 encryptions per iteration use the FAEST v3 degree-7 MitM data
+ * path, so the per-iteration inv_in is 276 bytes (vs norm 388, frozen
+ * 500; the AES-256 key schedule stays frozen 8-bit).  See
+ * circuits/node_hash_hirose_d7_gf8.h.
+ */
+extern const voleith_node_hash_vt voleith_node_hash_hirose_d7;
+extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed32_d7;
+extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed96_d7;
+
+/*
  * AES-family vts.  Both have node_bytes=16 and cr_bits=64.
  *
  *   voleith_node_hash_aes_dm:
@@ -218,6 +231,18 @@ extern const voleith_node_hash_vt voleith_node_hash_aes_cmac128;
  */
 extern const voleith_node_hash_vt voleith_node_hash_aes_dm_norm;
 extern const voleith_node_hash_vt voleith_node_hash_aes_cmac128_norm;
+
+/*
+ * AES-family degree-7 (d7) S-box vts (ticket N1).  Byte-identical node
+ * output to voleith_node_hash_aes_dm / _aes_cmac128 (same MMO / CMAC
+ * construction, same domain constants, same 2^64 CR), but each inner
+ * AES-128 call uses the FAEST v3 degree-7 MitM data path, so the
+ * per-call inv_in is 120 bytes (vs norm 160, frozen 200; the key
+ * schedule stays frozen 8-bit).  Drop-in for any merkle_vt /
+ * indexed_merkle_vt circuit.  See circuits/node_hash_aes_d7_gf8.h.
+ */
+extern const voleith_node_hash_vt voleith_node_hash_aes_dm_d7;
+extern const voleith_node_hash_vt voleith_node_hash_aes_cmac128_d7;
 
 /*
  * Grøstl-family vts.  All four share the same RFC-6962 domain
@@ -287,5 +312,21 @@ extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed_norm;
 extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed_norm;
 extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed128_norm;
 extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed256_norm;
+
+/*
+ * Fixed-input Grøstl degree-7 (d7) S-box vts (ticket N1).  Byte-identical
+ * node output to the four fixed vts above (same compression, IV
+ * constants, CR), but each permutation round-pair commits only the
+ * odd-round reset state s_tilde and proves both S-box layers with the
+ * FAEST v3 degree-7 evaluation (ticket G1).  Grøstl has no key schedule,
+ * so the d7 witness is about half the frozen one (and 2/3 of the norm
+ * one) at equal verify cost; drop-in for any merkle_vt / indexed_merkle_vt
+ * circuit.  The deprecated Merkle-Damgård variants have no d7 twin.  See
+ * circuits/node_hash_grostl_d7_gf8.h.
+ */
+extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed_d7;
+extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed_d7;
+extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed128_d7;
+extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed256_d7;
 
 #endif /* VOLEITH_NODE_HASH_VT_H */

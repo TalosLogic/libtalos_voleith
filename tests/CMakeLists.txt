@@ -128,6 +128,16 @@ if(NOT APPLE)
         -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free)
 endif()
 voleith_add_test(test_circuit test_circuit.c)
+voleith_add_test(test_keccak_circuit test_keccak_circuit.c)
+voleith_add_test(test_keccak_roundmatch test_keccak_roundmatch.c)
+voleith_add_test(test_keccak_proof test_keccak_proof.c)
+voleith_add_test(test_keccak_sponge test_keccak_sponge.c)
+voleith_add_test(test_qs_highdeg test_qs_highdeg.c)
+voleith_add_test(test_proof_highdeg test_proof_highdeg.c)
+voleith_add_test(test_syndrome_bit test_syndrome_bit.c)
+voleith_add_test(test_rs_opener_shake test_rs_opener_shake.c)
+voleith_add_test(test_rs_bit_opener test_rs_bit_opener.c)
+voleith_label_test(test_rs_bit_opener slow)
 voleith_add_test(test_aes_circuit test_aes_circuit.c)
 voleith_add_test(test_quicksilver test_quicksilver.c)
 voleith_add_test(test_fiat_shamir test_fiat_shamir.c)
@@ -135,7 +145,25 @@ voleith_add_test(test_proof_header test_proof_header.c)
 voleith_add_test(test_circuit_fingerprint test_circuit_fingerprint.c)
 voleith_add_test(test_gf8_circuit_fingerprint test_gf8_circuit_fingerprint.c)
 voleith_add_test(test_params_fingerprint test_params_fingerprint.c)
+voleith_add_test(test_crt_wcrt test_crt_wcrt.c)
+voleith_add_test(test_crt_portfolio test_crt_portfolio.c)
+voleith_add_test(test_crt_bilinear test_crt_bilinear.c)
+voleith_add_test(test_crt_assemble test_crt_assemble.c)
+voleith_add_test(test_crt_b6 test_crt_b6.c)
+voleith_add_test(test_crt_bytexact test_crt_bytexact.c)
+voleith_add_test(test_crt_paramvole test_crt_paramvole.c)
+voleith_add_test(test_crt_params test_crt_params.c)
+voleith_add_test(test_vole_crt test_vole_crt.c)
+voleith_add_test(test_vole_crt_rt test_vole_crt_rt.c)
+voleith_add_test(test_vole_hash_crt test_vole_hash_crt.c)
+voleith_add_test(test_vole_crt_check test_vole_crt_check.c)
+voleith_add_test(test_qs_bitness test_qs_bitness.c)
+voleith_add_test(test_gf8_qs_crt test_gf8_qs_crt.c)
+voleith_add_test(test_qs_crt test_qs_crt.c)
+voleith_add_test(test_gf16_qs_crt test_gf16_qs_crt.c)
 voleith_add_test(test_proof test_proof.c)
+voleith_add_test(test_proof_crt test_proof_crt.c)
+voleith_add_test(test_proof_dual_read test_proof_dual_read.c)
 voleith_add_test(test_legacy_verify test_legacy_verify.c)
 voleith_add_test(test_aes_cmac_circuit test_aes_cmac_circuit.c)
 voleith_add_test(test_kdf_ctr_cmac_circuit test_kdf_ctr_cmac_circuit.c)
@@ -143,7 +171,10 @@ voleith_add_test(test_merkle_circuit test_merkle_circuit.c)
 voleith_add_test(test_indexed_merkle_circuit test_indexed_merkle_circuit.c)
 voleith_add_test(test_gf8_circuit test_gf8_circuit.c)
 voleith_add_test(test_aes_gf8_circuit test_aes_gf8_circuit.c)
+voleith_add_test(test_aes_d7_gf8_circuit test_aes_d7_gf8_circuit.c)
+voleith_add_test(test_aes_cmac_kdf_d7_gf8 test_aes_cmac_kdf_d7_gf8.c)
 voleith_add_test(test_grostl_gf8_circuit test_grostl_gf8_circuit.c)
+voleith_add_test(test_grostl_d7_gf8_circuit test_grostl_d7_gf8_circuit.c)
 voleith_add_test(test_grostl_fixed_node_circuit test_grostl_fixed_node_circuit.c)
 voleith_add_test(test_aes_cmac_gf8_circuit test_aes_cmac_gf8_circuit.c)
 voleith_add_test(test_kdf_ctr_cmac_gf8_circuit test_kdf_ctr_cmac_gf8_circuit.c)
@@ -157,6 +188,7 @@ voleith_add_test(test_merkle_vt_gf8_helpers test_merkle_vt_gf8_helpers.c)
 voleith_add_test(test_indexed_merkle_vt_gf8_helpers test_indexed_merkle_vt_gf8_helpers.c)
 voleith_add_test(test_indexed_merkle_vt_gf8_equivalence test_indexed_merkle_vt_gf8_equivalence.c)
 voleith_add_test(test_node_hash_vt_conformance test_node_hash_vt_conformance.c)
+voleith_add_test(test_node_hash_bit_vt_conformance test_node_hash_bit_vt_conformance.c)
 voleith_add_test(test_merkle_vt_gf8_norm test_merkle_vt_gf8_norm.c)
 voleith_add_test(test_node_hash_fixed_multiblock_gf8 test_node_hash_fixed_multiblock_gf8.c)
 voleith_add_test(test_gf8_quicksilver test_gf8_quicksilver.c)
@@ -172,9 +204,17 @@ voleith_add_test(test_rlnc_gf16_cert_circuit test_rlnc_gf16_cert_circuit.c)
 voleith_add_test(test_permutation_gf16_circuit test_permutation_gf16_circuit.c)
 voleith_add_test(test_rlnc_confidential_gf16_circuit test_rlnc_confidential_gf16_circuit.c)
 voleith_add_test(test_gf8_proof test_gf8_proof.c)
+voleith_add_test(test_gf8_proof_crt test_gf8_proof_crt.c)
+voleith_add_test(test_gf8_d7_sbox test_gf8_d7_sbox.c)
+voleith_add_test(test_gf8_norm_v3_reject test_gf8_norm_v3_reject.c)
+voleith_add_test(test_gf16_proof_crt test_gf16_proof_crt.c)
 voleith_add_test(test_gf8_qs_thread_determinism test_gf8_qs_thread_determinism.c)
 voleith_add_test(test_gf16_qs_thread_determinism test_gf16_qs_thread_determinism.c)
+voleith_add_test(test_bit_qs_thread_determinism test_bit_qs_thread_determinism.c)
 voleith_add_test(test_ring_sig_v1_gf8 test_ring_sig_v1_gf8.c)
+voleith_add_test(test_ring_sig_v1_bit test_ring_sig_v1_bit.c)
+voleith_add_test(test_rs_bit test_rs_bit.c)
+voleith_add_test(test_rs_epoch_bit test_rs_epoch_bit.c)
 voleith_add_test(test_ring_sig_v1_norm_gf8 test_ring_sig_v1_norm_gf8.c)
 voleith_add_test(test_rs_gf8 test_rs_gf8.c)
 voleith_add_test(test_rs_norm_gf8 test_rs_norm_gf8.c)
@@ -184,6 +224,21 @@ voleith_add_test(test_rs_opener_e2e_gf8 test_rs_opener_e2e_gf8.c)
 voleith_label_test(test_rs_opener_e2e_gf8 slow)
 voleith_add_test(test_rs_opener_sign_gf8 test_rs_opener_sign_gf8.c)
 voleith_label_test(test_rs_opener_sign_gf8 slow)
+voleith_add_test(test_rs_opener_v3_gf8 test_rs_opener_v3_gf8.c)
+voleith_label_test(test_rs_opener_v3_gf8 slow)
+# Option A: the four independent size-comparison proofs run on their own worker
+# threads, so wall time is the single longest (lambda256) proof, not the serial
+# sum.  pthreads are wired only when VOLEITH_THREADS is on (a serial build runs
+# the proofs inline, pthread-free, via the VOLEITH_TEST_THREADS guard).
+# PROCESSORS 4 lets `ctest -j` account for the 4-core footprint without
+# oversubscribing, and without idling the rest of the box as RUN_SERIAL would.
+if(VOLEITH_THREADS)
+    find_package(Threads REQUIRED)
+    target_compile_definitions(test_rs_opener_v3_gf8 PRIVATE VOLEITH_TEST_THREADS)
+    target_link_libraries(test_rs_opener_v3_gf8 Threads::Threads)
+endif()
+#set_tests_properties(test_rs_opener_v3_gf8 test_rs_opener_v3_gf8_sw
+#    PROPERTIES PROCESSORS 4)
 # OP.TEST: V5 composition matrix (V5+V4 shared id, V5+V2 nullifier).
 voleith_add_test(test_rs_opener_compose_gf8 test_rs_opener_compose_gf8.c)
 voleith_label_test(test_rs_opener_compose_gf8 slow)
@@ -196,6 +251,26 @@ voleith_label_test(test_rs_opener_compose_gf8 slow)
 # the sibling ../libtalos_syndrome is searched by default.
 voleith_add_test(test_rs_opener_oracle_gf8 test_rs_opener_oracle_gf8.c)
 voleith_label_test(test_rs_opener_oracle_gf8 slow)
+# Option B: each level's opener proof is threaded in-library via
+# voleith_rs_sign_ex capped at 8 workers (the prover's ~8-worker plateau,
+# docs/BENCHMARKS.md); the pool rides voleith_core's ichor threads, so no extra
+# link here.  PROCESSORS 8 matches that footprint for `ctest -j`.  On a serial
+# (VOLEITH_THREADS=OFF) build the pool runs inline; the hint merely over-reserves.
+#set_tests_properties(test_rs_opener_oracle_gf8 test_rs_opener_oracle_gf8_sw
+#    PROPERTIES PROCESSORS 8)
+
+# Base-stack (SHAKE-XOF DEM) twin of the OP.ORACLE e2e; same optional
+# libtalos_syndrome dependency and SKIP-when-absent behavior.
+voleith_add_test(test_rs_opener_oracle_bit test_rs_opener_oracle_bit.c)
+voleith_label_test(test_rs_opener_oracle_bit slow)
+# Option B, base-stack twin: the opener proof is threaded in-library via
+# voleith_rs_bit_sign_ex capped at 8 workers (same ~8-worker prover plateau as
+# the gf8 twin above); the pool rides voleith_core's ichor threads, so no extra
+# link here.  PROCESSORS 8 would match that footprint for `ctest -j`; left
+# commented to mirror the gf8 twin.  On a serial (VOLEITH_THREADS=OFF) build the
+# pool runs inline; the hint merely over-reserves.
+#set_tests_properties(test_rs_opener_oracle_bit test_rs_opener_oracle_bit_sw
+#    PROPERTIES PROCESSORS 8)
 
 set(VOLEITH_SYNDROME_ROOT "" CACHE PATH
     "Path to a libtalos_syndrome checkout/install for the OP.ORACLE e2e test")
@@ -217,6 +292,7 @@ if(VOLEITH_SYNDROME_INCLUDE_DIR AND VOLEITH_SYNDROME_LIB)
     string(REGEX MATCH "SYNDROME_VERSION_PATCH ([0-9]+)" _ "${_syn_ver_lines}")
     set(_syn_patch "${CMAKE_MATCH_1}")
     if(_syn_major STREQUAL "1")
+        # gf8 AES-family opener: any syndrome 1.x.
         target_include_directories(test_rs_opener_oracle_gf8 PRIVATE
             "${VOLEITH_SYNDROME_INCLUDE_DIR}")
         target_link_libraries(test_rs_opener_oracle_gf8
@@ -224,7 +300,23 @@ if(VOLEITH_SYNDROME_INCLUDE_DIR AND VOLEITH_SYNDROME_LIB)
         target_compile_definitions(test_rs_opener_oracle_gf8 PRIVATE
             VOLEITH_HAVE_SYNDROME)
         message(STATUS "OP.ORACLE: libtalos_syndrome "
-            "${_syn_major}.${_syn_minor}.${_syn_patch} found; opener e2e ENABLED")
+            "${_syn_major}.${_syn_minor}.${_syn_patch} found; gf8 opener e2e ENABLED")
+        # Base SHAKE-XOF opener: the SHAKE prim_id is additive in syndrome 1.2,
+        # so require minor >= 2; older 1.x links but lacks the SHAKE DEM, so the
+        # base e2e SKIPs loudly instead of failing on EUNSUPPORTED.
+        if(_syn_minor GREATER_EQUAL 2)
+            target_include_directories(test_rs_opener_oracle_bit PRIVATE
+                "${VOLEITH_SYNDROME_INCLUDE_DIR}")
+            target_link_libraries(test_rs_opener_oracle_bit
+                "${VOLEITH_SYNDROME_LIB}")
+            target_compile_definitions(test_rs_opener_oracle_bit PRIVATE
+                VOLEITH_HAVE_SYNDROME)
+            message(STATUS "OP.ORACLE: base SHAKE opener e2e ENABLED")
+        else()
+            message(WARNING "OP.ORACLE: libtalos_syndrome "
+                "${_syn_major}.${_syn_minor}.${_syn_patch} predates the SHAKE prim "
+                "(needs >= 1.2); base SHAKE opener e2e will SKIP")
+        endif()
     else()
         message(WARNING "OP.ORACLE: libtalos_syndrome "
             "${_syn_major}.${_syn_minor}.${_syn_patch} outside supported [1.0, 2.0); "

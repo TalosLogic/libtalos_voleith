@@ -70,10 +70,23 @@ typedef enum {
 #define VOLEITH_RS_OPENER_ARGUS_PRIM_HIROSE 0x03u /* reserved, not compiled */
 #define VOLEITH_RS_OPENER_ARGUS_PRIM_GROSTL512                                 \
     0x04u /* reserved, not compiled */
+#define VOLEITH_RS_OPENER_ARGUS_PRIM_SHAKE128                                  \
+    0x05u /* SHAKE128 XOF (base GF2) */
+#define VOLEITH_RS_OPENER_ARGUS_PRIM_SHAKE256                                  \
+    0x06u /* SHAKE256 XOF (base GF2) */
 
 /* Domain-separation IV core width (contract A5); zero-padded to 64 B internally
  * for the Grostl KDF. */
 #define VOLEITH_RS_OPENER_ARGUS_DS_IV_BYTES 16u
+
+/*
+ * Byte offset of the prim_id (KDF/DEM-hash selector) inside the 16-byte DS IV
+ * (contract A5): ds_iv = "TALOSArgus" || lambda_byte || prim_id || n0_byte ||
+ * version_u24be.  The SHAKE DEM reuses a set's IV but overrides this byte with
+ * its SHAKE prim_id, so a SHAKE tag is domain-separated from the AES-family
+ * default at the same (lambda, n0).  Must match libtalos_syndrome's ARGUS_DS_IV.
+ */
+#define VOLEITH_RS_OPENER_ARGUS_DS_IV_PRIM_OFF 11u
 
 /*
  * Resolved per-set values (contract A7): the byte-exact diff target against

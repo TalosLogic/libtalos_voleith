@@ -204,12 +204,22 @@ run_level(const char *label, voleith_rs_opener_argus_set_t vset,
     {
         const uint8_t msg[] = "OP.ORACLE end-to-end";
         size_t msg_len = sizeof(msg) - 1;
+        /*
+         * Pooled sign (Option B): the two levels run in series, but each opener
+         * proof is threaded.  The worker count is capped (not the physical-core
+         * default) so the heavy lambda256 proof does not run past the prover's
+         * ~8-worker plateau on many-core hosts (docs/BENCHMARKS.md) and so the
+         * test's core footprint matches its CTest PROCESSORS declaration (8).
+         * Proof bytes are identical to the single-threaded path.
+         */
+        voleith_threading_opts_t pool_opts = {8u, NULL};
 
         check("honest sign ok",
-              voleith_rs_sign(&sig, &cfg, params, sks, NULL, &path, &pub, msg,
-                              msg_len) == 0);
+              voleith_rs_sign_ex(&sig, &cfg, params, sks, NULL, &path, &pub,
+                                 msg, msg_len, &pool_opts) == 0);
         check("honest verify accepts",
-              voleith_rs_verify(&sig, &cfg, params, &pub, msg, msg_len) == 0);
+              voleith_rs_verify_ex(&sig, &cfg, params, &pub, msg, msg_len,
+                                   &pool_opts) == 0);
         if (sig.data == NULL)
             goto done;
 

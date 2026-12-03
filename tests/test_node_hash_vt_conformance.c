@@ -192,6 +192,25 @@ static const vt_case_t CASES[] = {
      128, LEAF_SIZES_FIXED128, N_LEAF_SIZES_FIXED128, 128u, 0},
     {"grostl-512-fixed256-norm", &voleith_node_hash_grostl512_fixed256_norm, 64,
      256, LEAF_SIZES_FIXED256, N_LEAF_SIZES_FIXED256, 256u, 0},
+    /* Degree-7 (d7) twins (ticket N1): same node output, smaller witness. */
+    {"aes-dm-d7", &voleith_node_hash_aes_dm_d7, 16, 64, LEAF_SIZES_VARIABLE,
+     N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
+    {"aes-cmac128-d7", &voleith_node_hash_aes_cmac128_d7, 16, 64,
+     LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
+    {"hirose-aes-256-d7", &voleith_node_hash_hirose_d7, 32, 128,
+     LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
+    {"hirose-aes-256-fixed32-d7", &voleith_node_hash_hirose_fixed32_d7, 32, 128,
+     LEAF_SIZES_FIXED32, N_LEAF_SIZES_FIXED32, LEAF_DATA_BYTES, 0},
+    {"hirose-aes-256-fixed96-d7", &voleith_node_hash_hirose_fixed96_d7, 32, 128,
+     LEAF_SIZES_FIXED96, N_LEAF_SIZES_FIXED96, 96u, 0},
+    {"grostl-256-fixed-d7", &voleith_node_hash_grostl256_fixed_d7, 32, 128,
+     LEAF_SIZES_FIXED32, N_LEAF_SIZES_FIXED32, 32u, 0},
+    {"grostl-512-fixed-d7", &voleith_node_hash_grostl512_fixed_d7, 64, 256,
+     LEAF_SIZES_FIXED64, N_LEAF_SIZES_FIXED64, 64u, 0},
+    {"grostl-256-fixed128-d7", &voleith_node_hash_grostl256_fixed128_d7, 32,
+     128, LEAF_SIZES_FIXED128, N_LEAF_SIZES_FIXED128, 128u, 0},
+    {"grostl-512-fixed256-d7", &voleith_node_hash_grostl512_fixed256_d7, 64,
+     256, LEAF_SIZES_FIXED256, N_LEAF_SIZES_FIXED256, 256u, 0},
     {"grostl256", &voleith_node_hash_grostl256, 32, 128, LEAF_SIZES_VARIABLE,
      N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
     {"grostl256_t27", &voleith_node_hash_grostl256_t27, 27, 108,
@@ -958,6 +977,77 @@ check_norm_vs_frozen(const char *label, const voleith_node_hash_vt *norm,
 }
 
 /* ================================================================
+ * 8b. d7 twin: smaller witness than BOTH the norm and frozen twins,
+ * identical node output.
+ *
+ * The d7 vt's reduced inv_in is the point of the family.  Unlike the
+ * norm twin (clean integer ratio), the d7 witness ratio is not asserted
+ * exactly here; the acceptance criterion is simply that d7 < norm for
+ * every inv_in slot, with byte-identical node output to the frozen
+ * twin.  The per-slot conformance checks above already prove each d7
+ * vt's witness builder matches its own circuit and software helper.
+ * ================================================================ */
+
+static void
+check_d7_vs_twins(const char *label, const voleith_node_hash_vt *d7,
+                  const voleith_node_hash_vt *norm,
+                  const voleith_node_hash_vt *frozen)
+{
+    char name[192];
+
+    printf("  %s vs %s / %s\n", d7->name, norm->name, frozen->name);
+
+    snprintf(name, sizeof(name),
+             "[%s] node_bytes / cr_bits match norm + frozen twins", label);
+    check(name, d7->node_bytes == norm->node_bytes &&
+                    d7->cr_bits == norm->cr_bits &&
+                    d7->node_bytes == frozen->node_bytes &&
+                    d7->cr_bits == frozen->cr_bits);
+
+    /* inode: d7 strictly smaller than both norm and frozen. */
+    size_t di = d7->inode_invin_bytes();
+    size_t ni = norm->inode_invin_bytes();
+    size_t fi = frozen->inode_invin_bytes();
+    snprintf(name, sizeof(name),
+             "[%s] inode inv_in d7=%zu < norm=%zu < frozen=%zu", label, di, ni,
+             fi);
+    check(name, di < ni && ni < fi);
+
+    /* leaf: d7 strictly smaller than both across the sweep. */
+    for (size_t k = 0; k < N_LEAF_SIZES_VARIABLE; k++) {
+        size_t N = LEAF_SIZES_VARIABLE[k];
+        size_t dl = d7->leaf_invin_bytes(N);
+        size_t nl = norm->leaf_invin_bytes(N);
+        size_t fl = frozen->leaf_invin_bytes(N);
+        snprintf(name, sizeof(name),
+                 "[%s] leaf inv_in (N=%zu) d7=%zu < norm=%zu < frozen=%zu",
+                 label, N, dl, nl, fl);
+        check(name, dl < nl && nl < fl);
+    }
+
+    /* Output parity: leaf_hash and inode_hash equal the frozen twin. */
+    uint8_t data[LEAF_DATA_BYTES];
+    for (size_t i = 0; i < LEAF_DATA_BYTES; i++)
+        data[i] = (uint8_t)(0xA0 + i);
+    uint8_t d7_leaf[MAX_NODE_BYTES], froz_leaf[MAX_NODE_BYTES];
+    MUST_OK(d7->leaf_hash(data, LEAF_DATA_BYTES, d7_leaf));
+    MUST_OK(frozen->leaf_hash(data, LEAF_DATA_BYTES, froz_leaf));
+    snprintf(name, sizeof(name), "[%s] leaf_hash == frozen twin", label);
+    check(name, memcmp(d7_leaf, froz_leaf, d7->node_bytes) == 0);
+
+    uint8_t L[MAX_NODE_BYTES], R[MAX_NODE_BYTES];
+    for (size_t i = 0; i < d7->node_bytes; i++) {
+        L[i] = (uint8_t)(0x10 + i);
+        R[i] = (uint8_t)(0xE0 - i);
+    }
+    uint8_t d7_inode[MAX_NODE_BYTES], froz_inode[MAX_NODE_BYTES];
+    MUST_OK(d7->inode_hash(L, R, d7_inode));
+    MUST_OK(frozen->inode_hash(L, R, froz_inode));
+    snprintf(name, sizeof(name), "[%s] inode_hash == frozen twin", label);
+    check(name, memcmp(d7_inode, froz_inode, d7->node_bytes) == 0);
+}
+
+/* ================================================================
  * Run all conformance checks per vt.
  * ================================================================ */
 
@@ -1017,6 +1107,41 @@ main(void)
     check_norm_vs_frozen("grostl-512-fixed256-norm",
                          &voleith_node_hash_grostl512_fixed256_norm,
                          &voleith_node_hash_grostl512_fixed256, 4, 3);
+
+    printf("\n--- d7 vs norm / frozen twins ---\n");
+    check_d7_vs_twins("aes-dm-d7", &voleith_node_hash_aes_dm_d7,
+                      &voleith_node_hash_aes_dm_norm,
+                      &voleith_node_hash_aes_dm);
+    check_d7_vs_twins("aes-cmac128-d7", &voleith_node_hash_aes_cmac128_d7,
+                      &voleith_node_hash_aes_cmac128_norm,
+                      &voleith_node_hash_aes_cmac128);
+    check_d7_vs_twins("hirose-aes-256-d7", &voleith_node_hash_hirose_d7,
+                      &voleith_node_hash_hirose_norm,
+                      &voleith_node_hash_hirose);
+    check_d7_vs_twins("hirose-aes-256-fixed32-d7",
+                      &voleith_node_hash_hirose_fixed32_d7,
+                      &voleith_node_hash_hirose_fixed32_norm,
+                      &voleith_node_hash_hirose_fixed32);
+    check_d7_vs_twins("hirose-aes-256-fixed96-d7",
+                      &voleith_node_hash_hirose_fixed96_d7,
+                      &voleith_node_hash_hirose_fixed96_norm,
+                      &voleith_node_hash_hirose_fixed96);
+    check_d7_vs_twins("grostl-256-fixed-d7",
+                      &voleith_node_hash_grostl256_fixed_d7,
+                      &voleith_node_hash_grostl256_fixed_norm,
+                      &voleith_node_hash_grostl256_fixed);
+    check_d7_vs_twins("grostl-512-fixed-d7",
+                      &voleith_node_hash_grostl512_fixed_d7,
+                      &voleith_node_hash_grostl512_fixed_norm,
+                      &voleith_node_hash_grostl512_fixed);
+    check_d7_vs_twins("grostl-256-fixed128-d7",
+                      &voleith_node_hash_grostl256_fixed128_d7,
+                      &voleith_node_hash_grostl256_fixed128_norm,
+                      &voleith_node_hash_grostl256_fixed128);
+    check_d7_vs_twins("grostl-512-fixed256-d7",
+                      &voleith_node_hash_grostl512_fixed256_d7,
+                      &voleith_node_hash_grostl512_fixed256_norm,
+                      &voleith_node_hash_grostl512_fixed256);
 
     printf("\n%d / %d tests passed\n", total_pass, total_tests);
     return (total_pass == total_tests) ? 0 : 1;

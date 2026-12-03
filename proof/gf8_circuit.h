@@ -275,6 +275,104 @@ typedef struct {
 } gf8_grostl_norm_entry_t;
 
 /*
+ * degree-7 S-box evaluation constraint (FAEST v3 sections 7.4 / A.2), the
+ * cipher-agnostic core shared by the AES (A2) and Grostl (G1) degree-7 circuits
+ * the same way voleith_gf8_assert_product3 / voleith_gf8_add_norm_embed are
+ * shared by the norm twins.  It pins, per S-box, out = Sbox(in) evaluated as
+ *
+ *   z   = in^254 = in^2 * in^4 * ... * in^128   (product of 7 Galois conjugates
+ *         built with 6 field multiplications; each conjugate in^(2^i) is a free
+ *         Frobenius image of the committed input, GF8_NORM_SQ),
+ *   out = GF8_NORM_AFFINE_C[8] XOR sum_{k=0}^{7} GF8_NORM_AFFINE_C[k] * z^(2^k)
+ *
+ * so the output is a degree-7 line in the single committed input byte, with no
+ * intermediate commitments (the witness win vs the legacy inverse byte per
+ * S-box).  The affine constants are the AES affine's linearized polynomial,
+ * already pinned as GF8_NORM_AFFINE_C.  A circuit with any d7 S-box raises its
+ * QS opening degree to 7.
+ *
+ * Kept in a table separate from gf8_constraint_entry_t (like the LT, syndrome
+ * and norm tables) so the fixed-degree path stays byte-identical.
+ *
+ * Wire layout in the shared d7 bit pool for this entry (2 * nst ids):
+ *   pool[wires_off + 0*nst + i]   in[i]:  committed S-box input byte wire
+ *   pool[wires_off + 1*nst + i]   out[i]: S-box output byte wire (any kind;
+ *                                         the caller decides witness/instance)
+ */
+typedef struct {
+    size_t wires_off; /* pool offset of the 2*nst wire ids (in then out) */
+    unsigned int nst; /* number of S-boxes in this batch */
+} gf8_d7_entry_t;
+
+/*
+ * AES degree-7 meet-in-the-middle round-pair constraint (adapted from FAEST
+ * v3.0 Fig 7.17), the AES-specific wrapper around the d7 S-box core.  For one
+ * iteration it matches a forward round-evaluation against a backward one, per
+ * state byte:
+ *
+ *   st = AddRoundKey(MixColumns(ShiftRows(SBoxEval(state_in))), k_odd)
+ *   b  = InverseSBoxEval(InverseShiftRows(s_tilde))
+ *   z_i = b_i - st_i   (asserted 0; a degree-7 relation, qs_degree 7)
+ *
+ * SBoxEval is A1's forward d7 S-box (gf8p_d7_sbox_line); InverseSBoxEval is the
+ * free inverse-affine (GF8_NORM_INV_AFFINE) then the same x^254 conjugate
+ * product.  ShiftRows / MixColumns and InverseShiftRows are free GF(2^8)-linear
+ * maps / byte permutations applied inside the accumulate; the round key k_odd
+ * is a committed (degree-1) wire group, top-aligned into the degree-7 relation.
+ * The iteration is uniform (same for every round pair); the caller passes the
+ * committed post-ShiftRows state as s_tilde (for the final round that state is
+ * also committed, and the circuit produces output = s_tilde XOR kR).
+ *
+ * Wire layout in the shared d7-roundpair pool for this entry (3 * nst ids):
+ *   pool[wires_off + 0*nst + i]   state_in[i]: round-(2r+1) S-box input wires
+ *   pool[wires_off + 1*nst + i]   s_tilde[i]:  committed post-ShiftRows state
+ *                                              of round 2r+2
+ *   pool[wires_off + 2*nst + i]   k_odd[i]:    round key k_{2r+1}
+ */
+typedef struct {
+    size_t wires_off; /* pool offset of the 3*nst wire ids */
+    unsigned int nst; /* state bytes (16 for AES) */
+} gf8_aes_d7_entry_t;
+
+/*
+ * Grostl degree-7 meet-in-the-middle round-pair constraint (ticket G1), the
+ * Grostl-specific wrapper around the d7 S-box core, sibling of
+ * gf8_aes_d7_entry_t.  Like the AES d7 round pair it matches a forward round
+ * evaluation against a backward one per state byte, but with Grostl's P/Q
+ * ShiftBytes + MixBytes linear layer and a PUBLIC AddRoundConstant (no secret
+ * round key).  It therefore carries the same (cols, shift, is_q, odd_round)
+ * parameters as the Grostl norm entry and commits only 2*nst wires (dropping
+ * the norm entry's packed-norm representation, the per-byte witness win):
+ *
+ *   st  = AddRoundConstant_odd(MixBytes(ShiftBytes(SBoxEval(state_in))))
+ *   b   = InverseSBoxEval(InverseShiftBytes(s_tilde))
+ *   z_i = b_i - st_i   (asserted 0; a degree-7 relation, qs_degree 7)
+ *
+ * SBoxEval is A1's forward d7 S-box (gf8p_d7_sbox_line); InverseSBoxEval is the
+ * free inverse-affine (GF8_NORM_INV_AFFINE) then the same x^254 conjugate
+ * product.  ShiftBytes / MixBytes and InverseShiftBytes are free GF(2^8)-linear
+ * maps / byte permutations applied inside the accumulate; the odd-round
+ * AddRoundConstant is a public constant entering the degree-7 relation's
+ * pure-value coefficient.  The even-round public AddRoundConstant is applied
+ * free by the caller before the gadget (folded into state_in).
+ *
+ * Wire layout in the shared Grostl d7-roundpair pool for this entry (2*nst):
+ *   pool[wires_off + 0*nst + i]   state_in[i]: even-round S-box input byte wire
+ *                                              (= state XOR the public even
+ *                                              AddRoundConstant, applied free)
+ *   pool[wires_off + 1*nst + i]   s_tilde[i]:  committed odd-round reset state
+ *                                              (after odd SubBytes + ShiftBytes)
+ */
+typedef struct {
+    size_t wires_off;  /* pool offset of the 2*nst wire ids */
+    unsigned int nst;  /* state bytes: 64 (Grostl-256) or 128 (-512) */
+    unsigned int cols; /* state columns: 8 (Grostl-256) or 16 (-512) */
+    uint8_t shift[8];  /* ShiftBytes row shifts for this permutation */
+    uint8_t odd_round; /* round number of the pair's odd (second) round */
+    uint8_t is_q;      /* 1 = Q permutation ARC, 0 = P */
+} gf8_grostl_d7_entry_t;
+
+/*
  * The GF(2⁸) circuit - opaque type, constructed via the builder API below.
  */
 typedef struct voleith_gf8_circuit voleith_gf8_circuit_t;
@@ -513,10 +611,21 @@ size_t voleith_gf8_circuit_gate_count(const voleith_gf8_circuit_t *c);
 size_t voleith_gf8_circuit_mul_count(const voleith_gf8_circuit_t *c);
 
 /*
+ * Register a high-degree assert's QuickSilver opening degree for this circuit
+ * (e.g. the degree-7 S-box relation or a degree-16 Keccak round-match).  The
+ * tracked maximum is monotonic (only ever raised) and feeds qs_degree below.
+ * d may be any degree up to VOLEITH_QS_D_MAX; there is no cap below it, and the
+ * prover/verifier reject a circuit whose qs_degree exceeds VOLEITH_QS_D_MAX.
+ */
+void voleith_gf8_circuit_set_max_qs_degree(voleith_gf8_circuit_t *c,
+                                           uint32_t d);
+
+/*
  * Maximum QuickSilver constraint degree d in force for this circuit.  The
  * proof opens d+1 coefficients (a_0..a_d) and the QS mask region is d*lambda
- * bits.  All circuits built today are degree-2; d is derived per-circuit and
- * is NOT transmitted on the wire.
+ * bits.  d is the maximum over all constraint families (baseline 2 for the
+ * MUL/assert_product path, plus any LT, syndrome, or high-degree assert); it is
+ * derived per-circuit and is NOT transmitted on the wire.
  */
 unsigned int voleith_gf8_circuit_qs_degree(const voleith_gf8_circuit_t *c);
 
@@ -658,6 +767,96 @@ const gf8_grostl_norm_entry_t *
 voleith_gf8_circuit_grostl_norm_constraints(const voleith_gf8_circuit_t *c);
 const gf8_wire_id *
 voleith_gf8_circuit_grostl_norm_wires(const voleith_gf8_circuit_t *c);
+
+/*
+ * Assert nst degree-7 AES S-box evaluations out[i] = Sbox(in[i]) (see
+ * gf8_d7_entry_t).  The cipher-agnostic degree-7 S-box core: AES (A2) and
+ * Grostl (G1) call it per S-box and wrap their own linear-layer / MitM asserts
+ * around it, exactly as both call voleith_gf8_assert_product3 for the norm
+ * twins.  Zero VOLE slots (no intermediate commitments).  Raises the circuit's
+ * QS opening degree to 7.
+ *
+ *   in   nst committed S-box input byte wires.
+ *   out  nst S-box output byte wires (caller-chosen kind).
+ *   nst  number of S-boxes.
+ */
+void voleith_gf8_assert_d7_sbox(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                                const gf8_wire_id *out, unsigned int nst);
+
+/*
+ * Read-only access to the degree-7 S-box constraint table and its shared wire
+ * pool (for QuickSilver prove/verify and evaluation).
+ */
+size_t voleith_gf8_circuit_d7_count(const voleith_gf8_circuit_t *c);
+const gf8_d7_entry_t *
+voleith_gf8_circuit_d7_constraints(const voleith_gf8_circuit_t *c);
+const gf8_wire_id *voleith_gf8_circuit_d7_wires(const voleith_gf8_circuit_t *c);
+
+/*
+ * Assert one AES degree-7 meet-in-the-middle round pair (see gf8_aes_d7_entry_t):
+ * matches the forward round evaluation of `state_in` under round key `k_odd`
+ * against the backward reconstruction from the committed post-ShiftRows state
+ * `s_tilde`, per state byte.  Zero VOLE slots.  Raises the circuit's QS opening
+ * degree to 7.
+ *
+ *   state_in  nst round-(2r+1) S-box input byte wires.
+ *   s_tilde   nst committed post-ShiftRows state byte wires of round 2r+2.
+ *   k_odd     nst round-key wires (k_{2r+1}).
+ *   nst       state size in bytes (16 for AES).
+ */
+void voleith_gf8_assert_aes_d7_roundpair(voleith_gf8_circuit_t *c,
+                                         const gf8_wire_id *state_in,
+                                         const gf8_wire_id *s_tilde,
+                                         const gf8_wire_id *k_odd,
+                                         unsigned int nst);
+
+/*
+ * Read-only access to the AES d7 round-pair constraint table and its shared
+ * wire pool (for QuickSilver prove/verify and evaluation).
+ */
+size_t voleith_gf8_circuit_aes_d7_count(const voleith_gf8_circuit_t *c);
+const gf8_aes_d7_entry_t *
+voleith_gf8_circuit_aes_d7_constraints(const voleith_gf8_circuit_t *c);
+const gf8_wire_id *
+voleith_gf8_circuit_aes_d7_wires(const voleith_gf8_circuit_t *c);
+
+/*
+ * Assert one Grostl degree-7 meet-in-the-middle round pair (see
+ * gf8_grostl_d7_entry_t): the Grostl sibling of
+ * voleith_gf8_assert_aes_d7_roundpair, matching the forward evaluation of the
+ * even-round S-box input `state_in` through the odd-round AddRoundConstant
+ * against the backward reconstruction from the committed odd-round reset state
+ * `s_tilde`, per state byte.  Grostl's permutations carry no secret key, so the
+ * round constants come from (is_q, odd_round, cols) and the ShiftBytes
+ * permutation from (shift, cols).  Zero VOLE slots.  Raises the circuit's QS
+ * opening degree to 7.
+ *
+ *   state_in  nst even-round S-box input byte wires (state XOR the public
+ *             even-round AddRoundConstant, applied free by the caller).
+ *   s_tilde   nst committed odd-round reset-state wires (after odd SubBytes and
+ *             ShiftBytes; the caller applies the odd-round MixBytes afterward).
+ *   nst       state size in bytes (64 Grostl-256, 128 Grostl-512).
+ *   cols      state columns (8 Grostl-256, 16 Grostl-512).
+ *   shift     the permutation's ShiftBytes row shifts (8 entries).
+ *   is_q      1 for the Q permutation's AddRoundConstant, 0 for P.
+ *   odd_round the round number of the pair's odd (second) round.
+ */
+void voleith_gf8_assert_grostl_d7_roundpair(voleith_gf8_circuit_t *c,
+                                            const gf8_wire_id *state_in,
+                                            const gf8_wire_id *s_tilde,
+                                            unsigned int nst, unsigned int cols,
+                                            const uint8_t shift[8], int is_q,
+                                            unsigned int odd_round);
+
+/*
+ * Read-only access to the Grostl d7 round-pair constraint table and its shared
+ * wire pool (for QuickSilver prove/verify and evaluation).
+ */
+size_t voleith_gf8_circuit_grostl_d7_count(const voleith_gf8_circuit_t *c);
+const gf8_grostl_d7_entry_t *
+voleith_gf8_circuit_grostl_d7_constraints(const voleith_gf8_circuit_t *c);
+const gf8_wire_id *
+voleith_gf8_circuit_grostl_d7_wires(const voleith_gf8_circuit_t *c);
 
 /*
  * Assert the QC-MDPC syndrome relation s = M * e^T (global-bit

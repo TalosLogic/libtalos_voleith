@@ -10,7 +10,8 @@ cmake_minimum_required(VERSION 3.16)
 set(EXAMPLE_NAMES
     example_aes
     example_aes_gf8
-    example_aes_norm_gf8
+    example_aes_norm_d7_gf8
+    example_aes_d7_gf8
     example_aes_cmac
     example_aes_cmac_gf8
     example_kdf
@@ -19,7 +20,8 @@ set(EXAMPLE_NAMES
     example_merkle_gf8
     example_merkle_grostl_gf8
     example_merkle_hirose_gf8
-    example_membership_vt_norm_gf8
+    example_membership_vt_norm_d7_gf8
+    example_membership_bit_vt_fips202
     example_grostl_fixed_merkle
     example_hirose_gf8
     example_hirose_leaf_gf8
@@ -33,6 +35,10 @@ set(EXAMPLE_NAMES
     example_kvac_pq_grostl_gf8
     example_kvac_pq_grostl_gf8_depth12
     example_ring_sig_v1_gf8
+    example_ring_sig_v1_bit_fips202
+    example_rs_bit_composite_fips202
+    example_rs_bit_opener_fips202
+    example_rs_epoch_bit_fips202
     example_ring_sig_v1_revocable_gf8
     example_rs_v2_linkable_gf8
     example_rs_v3_attribute_gf8
@@ -52,6 +58,7 @@ set(EXAMPLE_NAMES
     example_threading_verify_aes_gf8
     example_threading_verify_membership_vt_gf8
     example_threading_rlnc_gf16
+    example_keccak_sponge
     example_bench_release
     example_shipshape_parse_prove
     example_shipshape_anon_membership

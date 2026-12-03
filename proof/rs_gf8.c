@@ -219,6 +219,9 @@ voleith_rs_config_validate(const voleith_rs_config_t *cfg)
     } else {
         if (cfg->opener_pk != NULL || cfg->opener_pk_bytes != 0)
             return -1;
+        if (cfg->opener_otp_d7 !=
+            0) /* selector is meaningless with no opener */
+            return -1;
     }
 
     /*
@@ -386,6 +389,14 @@ voleith_rs_config_fingerprint(const voleith_rs_config_t *cfg,
         rc |= voleith_shake256_absorb_u32_le(&ctx, (uint32_t)cfg->opener_set);
         rc |= voleith_shake256_absorb(&ctx, mdigest, sizeof(mdigest));
         rc |= voleith_shake256_absorb(&ctx, &hash_id, 1);
+
+        /* OTP-hash degree selector, absorbed only when the non-default d7 twin
+         * is emitted so every frozen (d7=0) opener fingerprint stays byte-
+         * identical to the pre-selector value.  Binds the d7 KDF gadget (Q4). */
+        if (cfg->opener_otp_d7) {
+            uint8_t d7_tag = 0x01u;
+            rc |= voleith_shake256_absorb(&ctx, &d7_tag, 1);
+        }
     }
 
     /* nonzero only on absorb-after-squeeze (unreachable here, single squeeze
@@ -796,14 +807,25 @@ voleith_rs_pack_witness(const voleith_rs_config_t *cfg,
         if (ichor_bitpack_le32(support, layout->opener_support_bytes,
                                path->opener_support, op->t, op->idx_bits) != 0)
             goto out;
-        if (op->prim_default == VOLEITH_RS_OPENER_ARGUS_PRIM_AESDM)
-            voleith_rs_opener_kdf_aesdm_build_witness(
-                op->ds_iv, support, op->msg_bytes,
-                witness_out + layout->opener_kdf_invin_off);
-        else if (op->prim_default == VOLEITH_RS_OPENER_ARGUS_PRIM_GROSTL256)
-            voleith_rs_opener_kdf_grostl256_build_witness(
-                op->ds_iv, support, op->msg_bytes,
-                witness_out + layout->opener_kdf_invin_off);
+        if (op->prim_default == VOLEITH_RS_OPENER_ARGUS_PRIM_AESDM) {
+            if (cfg->opener_otp_d7)
+                voleith_rs_opener_kdf_aesdm_d7_build_witness(
+                    op->ds_iv, support, op->msg_bytes,
+                    witness_out + layout->opener_kdf_invin_off);
+            else
+                voleith_rs_opener_kdf_aesdm_build_witness(
+                    op->ds_iv, support, op->msg_bytes,
+                    witness_out + layout->opener_kdf_invin_off);
+        } else if (op->prim_default == VOLEITH_RS_OPENER_ARGUS_PRIM_GROSTL256) {
+            if (cfg->opener_otp_d7)
+                voleith_rs_opener_kdf_grostl256_d7_build_witness(
+                    op->ds_iv, support, op->msg_bytes,
+                    witness_out + layout->opener_kdf_invin_off);
+            else
+                voleith_rs_opener_kdf_grostl256_build_witness(
+                    op->ds_iv, support, op->msg_bytes,
+                    witness_out + layout->opener_kdf_invin_off);
+        }
     }
 
     rc = 0;
@@ -1473,10 +1495,11 @@ out:
 }
 
 int
-voleith_rs_sign(voleith_rs_sig_t *sig_out, const voleith_rs_config_t *cfg,
-                const voleith_params_t *params, const uint8_t *sk,
-                const uint8_t *attrs, const voleith_rs_path_t *path,
-                const voleith_rs_public_t *pub, const uint8_t *m, size_t m_len)
+voleith_rs_sign_ex(voleith_rs_sig_t *sig_out, const voleith_rs_config_t *cfg,
+                   const voleith_params_t *params, const uint8_t *sk,
+                   const uint8_t *attrs, const voleith_rs_path_t *path,
+                   const voleith_rs_public_t *pub, const uint8_t *m,
+                   size_t m_len, const voleith_threading_opts_t *opts)
 {
     voleith_gf8_circuit_t *circuit = NULL;
     voleith_rs_layout_t layout;
@@ -1528,12 +1551,14 @@ voleith_rs_sign(voleith_rs_sig_t *sig_out, const voleith_rs_config_t *cfg,
     if (voleith_rs_compute_fs_seed(cfg, pub, m, m_len, fs_seed) != 0)
         goto out;
 
-    /* prove_v2 runs circuit_eval first; a witness that does not satisfy
+    /* prove runs circuit_eval first; a witness that does not satisfy
      * every module constraint (membership, predicate, nullifier,
-     * commitment, revocation, spent-set) fails here with -1. */
-    if (voleith_gf8_prove_v2(
+     * commitment, revocation, spent-set) fails here with -1.  opts drives
+     * the worker pool (NULL = physical-core default; {nthreads=1} =
+     * single-threaded); the proof bytes are independent of thread count. */
+    if (voleith_gf8_prove_v2_ex(
             &proof, params, circuit, witness, layout.witness_bytes, instance,
-            layout.instance_bytes, fs_seed, sizeof(fs_seed)) != 0)
+            layout.instance_bytes, fs_seed, sizeof(fs_seed), opts) != 0)
         goto out;
 
     sig_out->data = proof.data;
@@ -1554,6 +1579,19 @@ out:
     return rc;
 }
 
+int
+voleith_rs_sign(voleith_rs_sig_t *sig_out, const voleith_rs_config_t *cfg,
+                const voleith_params_t *params, const uint8_t *sk,
+                const uint8_t *attrs, const voleith_rs_path_t *path,
+                const voleith_rs_public_t *pub, const uint8_t *m, size_t m_len)
+{
+    /* Historical behavior: single-threaded (matches voleith_gf8_prove). */
+    voleith_threading_opts_t opts = {.nthreads = 1, .pool = NULL};
+
+    return voleith_rs_sign_ex(sig_out, cfg, params, sk, attrs, path, pub, m,
+                              m_len, &opts);
+}
+
 /* Reject a non-canonical packed syndrome s: the top (block_bytes*8 - p) pad
  * bits of the last byte MUST be zero (contract A0 canonical packing), mirroring
  * Argus's EMALFORMED check.  s is block_bytes = ceil(p/8) bytes, LSB-first. */
@@ -1568,10 +1606,11 @@ opener_s_canonical(const voleith_rs_opener_argus_params_t *op, const uint8_t *s)
 }
 
 int
-voleith_rs_verify(const voleith_rs_sig_t *sig, const voleith_rs_config_t *cfg,
-                  const voleith_params_t *params,
-                  const voleith_rs_public_t *pub, const uint8_t *m,
-                  size_t m_len)
+voleith_rs_verify_ex(const voleith_rs_sig_t *sig,
+                     const voleith_rs_config_t *cfg,
+                     const voleith_params_t *params,
+                     const voleith_rs_public_t *pub, const uint8_t *m,
+                     size_t m_len, const voleith_threading_opts_t *opts)
 {
     voleith_gf8_circuit_t *circuit = NULL;
     voleith_rs_layout_t layout;
@@ -1617,14 +1656,26 @@ voleith_rs_verify(const voleith_rs_sig_t *sig, const voleith_rs_config_t *cfg,
 
     proof_view.data = sig->data;
     proof_view.len = sig->len;
-    rc = voleith_gf8_verify_v2(&proof_view, params, circuit, instance,
-                               layout.instance_bytes, fs_seed, sizeof(fs_seed));
+    rc = voleith_gf8_verify_v2_ex(&proof_view, params, circuit, instance,
+                                  layout.instance_bytes, fs_seed,
+                                  sizeof(fs_seed), opts);
 
 out:
     free(instance);
     voleith_secure_zero(fs_seed, sizeof(fs_seed));
     voleith_gf8_circuit_free(circuit);
     return rc;
+}
+
+int
+voleith_rs_verify(const voleith_rs_sig_t *sig, const voleith_rs_config_t *cfg,
+                  const voleith_params_t *params,
+                  const voleith_rs_public_t *pub, const uint8_t *m,
+                  size_t m_len)
+{
+    voleith_threading_opts_t opts = {.nthreads = 1, .pool = NULL};
+
+    return voleith_rs_verify_ex(sig, cfg, params, pub, m, m_len, &opts);
 }
 
 /* ================================================================

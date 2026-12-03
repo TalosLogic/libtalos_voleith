@@ -1,0 +1,129 @@
+/*
+ * Copyright (c) 2026 Jason Crawford
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * merkle_bit_vt_helpers.c - software helpers for hash-agnostic
+ * base-GF(2) Merkle trees driven by voleith_node_hash_bit_vt.
+ *
+ * Mirrors merkle_vt_gf8_helpers.c for the SHAKE / SHA-3 bit vt (ticket
+ * N3): a level-by-level inode walk with a ping-pong node buffer,
+ * emitting the LSB-first sibling path when requested.
+ */
+
+#include "merkle_bit_vt_helpers.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int
+is_power_of_two(size_t n)
+{
+    return n > 0 && (n & (n - 1)) == 0;
+}
+
+/*
+ * Level-by-level walker shared by build / compute_path.  Maintains a
+ * ping-pong (cur, next) pair of node buffers and applies vt->inode_hash
+ * across consecutive pairs at each level.  If siblings_out is non-NULL,
+ * emits the sibling node along the path from leaf_index (LSB first)
+ * before each compression step.
+ */
+static int
+walk_tree(const voleith_node_hash_bit_vt *vt, const uint8_t *leaf_nodes,
+          size_t n_leaves, size_t leaf_index, uint8_t *root_out,
+          uint8_t *siblings_out)
+{
+    size_t W = vt->node_bytes;
+    uint8_t *cur;
+    uint8_t *next;
+    size_t cur_n, cur_idx, level;
+
+    if (n_leaves == 1) {
+        memcpy(root_out, leaf_nodes, W);
+        return 0;
+    }
+
+    cur = calloc(n_leaves, W);
+    next = calloc(n_leaves / 2u, W);
+    if (cur == NULL || next == NULL) {
+        free(cur);
+        free(next);
+        return -1;
+    }
+
+    memcpy(cur, leaf_nodes, n_leaves * W);
+    cur_n = n_leaves;
+    cur_idx = leaf_index;
+    level = 0;
+
+    while (cur_n > 1) {
+        size_t next_n = cur_n >> 1;
+
+        if (siblings_out != NULL) {
+            size_t sib_idx = cur_idx ^ 1u;
+            memcpy(siblings_out + level * W, cur + sib_idx * W, W);
+        }
+
+        for (size_t j = 0; j < next_n; j++) {
+            if (vt->inode_hash(cur + (2u * j) * W, cur + (2u * j + 1u) * W,
+                               next + j * W) != 0) {
+                free(cur);
+                free(next);
+                return -1;
+            }
+        }
+
+        memcpy(cur, next, next_n * W);
+        cur_n = next_n;
+        cur_idx >>= 1;
+        level++;
+    }
+
+    memcpy(root_out, cur, W);
+    free(cur);
+    free(next);
+    return 0;
+}
+
+int
+voleith_merkle_bit_vt_build(const voleith_node_hash_bit_vt *vt,
+                            const uint8_t *leaf_nodes, size_t n_leaves,
+                            uint8_t *root_out)
+{
+    if (vt == NULL || leaf_nodes == NULL || root_out == NULL)
+        return -1;
+    if (!is_power_of_two(n_leaves))
+        return -1;
+    if (vt->node_bytes == 0 || vt->node_bytes > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+        return -1;
+    if (vt->inode_hash == NULL)
+        return -1;
+
+    return walk_tree(vt, leaf_nodes, n_leaves, 0, root_out, NULL);
+}
+
+int
+voleith_merkle_bit_vt_compute_path(const voleith_node_hash_bit_vt *vt,
+                                   const uint8_t *leaf_nodes, size_t n_leaves,
+                                   size_t leaf_index, uint8_t *siblings_out)
+{
+    uint8_t root_scratch[NODE_HASH_BIT_VT_MAX_NODE_BYTES];
+
+    if (vt == NULL || leaf_nodes == NULL)
+        return -1;
+    if (!is_power_of_two(n_leaves))
+        return -1;
+    if (leaf_index >= n_leaves)
+        return -1;
+    if (vt->node_bytes == 0 || vt->node_bytes > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+        return -1;
+    if (vt->inode_hash == NULL)
+        return -1;
+    if (n_leaves > 1 && siblings_out == NULL)
+        return -1;
+
+    return walk_tree(vt, leaf_nodes, n_leaves, leaf_index, root_scratch,
+                     siblings_out);
+}

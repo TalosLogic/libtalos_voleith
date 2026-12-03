@@ -22,6 +22,7 @@
  */
 
 #include "gf16_proof.h"
+#include "crt_params.h" /* v3: voleith_paramvole_for_id */
 #include "fiat_shamir.h"
 #include "gf16_circuit_fingerprint.h"
 #include "gf16_prover.h"
@@ -33,7 +34,8 @@
 #include "../vole/voleith.h"
 #include "../vole/convert.h"
 #include "../vole/vc.h"
-#include "circuit.h" /* VOLEITH_STACK_BUF_MAX */
+#include "../vole/vole_crt.h" /* v3: VOLECommit/Reconstruct CRT */
+#include "circuit.h"          /* VOLEITH_STACK_BUF_MAX */
 
 #include "../core/field16.h"
 #include "../core/util.h"
@@ -63,6 +65,20 @@ struct voleith_gf16_prover_commit_t {
     uint8_t *pbuf;
     voleith_threadctx_t
         tctx; /* pool + ownership, plumbed to voleith_commit_ex */
+
+    /* v3 CRT path (params.vole_kind == VOLEITH_VOLE_V3_CRT); see proof.c.  ell
+     * below is the GF(2^16) element count; the committed-bit VOLE length is
+     * 16 * ell (one bit-row per bit of each element). */
+    const vcrt_paramvole_t *pv;
+    voleith_bavc_t bavc;
+    int have_bavc;
+    uint8_t **V;        /* 16*ell row pointers (CRT-lifted bit tags) */
+    uint8_t *V_buf;     /* backing store: 16*ell * (lambda/8) */
+    uint8_t *u_crt;     /* witness u, 2*ell bytes (= 16*ell bits) */
+    uint8_t *ubar;      /* nmask * (lambda/8) */
+    uint8_t *vbar;      /* nmask * (lambda/8) */
+    unsigned int nmask; /* dzk + 3 */
+    unsigned int nmult; /* CRT gate count */
 };
 
 struct voleith_gf16_verifier_reconstruct_t {
@@ -80,6 +96,16 @@ struct voleith_gf16_verifier_reconstruct_t {
     size_t n_instance;
     size_t utilde_bytes;
     unsigned int qs_degree; /* QS constraint degree d (d=2 baseline) */
+
+    /* v3 CRT path; NULL/zero on the v2 path. */
+    const vcrt_paramvole_t *pv;
+    uint8_t **Q_crt;    /* 16*ell row pointers (CRT-lifted q-tags) */
+    uint8_t *Q_crt_buf; /* backing: 16*ell * (lambda/8) */
+    uint8_t *qbar;      /* nmask * (lambda/8) */
+    uint8_t *eu_copy;   /* transmitted e~u, 4 * (lambda/8) */
+    uint8_t delta[32];  /* reconstructed Delta, lambda/8 bytes */
+    unsigned int nmask;
+    unsigned int nmult;
 };
 
 /* ================================================================
@@ -264,6 +290,8 @@ gf16_build_header_bytes(uint8_t out[VOLEITH_PROOF_HEADER_BYTES],
     h.fs_kind = (uint8_t)params->fs_kind;
     h.bavc_kind = (uint8_t)params->bavc_kind;
     h.param_set_id = (uint8_t)gf16_params_to_id(params);
+    /* vole_kind discriminator (§9.1); v2 = 0 keeps reserved all-zero. */
+    h.reserved[0] = (uint8_t)params->vole_kind;
 
     if (voleith_gf16_circuit_fingerprint(circuit, h.circuit_fp) != 0)
         return -1;
@@ -271,6 +299,132 @@ gf16_build_header_bytes(uint8_t out[VOLEITH_PROOF_HEADER_BYTES],
         return -1;
 
     return voleith_proof_header_serialize(out, &len, &h);
+}
+
+/* ================================================================
+ * v3 CRT (vole_kind == VOLEITH_VOLE_V3_CRT) size / layout
+ * ================================================================ */
+
+/*
+ * v3 per-proof CRT dimensions.  Mirrors proof.c::crt_dims but keyed on the
+ * GF(2^16) param-set id.  Returns 0, or -1 if the set has no CRT tables.
+ */
+static int
+gf16_crt_dims(const voleith_params_t *params,
+              const voleith_gf16_circuit_t *circuit,
+              const vcrt_paramvole_t **pv_out, unsigned int *nmask_out,
+              unsigned int *nmult_out, size_t *cmult_bytes_out)
+{
+    const vcrt_paramvole_t *pv =
+        voleith_paramvole_for_id(gf16_params_to_id(params));
+    if (pv == NULL)
+        return -1;
+    unsigned int nmask = voleith_gf16_circuit_qs_degree(circuit) + 3u;
+    unsigned int nmult = pv->assembled.nmult;
+
+    if (pv_out)
+        *pv_out = pv;
+    if (nmask_out)
+        *nmask_out = nmask;
+    if (nmult_out)
+        *nmult_out = nmult;
+    if (cmult_bytes_out)
+        *cmult_bytes_out = (size_t)nmask * ((nmult + 7u) / 8u);
+    return 0;
+}
+
+/*
+ * v3 proof-body size (Fig 8.2 phase 4).  ell is the GF(2^16) element count; d
+ * and each c_i are 2*ell bytes (= two bytes per element, = the 16*ell
+ * committed bits packed).
+ */
+static size_t
+gf16_proof_body_byte_size_crt(const voleith_params_t *params,
+                              const voleith_gf16_circuit_t *circuit)
+{
+    unsigned int nb = params->lambda / 8;
+    unsigned int dzk = voleith_gf16_circuit_qs_degree(circuit);
+    size_t ell_bytes = 2u * voleith_gf16_qs_ell(circuit); /* 2 bytes/element */
+    size_t cmult_bytes;
+    voleith_vc_params_t vcp;
+
+    if (gf16_crt_dims(params, circuit, NULL, NULL, NULL, &cmult_bytes) != 0)
+        return 0;
+    if (make_vc_params(&vcp, params) != 0)
+        return 0;
+    size_t decom_size = voleith_bavc_opening_size(&vcp);
+
+    return (size_t)(params->tau - 1u) * ell_bytes /* c */
+           + cmult_bytes                          /* cmult */
+           + 4u * nb                              /* e~u */
+           + ell_bytes                            /* d */
+           + (size_t)(dzk - 1u) * nb              /* a_1..a_{dzk-1} */
+           + decom_size                           /* decom_i */
+           + nb                                   /* chall_3 */
+           + IV_SIZE                              /* ivpre */
+           + 4u;                                  /* ctr */
+}
+
+/*
+ * v3 proof-body layout (Fig 8.2 order).  a_out[i] = a_{i+1} (dzk-1 opened).
+ */
+static void
+gf16_proof_layout_crt(const uint8_t *base, const voleith_params_t *params,
+                      unsigned int dzk, size_t ell_bytes, size_t cmult_bytes,
+                      size_t decom_size, const uint8_t **c_out,
+                      const uint8_t **cmult_out, const uint8_t **eu_out,
+                      const uint8_t **d_out, const uint8_t **a_out,
+                      const uint8_t **decom_i_out, const uint8_t **chall_3_out,
+                      const uint8_t **iv_out, const uint8_t **ctr_out)
+{
+    unsigned int nb = params->lambda / 8;
+    const uint8_t *p = base;
+
+    if (c_out)
+        *c_out = p;
+    p += (size_t)(params->tau - 1u) * ell_bytes;
+    if (cmult_out)
+        *cmult_out = p;
+    p += cmult_bytes;
+    if (eu_out)
+        *eu_out = p;
+    p += 4u * nb;
+    if (d_out)
+        *d_out = p;
+    p += ell_bytes;
+    for (unsigned int i = 0; i + 1u < dzk; i++) {
+        if (a_out)
+            a_out[i] = p;
+        p += nb;
+    }
+    if (decom_i_out)
+        *decom_i_out = p;
+    p += decom_size;
+    if (chall_3_out)
+        *chall_3_out = p;
+    p += nb;
+    if (iv_out)
+        *iv_out = p;
+    p += IV_SIZE;
+    if (ctr_out)
+        *ctr_out = p;
+}
+
+static void
+gf16_proof_layout_crt_w(uint8_t *base, const voleith_params_t *params,
+                        unsigned int dzk, size_t ell_bytes, size_t cmult_bytes,
+                        size_t decom_size, uint8_t **c_out, uint8_t **cmult_out,
+                        uint8_t **eu_out, uint8_t **d_out, uint8_t **a_out,
+                        uint8_t **decom_i_out, uint8_t **chall_3_out,
+                        uint8_t **iv_out, uint8_t **ctr_out)
+{
+    gf16_proof_layout_crt((const uint8_t *)base, params, dzk, ell_bytes,
+                          cmult_bytes, decom_size, (const uint8_t **)c_out,
+                          (const uint8_t **)cmult_out, (const uint8_t **)eu_out,
+                          (const uint8_t **)d_out, (const uint8_t **)a_out,
+                          (const uint8_t **)decom_i_out,
+                          (const uint8_t **)chall_3_out,
+                          (const uint8_t **)iv_out, (const uint8_t **)ctr_out);
 }
 
 /* ================================================================
@@ -282,9 +436,149 @@ voleith_gf16_commit_blob_size(const voleith_params_t *params,
                               const voleith_gf16_circuit_t *circuit)
 {
     unsigned int nb = params->lambda / 8;
-    size_t ellhat_bytes = voleith_gf16_qs_ellhat(circuit, params->lambda);
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT) {
+        /* v3 blob: header || com || c ((tau-1)*ell_bytes) || cmult || iv. */
+        size_t ell_bytes = 2u * voleith_gf16_qs_ell(circuit);
+        size_t cmult_bytes;
+        if (gf16_crt_dims(params, circuit, NULL, NULL, NULL, &cmult_bytes) != 0)
+            return 0;
+        return VOLEITH_PROOF_HEADER_BYTES + 2u * nb +
+               (size_t)(params->tau - 1u) * ell_bytes + cmult_bytes + IV_SIZE;
+    }
+    size_t ellhat_bytes = voleith_gf16_qs_ellhat_params(circuit, params);
     return VOLEITH_PROOF_HEADER_BYTES + 2u * nb +
            (params->tau - 1u) * ellhat_bytes + IV_SIZE;
+}
+
+/*
+ * v3 CRT commit phase (GF(2^16)).  Mirrors proof.c::prove_commit_crt_ex; the
+ * committed-bit VOLE length is 16 * ell (ell = GF(2^16) element count), so the
+ * secret V has 16*ell rows and u / d are 2*ell bytes.  v3 is serial.
+ */
+static int
+gf16_prove_commit_crt_ex(voleith_gf16_prover_commit_t **ctx_out,
+                         const voleith_params_t *params,
+                         const voleith_gf16_circuit_t *circuit,
+                         const voleith_gf16_t *witness,
+                         const voleith_gf16_t *instance, const uint8_t *fs_seed,
+                         size_t fs_seed_len, uint8_t *commitment_out,
+                         const voleith_threading_opts_t *opts)
+{
+    (void)witness;
+    (void)instance;
+    (void)opts;
+
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    unsigned int tau = params->tau;
+    size_t ell = voleith_gf16_qs_ell(circuit); /* GF(2^16) element count */
+    size_t ell_bytes = 2u * ell;               /* d / c_i: two bytes/element */
+    size_t ell_bits = ell * 16u;               /* committed-bit VOLE length */
+    unsigned int dzk = voleith_gf16_circuit_qs_degree(circuit);
+
+    /* v3 free-XOR label needs >= lambda committed bits (see proof.c). */
+    if (ell_bits < (size_t)lambda)
+        return -1;
+
+    const vcrt_paramvole_t *pv;
+    unsigned int nmask, nmult;
+    size_t cmult_bytes;
+    if (gf16_crt_dims(params, circuit, &pv, &nmask, &nmult, &cmult_bytes) != 0)
+        return -1;
+
+    voleith_gf16_prover_commit_t *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx)
+        return -1;
+
+    ctx->params = *params;
+    ctx->ell = ell;
+    ctx->ell_bytes = ell_bytes;
+    ctx->n_instance = voleith_gf16_circuit_instance_count(circuit);
+    ctx->qs_degree = dzk;
+    ctx->pv = pv;
+    ctx->nmask = nmask;
+    ctx->nmult = nmult;
+
+    if (make_vc_params(&ctx->vcp, params) != 0)
+        goto fail;
+
+    ctx->decom_size = voleith_bavc_opening_size(&ctx->vcp);
+    ctx->proof_size = VOLEITH_PROOF_HEADER_BYTES +
+                      gf16_proof_body_byte_size_crt(params, circuit);
+
+    ctx->pbuf = calloc(ctx->proof_size, 1);
+    if (!ctx->pbuf)
+        goto fail;
+
+    ctx->u_crt = calloc(ell_bytes ? ell_bytes : 1u, 1);
+    ctx->V_buf = calloc(ell_bits ? ell_bits : 1u, nb);
+    ctx->V = calloc(ell_bits ? ell_bits : 1u, sizeof(*ctx->V));
+    ctx->ubar = calloc(nmask, nb);
+    ctx->vbar = calloc(nmask, nb);
+    if (!ctx->u_crt || !ctx->V_buf || !ctx->V || !ctx->ubar || !ctx->vbar)
+        goto fail;
+    for (size_t j = 0; j < ell_bits; j++)
+        ctx->V[j] = ctx->V_buf + j * nb;
+
+    if (gf16_build_header_bytes(ctx->pbuf, circuit, params) != 0)
+        goto fail;
+    const uint8_t *header_bytes = ctx->pbuf;
+    uint8_t *body_base = ctx->pbuf + VOLEITH_PROOF_HEADER_BYTES;
+
+    uint8_t *c_ptr, *cmult_ptr, *eu_ptr, *d_ptr, *decom_ptr, *chall3_ptr;
+    uint8_t *iv_ptr, *ctr_ptr;
+    uint8_t *a_ptr[VOLEITH_QS_COEFFS_MAX];
+    gf16_proof_layout_crt_w(body_base, params, dzk, ell_bytes, cmult_bytes,
+                            ctx->decom_size, &c_ptr, &cmult_ptr, &eu_ptr,
+                            &d_ptr, a_ptr, &decom_ptr, &chall3_ptr, &iv_ptr,
+                            &ctr_ptr);
+    (void)eu_ptr;
+    (void)d_ptr;
+    (void)a_ptr;
+    (void)decom_ptr;
+    (void)chall3_ptr;
+    (void)ctr_ptr;
+
+    uint8_t root_seed[32];
+    {
+        uint8_t buf[48];
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H3);
+        voleith_transcript_absorb(&t, header_bytes, VOLEITH_PROOF_HEADER_BYTES);
+        voleith_transcript_absorb(&t, fs_seed, fs_seed_len);
+        voleith_transcript_squeeze(&t, buf, nb + IV_SIZE);
+        voleith_transcript_clear(&t);
+        memcpy(root_seed, buf, nb);
+        memcpy(iv_ptr, buf + nb, IV_SIZE);
+        voleith_secure_zero(buf, sizeof(buf));
+    }
+
+    uint8_t com[64];
+    int rc = voleith_vole_commit_crt(
+        &ctx->vcp, pv, lambda, root_seed, iv_ptr, ell_bits, nmask, &ctx->bavc,
+        com, c_ptr, cmult_ptr, ctx->u_crt, ctx->V, ctx->ubar, ctx->vbar);
+    voleith_secure_zero(root_seed, sizeof(root_seed));
+    if (rc != 0)
+        goto fail;
+    ctx->have_bavc = 1;
+
+    size_t off = 0;
+    memcpy(commitment_out + off, header_bytes, VOLEITH_PROOF_HEADER_BYTES);
+    off += VOLEITH_PROOF_HEADER_BYTES;
+    memcpy(commitment_out + off, com, 2u * nb);
+    off += 2u * nb;
+    memcpy(commitment_out + off, c_ptr, (size_t)(tau - 1u) * ell_bytes);
+    off += (size_t)(tau - 1u) * ell_bytes;
+    memcpy(commitment_out + off, cmult_ptr, cmult_bytes);
+    off += cmult_bytes;
+    memcpy(commitment_out + off, iv_ptr, IV_SIZE);
+
+    *ctx_out = ctx;
+    return 0;
+
+fail:
+    voleith_gf16_prover_commit_free(ctx);
+    return -1;
 }
 
 int
@@ -321,12 +615,18 @@ voleith_gf16_prove_commit_ex(
     if (voleith_gf16_circuit_validate(circuit) != 0)
         return -1;
 
+    /* v3 CRT path: separate commit (keeps the v2 path below byte-identical). */
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+        return gf16_prove_commit_crt_ex(ctx_out, params, circuit, witness,
+                                        instance, fs_seed, fs_seed_len,
+                                        commitment_out, opts);
+
     unsigned int lambda = params->lambda;
     unsigned int nb = lambda / 8;
     unsigned int tau = params->tau;
 
     size_t ell = voleith_gf16_qs_ell(circuit);
-    size_t ellhat_bytes = voleith_gf16_qs_ellhat(circuit, lambda);
+    size_t ellhat_bytes = voleith_gf16_qs_ellhat_params(circuit, params);
     size_t ell_bytes = 2u * ell; /* d is two bytes per element slot */
     size_t utilde_bytes = nb + VOLEITH_VOLE_HASH_B;
     size_t n_instance = voleith_gf16_circuit_instance_count(circuit);
@@ -442,6 +742,128 @@ voleith_gf16_prove_commit_ex(
     return 0;
 }
 
+/*
+ * v3 CRT respond phase (GF(2^16)): consistency hash, chall_2, serial
+ * QuickSilver-CRT prove (bit-ness folded in), grinding + BAVC open.  Mirrors
+ * proof.c::prove_respond_crt with ell = 16 * element-count committed bits.
+ */
+static int
+gf16_prove_respond_crt(voleith_proof_t *proof_out,
+                       voleith_gf16_prover_commit_t *ctx,
+                       const voleith_gf16_circuit_t *circuit,
+                       const voleith_gf16_t *witness,
+                       const voleith_gf16_t *instance, const uint8_t *chall_1)
+{
+    const voleith_params_t *params = &ctx->params;
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    size_t ell_bytes = ctx->ell_bytes;
+    size_t ell_bits = ctx->ell * 16u;
+    unsigned int dzk = ctx->qs_degree;
+    unsigned int nmask = ctx->nmask;
+    size_t cmult_bytes = (size_t)nmask * ((ctx->nmult + 7u) / 8u);
+
+    uint8_t *c, *cmult, *eu, *d, *decom_i, *chall_3, *iv, *ctr;
+    uint8_t *a_tilde[VOLEITH_QS_COEFFS_MAX]; /* a_1..a_{dzk-1} */
+    gf16_proof_layout_crt_w(ctx->pbuf + VOLEITH_PROOF_HEADER_BYTES, params, dzk,
+                            ell_bytes, cmult_bytes, ctx->decom_size, &c, &cmult,
+                            &eu, &d, a_tilde, &decom_i, &chall_3, &iv, &ctr);
+    (void)c;
+    (void)cmult;
+    (void)iv;
+
+    uint8_t eV[4 * 32];
+    if (voleith_vole_check_prove_crt(eu, eV, chall_1, ctx->u_crt,
+                                     (const uint8_t *const *)ctx->V, ell_bits,
+                                     ctx->ubar, ctx->vbar, nmask, lambda) != 0)
+        return -1;
+
+    if (voleith_gf16_qs_compute_d(circuit, witness, instance, ctx->u_crt, d) !=
+        0)
+        return -1;
+
+    uint8_t chall_2[3 * 32 + 8];
+    {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_2);
+        voleith_transcript_absorb(&t, chall_1,
+                                  voleith_chall1_bytes_crt(lambda));
+        voleith_transcript_absorb(&t, eu, 4u * nb);
+        voleith_transcript_absorb(&t, eV, 4u * nb);
+        voleith_transcript_absorb(&t, d, ell_bytes);
+        voleith_transcript_squeeze(&t, chall_2, 3 * nb + 8);
+        voleith_transcript_clear(&t);
+    }
+
+    uint8_t a0_tilde[32];
+    uint8_t a_top[32];
+    uint8_t *a_out[VOLEITH_QS_COEFFS_MAX];
+    a_out[0] = a0_tilde;
+    for (unsigned int i = 1; i < dzk; i++)
+        a_out[i] = a_tilde[i - 1];
+    a_out[dzk] = a_top;
+    {
+        uint8_t d_tmp_stack[VOLEITH_STACK_BUF_MAX];
+        uint8_t *d_tmp_heap = NULL;
+        uint8_t *d_dyn;
+        if (ell_bytes > sizeof(d_tmp_stack)) {
+            d_tmp_heap = calloc(ell_bytes, 1);
+            if (!d_tmp_heap)
+                return -1;
+            d_dyn = d_tmp_heap;
+        } else
+            d_dyn = d_tmp_stack;
+
+        int ret = voleith_gf16_qs_prove_crt(circuit, witness, instance, lambda,
+                                            ctx->u_crt,
+                                            (const uint8_t **)ctx->V, ctx->ubar,
+                                            ctx->vbar, chall_2, d_dyn, a_out);
+        if (d_tmp_heap) {
+            voleith_secure_zero(d_tmp_heap, ell_bytes);
+            free(d_tmp_heap);
+        } else
+            voleith_secure_zero(d_tmp_stack, ell_bytes);
+        if (ret != 0)
+            return -1;
+    }
+
+    uint32_t ctr_val = 0;
+    for (;; ctr_val++) {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_3);
+        voleith_transcript_absorb(&t, chall_2, 3 * nb + 8);
+        for (unsigned int i = 0; i < dzk; i++)
+            voleith_transcript_absorb(&t, a_out[i], nb);
+        uint8_t ctr_bytes[4];
+        memcpy(ctr_bytes, &ctr_val, 4);
+        voleith_transcript_absorb(&t, ctr_bytes, 4);
+        voleith_transcript_squeeze(&t, chall_3, nb);
+        voleith_transcript_clear(&t);
+
+        if (!check_grinding(chall_3, lambda, params->w_grind))
+            continue;
+
+        size_t i_delta[VOLEITH_MAX_TAU];
+        voleith_decode_challenge(chall_3, &ctx->vcp, i_delta);
+
+        voleith_bavc_opening_t opening;
+        memset(&opening, 0, sizeof(opening));
+        if (voleith_bavc_open(&opening, &ctx->bavc, &ctx->vcp, i_delta) != 0)
+            continue;
+
+        memcpy(decom_i, opening.data, opening.data_len);
+        voleith_bavc_opening_free(&opening);
+        break;
+    }
+
+    memcpy(ctr, &ctr_val, 4);
+
+    proof_out->data = ctx->pbuf;
+    proof_out->len = ctx->proof_size;
+    ctx->pbuf = NULL;
+    return 0;
+}
+
 int
 voleith_gf16_prove_respond(voleith_proof_t *proof_out,
                            voleith_gf16_prover_commit_t *ctx,
@@ -452,6 +874,10 @@ voleith_gf16_prove_respond(voleith_proof_t *proof_out,
 {
     if (!proof_out || !ctx || !ctx->pbuf || !circuit || !witness || !chall_1)
         return -1;
+
+    if (ctx->params.vole_kind == VOLEITH_VOLE_V3_CRT)
+        return gf16_prove_respond_crt(proof_out, ctx, circuit, witness,
+                                      instance, chall_1);
 
     const voleith_params_t *params = &ctx->params;
     unsigned int lambda = params->lambda;
@@ -545,7 +971,7 @@ voleith_gf16_prove_respond(voleith_proof_t *proof_out,
         if (!check_grinding(chall_3, lambda, params->w_grind))
             continue;
 
-        size_t i_delta[32];
+        size_t i_delta[VOLEITH_MAX_TAU];
         voleith_decode_challenge(chall_3, &ctx->vcp, i_delta);
 
         voleith_bavc_opening_t opening;
@@ -576,11 +1002,147 @@ voleith_gf16_prover_commit_free(voleith_gf16_prover_commit_t *ctx)
         ichor_pool_destroy(ctx->tctx.pool);
     voleith_commitment_free(&ctx->com);
     voleith_prover_free(&ctx->state);
+    /* v3 CRT state (NULL/zero on the v2 path). */
+    if (ctx->have_bavc)
+        voleith_bavc_free(&ctx->bavc);
+    if (ctx->V_buf) {
+        voleith_secure_zero(ctx->V_buf,
+                            ctx->ell * 16u * (ctx->params.lambda / 8));
+        free(ctx->V_buf);
+    }
+    free(ctx->V);
+    if (ctx->u_crt) {
+        voleith_secure_zero(ctx->u_crt, ctx->ell_bytes);
+        free(ctx->u_crt);
+    }
+    if (ctx->ubar) {
+        voleith_secure_zero(ctx->ubar,
+                            (size_t)ctx->nmask * (ctx->params.lambda / 8));
+        free(ctx->ubar);
+    }
+    if (ctx->vbar) {
+        voleith_secure_zero(ctx->vbar,
+                            (size_t)ctx->nmask * (ctx->params.lambda / 8));
+        free(ctx->vbar);
+    }
     if (ctx->pbuf) {
         voleith_secure_zero(ctx->pbuf, ctx->proof_size);
         free(ctx->pbuf);
     }
     free(ctx);
+}
+
+/*
+ * v3 CRT body reconstruction (GF(2^16)).  Mirrors proof.c::
+ * verify_reconstruct_body_crt with ell = 16 * element-count committed bits.
+ */
+static int
+gf16_verify_reconstruct_body_crt(voleith_gf16_verifier_reconstruct_t **ctx_out,
+                                 const voleith_proof_t *body_proof,
+                                 const voleith_params_t *params,
+                                 const voleith_gf16_circuit_t *circuit,
+                                 uint8_t *body_blob_out)
+{
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    unsigned int tau = params->tau;
+    size_t ell = voleith_gf16_qs_ell(circuit);
+    size_t ell_bytes = 2u * ell;
+    size_t ell_bits = ell * 16u;
+    unsigned int dzk = voleith_gf16_circuit_qs_degree(circuit);
+
+    if (ell_bits < (size_t)lambda)
+        return -1;
+
+    const vcrt_paramvole_t *pv;
+    unsigned int nmask, nmult;
+    size_t cmult_bytes;
+    if (gf16_crt_dims(params, circuit, &pv, &nmask, &nmult, &cmult_bytes) != 0)
+        return -1;
+
+    voleith_vc_params_t vcp;
+    if (make_vc_params(&vcp, params) != 0)
+        return -1;
+    size_t decom_size = voleith_bavc_opening_size(&vcp);
+    if (body_proof->len != gf16_proof_body_byte_size_crt(params, circuit))
+        return -1;
+
+    const uint8_t *c, *cmult, *eu, *d, *decom_i_ptr, *chall_3_ptr, *iv,
+        *ctr_ptr;
+    const uint8_t *a_tilde[VOLEITH_QS_COEFFS_MAX];
+    gf16_proof_layout_crt(body_proof->data, params, dzk, ell_bytes, cmult_bytes,
+                          decom_size, &c, &cmult, &eu, &d, a_tilde,
+                          &decom_i_ptr, &chall_3_ptr, &iv, &ctr_ptr);
+
+    if (!check_grinding(chall_3_ptr, lambda, params->w_grind))
+        return -1;
+
+    size_t i_delta[VOLEITH_MAX_TAU];
+    voleith_decode_challenge(chall_3_ptr, &vcp, i_delta);
+
+    voleith_gf16_verifier_reconstruct_t *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx)
+        return -1;
+
+    ctx->params = *params;
+    ctx->vcp = vcp;
+    ctx->ell = ell;
+    ctx->ell_bytes = ell_bytes;
+    ctx->n_instance = voleith_gf16_circuit_instance_count(circuit);
+    ctx->qs_degree = dzk;
+    ctx->pv = pv;
+    ctx->nmask = nmask;
+    ctx->nmult = nmult;
+    memcpy(ctx->chall_3, chall_3_ptr, nb);
+    memcpy(&ctx->ctr_val, ctr_ptr, 4);
+
+    ctx->d_copy = malloc(ell_bytes ? ell_bytes : 1u);
+    ctx->eu_copy = calloc(4u, nb);
+    if (!ctx->d_copy || !ctx->eu_copy)
+        goto fail;
+    memcpy(ctx->d_copy, d, ell_bytes);
+    memcpy(ctx->eu_copy, eu, 4u * nb);
+    for (unsigned int i = 0; i + 1u < dzk; i++) {
+        ctx->a_tilde_copy[i] = malloc(nb);
+        if (!ctx->a_tilde_copy[i])
+            goto fail;
+        memcpy(ctx->a_tilde_copy[i], a_tilde[i], nb);
+    }
+
+    ctx->Q_crt_buf = calloc(ell_bits ? ell_bits : 1u, nb);
+    ctx->Q_crt = calloc(ell_bits ? ell_bits : 1u, sizeof(*ctx->Q_crt));
+    ctx->qbar = calloc(nmask, nb);
+    if (!ctx->Q_crt_buf || !ctx->Q_crt || !ctx->qbar)
+        goto fail;
+    for (size_t j = 0; j < ell_bits; j++)
+        ctx->Q_crt[j] = ctx->Q_crt_buf + j * nb;
+
+    voleith_bavc_opening_t opening;
+    opening.data = (uint8_t *)decom_i_ptr;
+    opening.data_len = decom_size;
+    opening.n_revealed = 0;
+
+    uint8_t com_rec[64];
+    if (voleith_vole_reconstruct_crt(&vcp, pv, lambda, &opening, i_delta, iv,
+                                     ell_bits, nmask, c, cmult, com_rec,
+                                     ctx->Q_crt, ctx->qbar, ctx->delta) != 0)
+        goto fail;
+
+    size_t off = 0;
+    memcpy(body_blob_out + off, com_rec, 2u * nb);
+    off += 2u * nb;
+    memcpy(body_blob_out + off, c, (size_t)(tau - 1u) * ell_bytes);
+    off += (size_t)(tau - 1u) * ell_bytes;
+    memcpy(body_blob_out + off, cmult, cmult_bytes);
+    off += cmult_bytes;
+    memcpy(body_blob_out + off, iv, IV_SIZE);
+
+    *ctx_out = ctx;
+    return 0;
+
+fail:
+    voleith_gf16_verifier_reconstruct_free(ctx);
+    return -1;
 }
 
 /*
@@ -605,12 +1167,19 @@ gf16_verify_reconstruct_body(voleith_gf16_verifier_reconstruct_t **ctx_out,
     if (voleith_gf16_circuit_validate(circuit) != 0)
         return -1;
 
+    /* v3 CRT path: separate reconstruction (serial; tctx unused). */
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT) {
+        (void)tctx;
+        return gf16_verify_reconstruct_body_crt(ctx_out, body_proof, params,
+                                                circuit, body_blob_out);
+    }
+
     unsigned int lambda = params->lambda;
     unsigned int nb = lambda / 8;
     unsigned int tau = params->tau;
 
     size_t ell = voleith_gf16_qs_ell(circuit);
-    size_t ellhat_bytes = voleith_gf16_qs_ellhat(circuit, lambda);
+    size_t ellhat_bytes = voleith_gf16_qs_ellhat_params(circuit, params);
     size_t ell_bytes = 2u * ell;
     size_t utilde_bytes = nb + VOLEITH_VOLE_HASH_B;
     size_t n_instance = voleith_gf16_circuit_instance_count(circuit);
@@ -639,7 +1208,7 @@ gf16_verify_reconstruct_body(voleith_gf16_verifier_reconstruct_t **ctx_out,
     if (!check_grinding(chall_3_ptr, lambda, params->w_grind))
         return -1;
 
-    size_t i_delta[32];
+    size_t i_delta[VOLEITH_MAX_TAU];
     voleith_decode_challenge(chall_3_ptr, &vcp, i_delta);
 
     voleith_gf16_verifier_reconstruct_t *ctx = calloc(1, sizeof(*ctx));
@@ -789,6 +1358,69 @@ voleith_gf16_verify_reconstruct_ex(
     return rc;
 }
 
+/*
+ * v3 CRT respond/verify (GF(2^16)): reconstruct D (= e~V), rebuild chall_2,
+ * run serial QuickSilver-CRT verify, recompute and compare chall_3.
+ */
+static int
+gf16_verify_respond_crt(voleith_gf16_verifier_reconstruct_t *ctx,
+                        const voleith_gf16_circuit_t *circuit,
+                        const voleith_gf16_t *instance, const uint8_t *chall_1)
+{
+    const voleith_params_t *params = &ctx->params;
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    size_t ell_bytes = ctx->ell_bytes;
+    size_t ell_bits = ctx->ell * 16u;
+    unsigned int dzk = ctx->qs_degree;
+    unsigned int nmask = ctx->nmask;
+
+    uint8_t D[4 * 32];
+    if (voleith_vole_check_verify_crt(
+            D, chall_1, (const uint8_t *const *)ctx->Q_crt, ell_bits, ctx->qbar,
+            nmask, ctx->delta, ctx->eu_copy, lambda) != 0)
+        return -1;
+
+    uint8_t chall_2[3 * 32 + 8];
+    {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_2);
+        voleith_transcript_absorb(&t, chall_1,
+                                  voleith_chall1_bytes_crt(lambda));
+        voleith_transcript_absorb(&t, ctx->eu_copy, 4u * nb);
+        voleith_transcript_absorb(&t, D, 4u * nb);
+        voleith_transcript_absorb(&t, ctx->d_copy, ell_bytes);
+        voleith_transcript_squeeze(&t, chall_2, 3 * nb + 8);
+        voleith_transcript_clear(&t);
+    }
+
+    uint8_t a0_out[32];
+    const uint8_t *a_in[VOLEITH_QS_COEFFS_MAX] = {0};
+    for (unsigned int i = 1; i < dzk; i++)
+        a_in[i] = ctx->a_tilde_copy[i - 1];
+    if (voleith_gf16_qs_verify_crt(
+            circuit, instance, lambda, (const uint8_t **)ctx->Q_crt,
+            ctx->d_copy, ctx->qbar, ctx->delta, chall_2, a_in, a0_out) != 0)
+        return -1;
+
+    uint8_t chall_3_check[32];
+    {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_3);
+        voleith_transcript_absorb(&t, chall_2, 3 * nb + 8);
+        voleith_transcript_absorb(&t, a0_out, nb);
+        for (unsigned int i = 0; i + 1u < dzk; i++)
+            voleith_transcript_absorb(&t, ctx->a_tilde_copy[i], nb);
+        uint8_t ctr_bytes[4];
+        memcpy(ctr_bytes, &ctx->ctr_val, 4);
+        voleith_transcript_absorb(&t, ctr_bytes, 4);
+        voleith_transcript_squeeze(&t, chall_3_check, nb);
+        voleith_transcript_clear(&t);
+    }
+
+    return voleith_const_memcmp(chall_3_check, ctx->chall_3, nb) ? -1 : 0;
+}
+
 int
 voleith_gf16_verify_respond(voleith_gf16_verifier_reconstruct_t *ctx,
                             const voleith_gf16_circuit_t *circuit,
@@ -797,6 +1429,9 @@ voleith_gf16_verify_respond(voleith_gf16_verifier_reconstruct_t *ctx,
 {
     if (!ctx || !circuit || !chall_1)
         return -1;
+
+    if (ctx->params.vole_kind == VOLEITH_VOLE_V3_CRT)
+        return gf16_verify_respond_crt(ctx, circuit, instance, chall_1);
 
     const voleith_params_t *params = &ctx->params;
     unsigned int lambda = params->lambda;
@@ -885,6 +1520,22 @@ voleith_gf16_verifier_reconstruct_free(voleith_gf16_verifier_reconstruct_t *ctx)
             free(ctx->a_tilde_copy[i]);
         }
     }
+    /* v3 CRT state (NULL on the v2 path). */
+    if (ctx->Q_crt_buf) {
+        voleith_secure_zero(ctx->Q_crt_buf,
+                            ctx->ell * 16u * (ctx->params.lambda / 8));
+        free(ctx->Q_crt_buf);
+    }
+    free(ctx->Q_crt);
+    if (ctx->qbar) {
+        voleith_secure_zero(ctx->qbar,
+                            (size_t)ctx->nmask * (ctx->params.lambda / 8));
+        free(ctx->qbar);
+    }
+    if (ctx->eu_copy) {
+        voleith_secure_zero(ctx->eu_copy, 4u * (ctx->params.lambda / 8));
+        free(ctx->eu_copy);
+    }
     free(ctx);
 }
 
@@ -931,7 +1582,10 @@ voleith_gf16_prove_ex(voleith_proof_t *proof, const voleith_params_t *params,
     }
 
     /* chall_1 = H_2^1(fs_seed || instance || blob). */
-    uint8_t chall_1[5 * 32 + 8];
+    uint8_t chall_1[VOLEITH_CHALL1_BYTES_MAX];
+    size_t chall1_len = (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+                            ? voleith_chall1_bytes_crt(lambda)
+                            : voleith_chall1_bytes(lambda);
     {
         voleith_transcript_t t;
         voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_1);
@@ -939,7 +1593,7 @@ voleith_gf16_prove_ex(voleith_proof_t *proof, const voleith_params_t *params,
         if (n_instance > 0)
             absorb_instance(&t, instance, n_instance);
         voleith_transcript_absorb(&t, blob, blob_size);
-        voleith_transcript_squeeze(&t, chall_1, voleith_chall1_bytes(lambda));
+        voleith_transcript_squeeze(&t, chall_1, chall1_len);
         voleith_transcript_clear(&t);
     }
     free(blob);
@@ -986,7 +1640,10 @@ voleith_gf16_verify(const voleith_proof_t *proof,
     }
 
     /* chall_1 = H_2^1(fs_seed || instance || blob). */
-    uint8_t chall_1[5 * 32 + 8];
+    uint8_t chall_1[VOLEITH_CHALL1_BYTES_MAX];
+    size_t chall1_len = (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+                            ? voleith_chall1_bytes_crt(lambda)
+                            : voleith_chall1_bytes(lambda);
     {
         voleith_transcript_t t;
         voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_1);
@@ -994,7 +1651,7 @@ voleith_gf16_verify(const voleith_proof_t *proof,
         if (n_instance > 0)
             absorb_instance(&t, instance, n_instance);
         voleith_transcript_absorb(&t, blob, blob_size);
-        voleith_transcript_squeeze(&t, chall_1, voleith_chall1_bytes(lambda));
+        voleith_transcript_squeeze(&t, chall_1, chall1_len);
         voleith_transcript_clear(&t);
     }
     free(blob);

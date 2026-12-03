@@ -6,6 +6,8 @@
  */
 
 #include "circuit.h"
+#include "circuit_highdeg.h"
+#include "circuit_syndrome.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,6 +28,35 @@ struct voleith_circuit {
     size_t n_instance;
     size_t n_and;
     int alloc_ok; /* 0 if any append failed */
+
+    /* Tracked maximum QuickSilver opening degree.  0 if none; qs_degree floors
+     * at 2, so degree-2-only circuits stay byte-identical.  Raised only via
+     * voleith_circuit_set_max_qs_degree (e.g. a custom high-degree GF(2)
+     * assert).  Fixed-width per the stdint preference; bounded by
+     * VOLEITH_QS_D_MAX. */
+    uint32_t max_qs_degree;
+
+    /* High-degree constraint sink (circuit_highdeg.h).  Separate table so the
+     * degree-2 AND/assert path above stays byte-identical; highdeg_wires is the
+     * shared pool each entry indexes into (n_wires ids per entry).  Empty unless
+     * a high-degree circuit registers a constraint. */
+    voleith_highdeg_entry_t *highdeg;
+    size_t n_highdeg;
+    size_t cap_highdeg;
+    wire_id *highdeg_wires;
+    size_t n_highdeg_wires;
+    size_t cap_highdeg_wires;
+
+    /* QC-MDPC syndrome constraint sink (circuit_syndrome.h).  Separate table,
+     * like the gf8 stack's, so the degree-2 AND/assert path stays byte-
+     * identical; syndrome_bits is the shared bit pool each entry indexes into.
+     * Empty unless a designated-opener circuit registers a constraint. */
+    voleith_syndrome_entry_bit_t *syndrome;
+    size_t n_syndrome;
+    size_t cap_syndrome;
+    wire_id *syndrome_bits;
+    size_t n_syndrome_bits;
+    size_t cap_syndrome_bits;
 };
 
 /* ================================================================
@@ -124,6 +155,12 @@ voleith_circuit_free(voleith_circuit_t *c)
         return;
     free(c->wires);
     free(c->constraints);
+    free(c->highdeg);
+    free(c->highdeg_wires);
+    for (size_t i = 0; i < c->n_syndrome; i++)
+        free((void *)c->syndrome[i].M);
+    free(c->syndrome);
+    free(c->syndrome_bits);
     free(c);
 }
 
@@ -260,13 +297,29 @@ voleith_circuit_and_gate_count(const voleith_circuit_t *c)
     return c->n_and;
 }
 
+void
+voleith_circuit_set_max_qs_degree(voleith_circuit_t *c, uint32_t d)
+{
+    /* Register a high-degree assert's QuickSilver opening degree.  Monotonic
+     * max: only ever raises the tracked maximum, never lowers it.  No cap below
+     * VOLEITH_QS_D_MAX; the prover and verifier reject d > VOLEITH_QS_D_MAX. */
+    if (!c)
+        return;
+    if (d > c->max_qs_degree)
+        c->max_qs_degree = d;
+}
+
 unsigned int
 voleith_circuit_qs_degree(const voleith_circuit_t *c)
 {
-    (void)c;
-    /* Baseline degree-2 (AND gate / assert).  When higher-degree constraint
-     * sinks are added this derives the max over the constraint table. */
-    return 2u;
+    /* Baseline degree-2 (AND gate / assert).  A high-degree assert folds its
+     * degree into the tracked maximum c->max_qs_degree via
+     * voleith_circuit_set_max_qs_degree; d is derived, not transmitted, and
+     * degree-2-only circuits stay at 2 (byte-identical). */
+    unsigned int d = 2u;
+    if (c->max_qs_degree > d)
+        d = c->max_qs_degree;
+    return d;
 }
 
 size_t
@@ -334,6 +387,183 @@ voleith_circuit_constraints(const voleith_circuit_t *c)
 }
 
 /* ================================================================
+ * High-degree constraint sink (circuit_highdeg.h)
+ * ================================================================ */
+
+void
+voleith_circuit_add_highdeg(voleith_circuit_t *c, uint32_t relation,
+                            const wire_id *wires, uint32_t n_wires,
+                            uint32_t degree, uint32_t aux)
+{
+    if (!c)
+        return;
+    if (!wires || n_wires == 0u) {
+        c->alloc_ok = 0;
+        return;
+    }
+
+    /* Grow the entry table. */
+    if (c->n_highdeg == c->cap_highdeg) {
+        size_t new_cap = c->cap_highdeg ? c->cap_highdeg * 2 : 4;
+        voleith_highdeg_entry_t *p = realloc(c->highdeg, new_cap * sizeof(*p));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->highdeg = p;
+        c->cap_highdeg = new_cap;
+    }
+
+    /* Grow the shared wire pool by n_wires ids. */
+    size_t need = c->n_highdeg_wires + n_wires;
+    if (need > c->cap_highdeg_wires) {
+        size_t new_cap = c->cap_highdeg_wires ? c->cap_highdeg_wires : 64;
+        while (new_cap < need)
+            new_cap *= 2;
+        wire_id *p = realloc(c->highdeg_wires, new_cap * sizeof(wire_id));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->highdeg_wires = p;
+        c->cap_highdeg_wires = new_cap;
+    }
+
+    size_t off = c->n_highdeg_wires;
+    for (uint32_t i = 0; i < n_wires; i++)
+        c->highdeg_wires[off + i] = wires[i];
+    c->n_highdeg_wires += n_wires;
+
+    c->highdeg[c->n_highdeg].relation = relation;
+    c->highdeg[c->n_highdeg].wires_off = off;
+    c->highdeg[c->n_highdeg].n_wires = n_wires;
+    c->highdeg[c->n_highdeg].degree = degree;
+    c->highdeg[c->n_highdeg].aux = aux;
+    c->n_highdeg++;
+
+    voleith_circuit_set_max_qs_degree(c, degree);
+}
+
+size_t
+voleith_circuit_highdeg_count(const voleith_circuit_t *c)
+{
+    return c->n_highdeg;
+}
+
+const voleith_highdeg_entry_t *
+voleith_circuit_highdeg_entries(const voleith_circuit_t *c)
+{
+    return c->highdeg;
+}
+
+const wire_id *
+voleith_circuit_highdeg_wires(const voleith_circuit_t *c)
+{
+    return c->highdeg_wires;
+}
+
+/* ================================================================
+ * QC-MDPC syndrome constraint sink (circuit_syndrome.h)
+ * ================================================================ */
+
+void
+voleith_assert_syndrome_bit(voleith_circuit_t *c, const wire_id *idx_bit_wires,
+                            const wire_id *s_bit_wires, uint32_t t,
+                            uint32_t idx_bits, uint32_t p, uint32_t n0,
+                            const uint8_t *M)
+{
+    if (!c)
+        return;
+    if (!idx_bit_wires || !s_bit_wires || t == 0u || idx_bits == 0u ||
+        p == 0u || n0 == 0u || (n0 > 1u && !M)) {
+        c->alloc_ok = 0;
+        return;
+    }
+
+    size_t block_bytes = ((size_t)p + 7u) / 8u;
+    size_t m_bytes = (size_t)(n0 - 1u) * block_bytes;
+    size_t n_index_bits = (size_t)t * idx_bits;
+    size_t need = c->n_syndrome_bits + n_index_bits + (size_t)p;
+
+    /* Grow the shared syndrome bit pool. */
+    if (need > c->cap_syndrome_bits) {
+        size_t new_cap = c->cap_syndrome_bits ? c->cap_syndrome_bits : 64;
+        while (new_cap < need)
+            new_cap *= 2;
+        wire_id *np = realloc(c->syndrome_bits, new_cap * sizeof(wire_id));
+        if (!np) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->syndrome_bits = np;
+        c->cap_syndrome_bits = new_cap;
+    }
+
+    /* Grow the syndrome entry table. */
+    if (c->n_syndrome == c->cap_syndrome) {
+        size_t new_cap = c->cap_syndrome ? c->cap_syndrome * 2 : 4;
+        voleith_syndrome_entry_bit_t *np =
+            realloc(c->syndrome, new_cap * sizeof(*np));
+        if (!np) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->syndrome = np;
+        c->cap_syndrome = new_cap;
+    }
+
+    /* Own a copy of the public matrix (bound later by the cfg-fingerprint). */
+    uint8_t *m_copy = NULL;
+    if (m_bytes > 0) {
+        m_copy = calloc(m_bytes, 1);
+        if (!m_copy) {
+            c->alloc_ok = 0;
+            return;
+        }
+        memcpy(m_copy, M, m_bytes);
+    }
+
+    size_t idx_off = c->n_syndrome_bits;
+    for (size_t i = 0; i < n_index_bits; i++)
+        c->syndrome_bits[idx_off + i] = idx_bit_wires[i];
+    size_t s_off = idx_off + n_index_bits;
+    for (uint32_t j = 0; j < p; j++)
+        c->syndrome_bits[s_off + j] = s_bit_wires[j];
+    c->n_syndrome_bits = need;
+
+    voleith_syndrome_entry_bit_t *e = &c->syndrome[c->n_syndrome];
+    e->idx_off = idx_off;
+    e->s_off = s_off;
+    e->t = t;
+    e->idx_bits = idx_bits;
+    e->p = p;
+    e->n0 = n0;
+    e->M = m_copy;
+    e->m_bytes = m_bytes;
+    c->n_syndrome++;
+
+    voleith_circuit_set_max_qs_degree(c, idx_bits);
+}
+
+size_t
+voleith_circuit_syndrome_bit_count(const voleith_circuit_t *c)
+{
+    return c->n_syndrome;
+}
+
+const voleith_syndrome_entry_bit_t *
+voleith_circuit_syndrome_bit_constraints(const voleith_circuit_t *c)
+{
+    return c->syndrome;
+}
+
+const wire_id *
+voleith_circuit_syndrome_bit_wires(const voleith_circuit_t *c)
+{
+    return c->syndrome_bits;
+}
+
+/* ================================================================
  * Evaluation
  * ================================================================ */
 
@@ -398,6 +628,43 @@ voleith_circuit_check_constraints(const voleith_circuit_t *c,
             if (read_bit(wire_vals, con->a) != read_bit(wire_vals, con->b))
                 return 0;
             break;
+        }
+    }
+    /*
+     * Syndrome: s_j = XOR_k M[j, g_k], global-bit form (clear-domain oracle;
+     * the degree-idx_bits prover/verifier accumulators are validated against
+     * this).  g_k is reconstructed MSB-first from its index bits; block b_k =
+     * g_k / p, local_k = g_k mod p.  A non-identity block b contributes the
+     * circulant coefficient m_b[(j - local_k) mod p] to s_j (matching
+     * ichor_gf2x_mul in voleith_rs_opener_argus_syndrome); the identity last
+     * block contributes [local_k == j].  Mirror of gf8's clear-domain check.
+     */
+    for (size_t i = 0; i < c->n_syndrome; i++) {
+        const voleith_syndrome_entry_bit_t *sy = &c->syndrome[i];
+        const wire_id *idx = c->syndrome_bits + sy->idx_off;
+        const wire_id *s_wires = c->syndrome_bits + sy->s_off;
+        size_t block_bytes = ((size_t)sy->p + 7u) / 8u;
+        uint32_t p = sy->p;
+
+        for (uint32_t j = 0; j < p; j++) {
+            uint8_t acc = 0;
+            for (uint32_t k = 0; k < sy->t; k++) {
+                const wire_id *kb = idx + (size_t)k * sy->idx_bits;
+                uint32_t g = 0;
+                for (uint32_t b = 0; b < sy->idx_bits; b++)
+                    g = (g << 1) | (read_bit(wire_vals, kb[b]) & 1u);
+                uint32_t blk = g / p;
+                uint32_t local = g % p;
+                if (blk == sy->n0 - 1u) {
+                    acc ^= (uint8_t)(local == j);
+                } else {
+                    uint32_t a = (j + p - local) % p; /* (j - local) mod p */
+                    const uint8_t *mb = sy->M + (size_t)blk * block_bytes;
+                    acc ^= (uint8_t)((mb[a >> 3] >> (a & 7u)) & 1u);
+                }
+            }
+            if ((read_bit(wire_vals, s_wires[j]) & 1u) != acc)
+                return 0;
         }
     }
     return 1;

@@ -9,7 +9,10 @@
  * path and the FAEST paired-round norm data path EXCEPT at three
  * points: the inner AES block circuit, the inner AES witness builder,
  * and the per-call inv_in size.  This header holds every function body
- * once, threading an `int norm` flag through those three points:
+ * once, threading an `int norm` flag through those three points.  The
+ * flag is a 3-valued data-path selector (kept named `norm` so the many
+ * *_norm_* primitive names in this file stay untouched; the value is a
+ * variant index, not a boolean):
  *
  *   norm = 0 -> aes128_gf8_circuit / aes128_gf8_build_witness,
  *              aes_cmac_gf8_*;      per-call inv_in = 200 bytes.
@@ -18,14 +21,21 @@
  *              (AES128_NORM_GF8_WITNESS_BYTES - 16; the key schedule
  *              stays frozen 8-bit, so only the encryption S-boxes
  *              shrink).
+ *   norm = 2 -> aes128_d7_gf8_circuit / aes128_d7_gf8_build_witness,
+ *              aes_cmac_d7_gf8_*;   per-call inv_in = 120 bytes
+ *              (AES128_D7_GF8_WITNESS_BYTES - 16; degree-7 MitM data
+ *              path, key schedule still frozen 8-bit).  The round-pair
+ *              MitM is internal to the single AES call, so DM / CMAC
+ *              chaining composes exactly as for the other twins.
  *
- * The emitted node output is byte-for-byte identical for both values of
+ * The emitted node output is byte-for-byte identical for all values of
  * norm (same cipher, same CMAC), so the software helpers
  * nh_aes_*_hash carry no norm flag and are shared verbatim.
  *
  * node_hash_aes_gf8.c drives these with norm = 0 (the frozen vts,
  * unchanged gate stream and fingerprint); node_hash_aes_norm_gf8.c
- * drives them with norm = 1 (the norm vts).
+ * drives them with norm = 1 (the norm vts); node_hash_aes_d7_gf8.c
+ * drives them with norm = 2 (the degree-7 vts).
  */
 
 #ifndef VOLEITH_NODE_HASH_AES_GF8_INTERNAL_H
@@ -36,6 +46,8 @@
 #include "aes_norm_gf8_circuit.h"
 #include "aes_cmac_gf8_circuit.h"
 #include "aes_cmac_norm_gf8_circuit.h"
+#include "aes_d7_gf8_circuit.h"
+#include "aes_cmac_d7_gf8_circuit.h"
 #include "../core/aes.h"
 #include "../core/util.h"
 #include <stddef.h>
@@ -66,7 +78,14 @@ static const uint8_t NH_AES_MERKLE_INODE_DOMAIN[16] = {
 static inline size_t
 nh_aes_inv_per_call(int norm)
 {
-    return norm ? (size_t)(AES128_NORM_GF8_WITNESS_BYTES - 16u) : 200u;
+    switch (norm) {
+    case 2:
+        return (size_t)(AES128_D7_GF8_WITNESS_BYTES - 16u); /* 120 */
+    case 1:
+        return (size_t)(AES128_NORM_GF8_WITNESS_BYTES - 16u); /* 160 */
+    default:
+        return 200u;
+    }
 }
 
 /* ================================================================
@@ -107,10 +126,17 @@ static inline void
 nh_aes_block_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id key[16],
                      const gf8_wire_id in[16], gf8_wire_id out[16], int norm)
 {
-    if (norm)
+    switch (norm) {
+    case 2:
+        aes128_d7_gf8_circuit(c, key, in, out);
+        break;
+    case 1:
         aes128_norm_gf8_circuit(c, key, in, out);
-    else
+        break;
+    default:
         aes128_gf8_circuit(c, key, in, out);
+        break;
+    }
 }
 
 /*
@@ -126,10 +152,17 @@ nh_aes_block_witness(const uint8_t key[16], const uint8_t in[16],
 {
     uint8_t w[216];
 
-    if (norm)
+    switch (norm) {
+    case 2:
+        aes128_d7_gf8_build_witness(key, in, w, ct_out);
+        break;
+    case 1:
         aes128_norm_gf8_build_witness(key, in, w, ct_out);
-    else
+        break;
+    default:
         aes128_gf8_build_witness(key, in, w, ct_out);
+        break;
+    }
     memcpy(inv_out, w + 16, nh_aes_inv_per_call(norm));
     voleith_secure_zero(w, sizeof(w));
 }
@@ -374,11 +407,19 @@ nh_aes_cmac128_leaf_circuit(voleith_gf8_circuit_t *c,
 {
     gf8_wire_id key[16];
     nh_aes_add_const_block_gf8(c, NH_AES_MERKLE_LEAF_DOMAIN, key);
-    if (norm)
+    switch (norm) {
+    case 2:
+        aes_cmac_d7_gf8_circuit(c, key, 16, leaf_data, leaf_data_bytes,
+                                out_node);
+        break;
+    case 1:
         aes_cmac_norm_gf8_circuit(c, key, 16, leaf_data, leaf_data_bytes,
                                   out_node);
-    else
+        break;
+    default:
         aes_cmac_gf8_circuit(c, key, 16, leaf_data, leaf_data_bytes, out_node);
+        break;
+    }
 }
 
 static inline void
@@ -395,10 +436,17 @@ nh_aes_cmac128_inode_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *left,
     for (int i = 0; i < 16; i++)
         msg[16 + i] = right[i];
 
-    if (norm)
+    switch (norm) {
+    case 2:
+        aes_cmac_d7_gf8_circuit(c, key, 16, msg, 32, out_node);
+        break;
+    case 1:
         aes_cmac_norm_gf8_circuit(c, key, 16, msg, 32, out_node);
-    else
+        break;
+    default:
         aes_cmac_gf8_circuit(c, key, 16, msg, 32, out_node);
+        break;
+    }
 }
 
 /*
@@ -446,18 +494,36 @@ nh_aes_cmac128_leaf_build_witness(const uint8_t *leaf_data,
                                   size_t leaf_data_bytes, uint8_t *inv_out,
                                   int norm)
 {
-    size_t wbytes = norm ? aes_cmac_norm_gf8_witness_bytes(16, leaf_data_bytes)
-                         : aes_cmac_gf8_witness_bytes(16, leaf_data_bytes);
+    size_t wbytes;
+    switch (norm) {
+    case 2:
+        wbytes = aes_cmac_d7_gf8_witness_bytes(16, leaf_data_bytes);
+        break;
+    case 1:
+        wbytes = aes_cmac_norm_gf8_witness_bytes(16, leaf_data_bytes);
+        break;
+    default:
+        wbytes = aes_cmac_gf8_witness_bytes(16, leaf_data_bytes);
+        break;
+    }
     size_t inv_bytes = wbytes - 16;
     uint8_t *w = (uint8_t *)malloc(wbytes);
     if (!w)
         return -1;
-    if (norm)
+    switch (norm) {
+    case 2:
+        aes_cmac_d7_gf8_build_witness(NH_AES_MERKLE_LEAF_DOMAIN, 16, leaf_data,
+                                      leaf_data_bytes, w, NULL);
+        break;
+    case 1:
         aes_cmac_norm_gf8_build_witness(NH_AES_MERKLE_LEAF_DOMAIN, 16,
                                         leaf_data, leaf_data_bytes, w, NULL);
-    else
+        break;
+    default:
         aes_cmac_gf8_build_witness(NH_AES_MERKLE_LEAF_DOMAIN, 16, leaf_data,
                                    leaf_data_bytes, w, NULL);
+        break;
+    }
     memcpy(inv_out, w + 16, inv_bytes);
     voleith_secure_zero(w, wbytes);
     free(w);
@@ -477,14 +543,24 @@ nh_aes_cmac128_inode_build_witness(const uint8_t *left, const uint8_t *right,
      * covers the frozen witness (16 + 200*3); norm uses 16 + 160*3.
      */
     uint8_t w[16 + 200 * 3];
-    size_t wbytes = norm ? aes_cmac_norm_gf8_witness_bytes(16, 32)
-                         : aes_cmac_gf8_witness_bytes(16, 32);
-    if (norm)
+    size_t wbytes;
+    switch (norm) {
+    case 2:
+        wbytes = aes_cmac_d7_gf8_witness_bytes(16, 32);
+        aes_cmac_d7_gf8_build_witness(NH_AES_MERKLE_INODE_DOMAIN, 16, msg, 32,
+                                      w, NULL);
+        break;
+    case 1:
+        wbytes = aes_cmac_norm_gf8_witness_bytes(16, 32);
         aes_cmac_norm_gf8_build_witness(NH_AES_MERKLE_INODE_DOMAIN, 16, msg, 32,
                                         w, NULL);
-    else
+        break;
+    default:
+        wbytes = aes_cmac_gf8_witness_bytes(16, 32);
         aes_cmac_gf8_build_witness(NH_AES_MERKLE_INODE_DOMAIN, 16, msg, 32, w,
                                    NULL);
+        break;
+    }
     memcpy(inv_out, w + 16, wbytes - 16);
 
     voleith_secure_zero(msg, sizeof(msg));

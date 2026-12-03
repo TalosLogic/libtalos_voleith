@@ -32,7 +32,6 @@ struct voleith_gf16_circuit {
     gf16_wire_id *lt_bits;
     size_t n_lt_bits;
     size_t cap_lt_bits;
-    unsigned int max_lt_degree; /* max (width+1) over LT entries; 0 if none */
 
     /* Syndrome constraints (Option 3: separate table).  syndrome_bits is the
      * shared pool (t*idx_bits index bits then p s bits per entry). */
@@ -42,7 +41,13 @@ struct voleith_gf16_circuit {
     gf16_wire_id *syndrome_bits;
     size_t n_syndrome_bits;
     size_t cap_syndrome_bits;
-    unsigned int max_syndrome_degree; /* max idx_bits over entries; 0 if none */
+
+    /* Tracked maximum QuickSilver opening degree over all constraint families
+     * (LT width+1, syndrome idx_bits, and any high-degree assert registered via
+     * voleith_gf16_circuit_set_max_qs_degree).  0 if none; qs_degree floors at 2,
+     * so degree-2-only circuits stay byte-identical.  Fixed-width per the stdint
+     * preference; bounded by VOLEITH_QS_D_MAX. */
+    uint32_t max_qs_degree;
 
     size_t n_witness;
     size_t n_instance;
@@ -424,8 +429,8 @@ voleith_gf16_assert_lt(voleith_gf16_circuit_t *c, const gf16_wire_id *a_bits,
     c->lt_constraints[c->n_lt].width = width;
     c->n_lt++;
 
-    if (width + 1u > c->max_lt_degree)
-        c->max_lt_degree = width + 1u;
+    if (width + 1u > c->max_qs_degree)
+        c->max_qs_degree = width + 1u;
 }
 
 size_t
@@ -520,8 +525,8 @@ voleith_gf16_assert_syndrome(voleith_gf16_circuit_t *c,
     e->m_bytes = m_bytes;
     c->n_syndrome++;
 
-    if (idx_bits > c->max_syndrome_degree)
-        c->max_syndrome_degree = idx_bits;
+    if (idx_bits > c->max_qs_degree)
+        c->max_qs_degree = idx_bits;
 }
 
 size_t
@@ -576,18 +581,32 @@ voleith_gf16_circuit_mul_count(const voleith_gf16_circuit_t *c)
     return c->n_mul;
 }
 
+void
+voleith_gf16_circuit_set_max_qs_degree(voleith_gf16_circuit_t *c, uint32_t d)
+{
+    /* Register a high-degree assert's QuickSilver opening degree (e.g. the
+     * degree-7 S-box relation or a degree-16 Keccak round-match).  Monotonic
+     * max: only ever raises the tracked maximum, never lowers it.  No cap below
+     * VOLEITH_QS_D_MAX; the prover and verifier reject d > VOLEITH_QS_D_MAX. */
+    if (!c)
+        return;
+    if (d > c->max_qs_degree)
+        c->max_qs_degree = d;
+}
+
 unsigned int
 voleith_gf16_circuit_qs_degree(const voleith_gf16_circuit_t *c)
 {
-    /* Baseline degree-2 (MUL gate / assert_product); a width-w less-than
-     * constraint raises the opening degree to w+1, a syndrome constraint to
-     * idx_bits.  d is derived, not transmitted; degree-2-only circuits stay at
-     * 2 (byte-identical). */
+    /* Baseline degree-2 (MUL gate / assert_product).  Every elevated-degree
+     * constraint family folds its degree into the single tracked maximum
+     * c->max_qs_degree at registration: an LT constraint of width w contributes
+     * w+1, a syndrome constraint contributes idx_bits, and a high-degree assert
+     * contributes its declared degree via voleith_gf16_circuit_set_max_qs_degree.
+     * d is derived, not transmitted; degree-2-only circuits stay at 2
+     * (byte-identical). */
     unsigned int d = 2u;
-    if (c->max_lt_degree > d)
-        d = c->max_lt_degree;
-    if (c->max_syndrome_degree > d)
-        d = c->max_syndrome_degree;
+    if (c->max_qs_degree > d)
+        d = c->max_qs_degree;
     return d;
 }
 

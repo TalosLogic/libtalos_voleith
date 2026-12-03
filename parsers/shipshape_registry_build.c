@@ -28,6 +28,8 @@
 
 #include "aes_cmac_gf8_circuit.h"
 #include "aes_cmac_norm_gf8_circuit.h"
+#include "aes_cmac_d7_gf8_circuit.h"
+#include "aes_d7_gf8_circuit.h"
 #include "aes_gf8_circuit.h"
 #include "aes_norm_gf8_circuit.h"
 #include "grostl_gf8_circuit.h"
@@ -389,6 +391,94 @@ cost_grostl_512_norm(uint32_t param, size_t *blocks, size_t *invs)
 
     *blocks = b;
     *invs = 2688 * b + 1344;
+}
+
+/* ============================================================
+ * crypto-v4 degree-7 S-box builders (introduced_version 4).  Same signatures
+ * as the frozen / norm twins; degree-7 meet-in-the-middle data path.
+ * ============================================================ */
+
+static int
+inl_aes_encrypt_rounds_128_d7(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                              uint32_t param, gf8_wire_id *out)
+{
+    gf8_wire_id rk[11][16];
+
+    (void)param;
+    memcpy(rk, in, sizeof(rk));
+    aes128_d7_gf8_encrypt_rk(c, rk, in + 176, out);
+    return 0;
+}
+
+static int
+inl_aes_encrypt_128_d7(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                       uint32_t param, gf8_wire_id *out)
+{
+    (void)param;
+    aes128_d7_gf8_circuit(c, in, in + 16, out);
+    return 0;
+}
+
+static int
+inl_aes_encrypt_rounds_256_d7(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                              uint32_t param, gf8_wire_id *out)
+{
+    gf8_wire_id rk[15][16];
+
+    (void)param;
+    memcpy(rk, in, sizeof(rk));
+    aes256_d7_gf8_encrypt_rk(c, rk, in + 240, out);
+    return 0;
+}
+
+static int
+inl_aes_encrypt_256_d7(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                       uint32_t param, gf8_wire_id *out)
+{
+    (void)param;
+    aes256_d7_gf8_circuit(c, in, in + 32, out);
+    return 0;
+}
+
+static int
+inl_cmac_d7(voleith_gf8_circuit_t *c, const gf8_wire_id *in, size_t key_bytes,
+            uint32_t param, gf8_wire_id *out)
+{
+    aes_cmac_d7_gf8_circuit(c, in, key_bytes, param > 0 ? in + key_bytes : NULL,
+                            param, out);
+    return 0;
+}
+
+static int
+inl_cmac_aes_128_d7(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                    uint32_t param, gf8_wire_id *out)
+{
+    return inl_cmac_d7(c, in, 16, param, out);
+}
+
+static int
+inl_cmac_aes_256_d7(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                    uint32_t param, gf8_wire_id *out)
+{
+    return inl_cmac_d7(c, in, 32, param, out);
+}
+
+static void
+cost_cmac_aes_128_d7(uint32_t param, size_t *blocks, size_t *invs)
+{
+    size_t n_aes = aes_cmac_d7_gf8_n_aes_calls(param);
+
+    *blocks = n_aes;
+    *invs = (AES128_D7_GF8_WITNESS_BYTES - 16u) * n_aes;
+}
+
+static void
+cost_cmac_aes_256_d7(uint32_t param, size_t *blocks, size_t *invs)
+{
+    size_t n_aes = aes_cmac_d7_gf8_n_aes_calls(param);
+
+    *blocks = n_aes;
+    *invs = (AES256_D7_GF8_WITNESS_BYTES - 32u) * n_aes;
 }
 
 /* ================================================================
@@ -770,6 +860,94 @@ static const shipshape_reg_descriptor_t DESCRIPTORS[] = {
      cost_grostl_512_norm,
      inl_grostl_512_t59_norm,
      3},
+    /* ============================================================
+     * crypto-v4 degree-7 S-box standalone entries (introduced_version 4).
+     * Same signatures as the frozen / norm twins; degree-7 data path.
+     * ============================================================ */
+    {"stdlib/crypto/aes/encrypt_rounds_128_d7",
+     VOLEITH_SHIPSHAPE_REG_FIXED,
+     "(rk : byte[176], pt : byte[16]) -> (ct : byte[16])",
+     0,
+     0,
+     GRID(grid_fixed),
+     2,
+     {176, 16},
+     16,
+     1,
+     80,
+     NULL,
+     inl_aes_encrypt_rounds_128_d7,
+     4},
+    {"stdlib/crypto/aes/encrypt_128_d7",
+     VOLEITH_SHIPSHAPE_REG_FIXED,
+     "(key : byte[16], pt : byte[16]) -> (ct : byte[16])",
+     0,
+     0,
+     GRID(grid_fixed),
+     2,
+     {16, 16},
+     16,
+     1,
+     120,
+     NULL,
+     inl_aes_encrypt_128_d7,
+     4},
+    {"stdlib/crypto/aes/encrypt_rounds_256_d7",
+     VOLEITH_SHIPSHAPE_REG_FIXED,
+     "(rk : byte[240], pt : byte[16]) -> (ct : byte[16])",
+     0,
+     0,
+     GRID(grid_fixed),
+     2,
+     {240, 16},
+     16,
+     1,
+     112,
+     NULL,
+     inl_aes_encrypt_rounds_256_d7,
+     4},
+    {"stdlib/crypto/aes/encrypt_256_d7",
+     VOLEITH_SHIPSHAPE_REG_FIXED,
+     "(key : byte[32], pt : byte[16]) -> (ct : byte[16])",
+     0,
+     0,
+     GRID(grid_fixed),
+     2,
+     {32, 16},
+     16,
+     1,
+     164,
+     NULL,
+     inl_aes_encrypt_256_d7,
+     4},
+    {"stdlib/crypto/cmac/aes_128_d7",
+     VOLEITH_SHIPSHAPE_REG_PARAMETRIC,
+     "(key : byte[16], msg : byte[n]) -> (tag : byte[16])",
+     0,
+     SHIPSHAPE_REG_MAX_VECTOR_LEN,
+     GRID(grid_cmac),
+     2,
+     {16, PARAM_LEN},
+     16,
+     1,
+     0,
+     cost_cmac_aes_128_d7,
+     inl_cmac_aes_128_d7,
+     4},
+    {"stdlib/crypto/cmac/aes_256_d7",
+     VOLEITH_SHIPSHAPE_REG_PARAMETRIC,
+     "(key : byte[32], msg : byte[n]) -> (tag : byte[16])",
+     0,
+     SHIPSHAPE_REG_MAX_VECTOR_LEN,
+     GRID(grid_cmac),
+     2,
+     {32, PARAM_LEN},
+     16,
+     1,
+     0,
+     cost_cmac_aes_256_d7,
+     inl_cmac_aes_256_d7,
+     4},
 };
 
 #define N_DESCRIPTORS (sizeof(DESCRIPTORS) / sizeof(DESCRIPTORS[0]))

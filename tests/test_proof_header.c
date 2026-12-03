@@ -262,9 +262,20 @@ test_tamper_rejects(void)
     check("tamper: parse rejects flags high byte set",
           voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
 
-    /* Reserved: each of the 6 bytes nonzero. */
+    /* Reserved[0] is the vole_kind discriminator (FAEST v3, header byte 10):
+     * 0 (v2) and 1 (v3 CRT) parse; values >= 2 are rejected. */
+    memcpy(tampered, buf, sizeof(tampered));
+    tampered[10] = 0x01;
+    check("tamper: parse accepts reserved[0]=1 (v3 vole_kind)",
+          voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) == 0);
+    memcpy(tampered, buf, sizeof(tampered));
+    tampered[10] = 0x02;
+    check("tamper: parse rejects reserved[0] >= 2",
+          voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
+
+    /* Reserved[1..5] (bytes 11..15) must remain zero. */
     ok = 1;
-    for (size_t i = 10; i < 16; i++) {
+    for (size_t i = 11; i < 16; i++) {
         memcpy(tampered, buf, sizeof(tampered));
         tampered[i] = 0x01;
         if (voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) ==
@@ -273,7 +284,7 @@ test_tamper_rejects(void)
             break;
         }
     }
-    check("tamper: parse rejects each nonzero reserved byte", ok);
+    check("tamper: parse rejects each nonzero reserved[1..5] byte", ok);
 }
 
 /* ================================================================

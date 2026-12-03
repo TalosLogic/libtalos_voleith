@@ -30,13 +30,26 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "gf16_circuit.h"
+#include "proof.h"
 
 /* Opaque ichor worker pool (see voleith_gf16_qs_prove_ex). */
 struct ichor_pool;
 
-/* Compute ellhat_bytes = 2*ell + ceil((3*lambda + 16) / 8). */
+/* Compute ellhat_bytes = 2*ell + ceil((3*lambda + 16) / 8) (FAEST v2). */
 size_t voleith_gf16_qs_ellhat(const voleith_gf16_circuit_t *circuit,
                               unsigned int lambda);
+
+/*
+ * ellhat_bytes for the VOLE kind selected by `params`.  v2 (default):
+ * voleith_gf16_qs_ellhat(circuit, params->lambda).  v3 (CRT): 2*ell +
+ * ceil(nmask*d0 / 8) (spec Fig 6.1), nmask = circuit QuickSilver degree + 3
+ * (zero-form, d_zk + 3 = (d_zk - 1) response masks + 4 KOS-check masks, see
+ * FAEST_V3_MIGRATION_DESIGN.md 3c/3d), d0 = voleith_crt_d0(params).  The proof
+ * layer calls this; the two-argument
+ * form above stays the v2 sizing primitive the tests exercise directly.
+ */
+size_t voleith_gf16_qs_ellhat_params(const voleith_gf16_circuit_t *circuit,
+                                     const voleith_params_t *params);
 
 /*
  * Element-level QuickSilver prover.
@@ -61,6 +74,23 @@ int voleith_gf16_qs_prove(const voleith_gf16_circuit_t *circuit,
                           const uint8_t *u, const uint8_t **V,
                           const uint8_t *chall_2, uint8_t *d_out,
                           uint8_t *const *a_out);
+
+/*
+ * FAEST v3 (CRT) QuickSilver prove (GF(2^16)).  As voleith_gf16_qs_prove, but
+ * the response masks come from the CRT mask field elements ubar/vbar (the nmask
+ * masks from VOLECommit; first d response, last 4 consistency-check) rather
+ * than the VOLE correction columns, and the ell*16 committed-bit bit-ness
+ * constraints are prepended (spec Figs 7.18/7.19).  V carries only the ell*16
+ * witness+mul bit-columns (CRT-lifted tags).  ubar/vbar are nmask*(lambda/8)
+ * bytes.  Serial.
+ */
+int voleith_gf16_qs_prove_crt(const voleith_gf16_circuit_t *circuit,
+                              const voleith_gf16_t *witness,
+                              const voleith_gf16_t *instance,
+                              unsigned int lambda, const uint8_t *u,
+                              const uint8_t **V, const uint8_t *ubar,
+                              const uint8_t *vbar, const uint8_t *chall_2,
+                              uint8_t *d_out, uint8_t *const *a_out);
 
 /*
  * As voleith_gf16_qs_prove, but threads the QuickSilver accumulate across

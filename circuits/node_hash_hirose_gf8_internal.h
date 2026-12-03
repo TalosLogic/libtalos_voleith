@@ -15,6 +15,12 @@
  *
  *   norm = 0 -> aes256_gf8_encrypt_rk / _witness; enc inv_in = 224.
  *   norm = 1 -> aes256_norm_gf8_encrypt_rk / _witness; enc inv_in = 168.
+ *   norm = 2 -> aes256_d7_gf8_encrypt_rk / _witness; enc inv_in = 112
+ *               (degree-7 MitM data path; the key schedule stays frozen
+ *               8-bit, like norm).
+ *
+ * The flag is a 3-valued data-path selector (kept named `norm` so the
+ * *_norm_* primitive names stay untouched; the value is a variant index).
  *
  * The AES-256 KEY SCHEDULE STAYS FROZEN (8-bit inverse S-boxes,
  * aes256_gf8_expand_key(_witness)) for both values of norm: the Hirose
@@ -38,6 +44,7 @@
 #include "node_hash_vt.h"
 #include "aes_gf8_circuit.h"
 #include "aes_norm_gf8_circuit.h"
+#include "aes_d7_gf8_circuit.h"
 #include "../core/hirose.h"
 #include "../core/util.h"
 #include <stddef.h>
@@ -82,8 +89,14 @@ static const uint8_t NH_HIROSE_C_INODE[16] = {
 static inline size_t
 nh_hirose_enc_invin_bytes(int norm)
 {
-    return norm ? (size_t)AES256_NORM_GF8_ENC_INVIN_BYTES
-                : (size_t)AES256_GF8_ENC_INVIN_BYTES;
+    switch (norm) {
+    case 2:
+        return (size_t)AES256_D7_GF8_ENC_STATE_BYTES; /* 112 */
+    case 1:
+        return (size_t)AES256_NORM_GF8_ENC_INVIN_BYTES; /* 168 */
+    default:
+        return (size_t)AES256_GF8_ENC_INVIN_BYTES; /* 224 */
+    }
 }
 
 /* Iteration witness = frozen KS inv_in + 2 * (norm-dependent) enc inv_in. */
@@ -99,10 +112,17 @@ nh_hirose_encrypt_rk(voleith_gf8_circuit_t *c, const gf8_wire_id rk[15][16],
                      const gf8_wire_id plaintext[16], gf8_wire_id output[16],
                      int norm)
 {
-    if (norm)
+    switch (norm) {
+    case 2:
+        aes256_d7_gf8_encrypt_rk(c, rk, plaintext, output);
+        break;
+    case 1:
         aes256_norm_gf8_encrypt_rk(c, rk, plaintext, output);
-    else
+        break;
+    default:
         aes256_gf8_encrypt_rk(c, rk, plaintext, output);
+        break;
+    }
 }
 
 static inline void
@@ -110,10 +130,17 @@ nh_hirose_encrypt_rk_witness(const uint8_t rk[15][16],
                              const uint8_t plaintext[16], uint8_t *inv_out,
                              uint8_t ciphertext[16], int norm)
 {
-    if (norm)
+    switch (norm) {
+    case 2:
+        aes256_d7_gf8_encrypt_rk_witness(rk, plaintext, inv_out, ciphertext);
+        break;
+    case 1:
         aes256_norm_gf8_encrypt_rk_witness(rk, plaintext, inv_out, ciphertext);
-    else
+        break;
+    default:
         aes256_gf8_encrypt_rk_witness(rk, plaintext, inv_out, ciphertext);
+        break;
+    }
 }
 
 /* ================================================================

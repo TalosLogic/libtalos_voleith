@@ -580,10 +580,51 @@ removal in 2.0.0. New code should prefer the `_v2` forms.
 
 ---
 
+## FAEST v3: CRT masks, KOS check, and cheap high-degree constraints
+
+The library ships an optional **FAEST v3** prover/verifier alongside the v2
+one. v3 keeps the same VOLEitH/QuickSilver skeleton but changes how the
+QuickSilver masks are sourced and how multiplications are checked:
+
+- **CRT masks.** The QuickSilver opening masks are drawn from a Chinese-
+  Remainder-Theorem decomposition (FAEST v3 App. B) rather than directly. A
+  degree-`d` opening then costs a single `cmult` block of `(d + 3)·⌈nmult/8⌉`
+  bytes plus `d + 3` mask slots, instead of v2's per-repetition inflation of
+  `(d + 1)·λ` bits times `(τ − 1)`. The CRT tables (`F`, `G`, `Wtree`,
+  `Wgate`, `Wcrt`, moduli) are clean-room from App. B, generated at build time
+  by `tools/crt_emit`, B.6-self-verified, and byte-exact against the reference.
+- **KOS 4-output check + bit-ness constraints.** The committed-bit consistency
+  check follows the KOS line (FAEST v3 §6 / App. B).
+- **Degree-`d` QuickSilver.** Both effects exist to make **high-degree
+  constraints affordable**: degrees up to `VOLEITH_QS_D_MAX` open cheaply. This
+  is what the degree-7 `_d7` AES/Grøstl S-boxes and the degree-16 Keccak
+  circuits ride on.
+
+What v3 does and does **not** shrink. For a *fixed* circuit the v2↔v3 size
+difference is small and witness-independent (the `cmult` block vs v2's
+per-repetition degree inflation); it can even be slightly adverse at λ256. v3's
+real payoff is enabling a high-degree *encoding that commits less witness* -
+the `_d7` S-box (fewer inverse bytes) and degree-16 Keccak (commit every 6th
+state). The proof shrinks by that witness reduction, amplified by τ (a
+committed element rides ~τ CRT corrections). So "use v3" means "use v3 *and* the
+high-degree circuits it unlocks."
+
+v3 is **strictly opt-in and additive**: it is selected by the `em_*_v3`
+parameter sets via a `vole_kind` byte in the 48-byte proof header (see "Proof
+Metadata Header"); with the v2 `em_*` sets the prover, proofs, and fingerprints
+are byte-identical. The same `voleith_*prove` / `voleith_*verify` entry points
+dispatch on `vole_kind`. One compatibility rule: the value-form `norm` S-box
+family is **rejected** under v3 params (it was not converted to the v3
+zero-form opening); the public API returns an error rather than emit a proof
+that cannot verify. Use `_d7` under v3.
+
 ## Parameter Sets
 
-Six parameter sets are provided. They use the FAEST-EM leaf-commitment
-parameter line (`n_leafcom = 2`); see "What 'EM' refers to" below.
+Six parameter sets are provided, each with an optional v3 twin
+(`voleith_params_em_*_v3`). They use the FAEST-EM leaf-commitment parameter
+line (`n_leafcom = 2`); see "What 'EM' refers to" below. The v3 twins share the
+same λ / τ / w_grind / T_open and CRT tables; they differ only in `vole_kind`
+(and the degree-aware proof sizing).
 
 | Parameter | λ | τ | Leaves/instance | w_grind | T_open | Proof size¹ |
 |-----------|---|---|-----------------|---------|--------|-------------|
@@ -892,7 +933,9 @@ The first call to any of these triggers `voleith_aes_dispatch_init()` (or the co
 
 ## Prover and Verifier Parallelism (Threading)
 
-The prover and the verifier both run their VOLE phase and their QuickSilver phase across multiple worker threads. This is thread-level parallelism (independent of the per-core SIMD dispatch above): it consumes the libtalos_ichor thread pool, parallelizing the tau VOLE repetitions that FAEST-EM runs and the internal sub-phases of QuickSilver, on both the prove and verify sides. The remaining forward-looking targets (grinding and the per-phase SIMD kernels) are tracked in `docs/private/SIMD_THREADING_OPPORTUNITIES.md`; this section records the design of what is built.
+The prover and the verifier both run their VOLE phase and their QuickSilver phase across multiple worker threads. This is thread-level parallelism (independent of the per-core SIMD dispatch above): it consumes the libtalos_ichor thread pool, parallelizing the tau VOLE repetitions that FAEST-EM runs and the internal sub-phases of QuickSilver, on both the prove and verify sides. The remaining forward-looking targets (grinding and the per-phase SIMD kernels) are future work; this section records the design of what is built.
+
+Higher-level signing entry points expose the same pool: `voleith_rs_sign_ex` threads a ring signature's prove through `voleith_threading_opts_t` (the plain `voleith_rs_sign` stays single-threaded), which is the primary lever for sub-second signing of the heavy designated-opener circuit.
 
 ### What is parallelized
 
@@ -984,7 +1027,7 @@ The FAEST-EM-128F parameter set is used to cross-validate against the FAEST refe
 Beyond known-answer vectors:
 
 - **Valid witness, valid proof:** verifier accepts.
-- **Invalid witness:** prover rejects upfront (X-10).
+- **Invalid witness:** prover rejects upfront.
 - **Modified proof bytes:** verifier rejects (every section: c, u_tilde, d, a1_tilde, a2_tilde, decom_i, chall_3, iv, ctr; each tested by single-byte tamper).
 - **Wrong Fiat-Shamir seed:** verifier rejects (cross-seed replay protection).
 - **Wrong instance:** verifier rejects (instance binding into the transcript).

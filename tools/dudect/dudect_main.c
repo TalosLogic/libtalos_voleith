@@ -41,6 +41,12 @@ extern const dudect_target_t target_voleith_confrlnc_keygen;
 extern const dudect_target_t target_voleith_rs_epoch_keygen;
 extern const dudect_target_t target_voleith_rs_epoch_state_advance;
 extern const dudect_target_t target_voleith_rs_epoch_derive_sk;
+extern const dudect_target_t target_voleith_crt_h5_128;
+extern const dudect_target_t target_voleith_crt_h5_256;
+extern const dudect_target_t target_voleith_crt_label;
+extern const dudect_target_t target_voleith_crt_residues;
+extern const dudect_target_t target_voleith_crt_combine;
+extern const dudect_target_t target_voleith_crt_lift_row;
 
 static const dudect_target_t *const target_registry[] = {
     &target_sentinel_leak,
@@ -61,6 +67,12 @@ static const dudect_target_t *const target_registry[] = {
     &target_voleith_rs_epoch_keygen,
     &target_voleith_rs_epoch_state_advance,
     &target_voleith_rs_epoch_derive_sk,
+    &target_voleith_crt_h5_128,
+    &target_voleith_crt_h5_256,
+    &target_voleith_crt_label,
+    &target_voleith_crt_residues,
+    &target_voleith_crt_combine,
+    &target_voleith_crt_lift_row,
     NULL,
 };
 

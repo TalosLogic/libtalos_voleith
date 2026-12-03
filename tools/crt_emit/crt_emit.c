@@ -1,0 +1,206 @@
+/*
+ * Copyright (c) 2026 Jason Crawford
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * crt_emit.c - build-time generator for the FAEST v3 paramVOLE tables.
+ *
+ * Runs the clean-room CRT engine (crt/crt_tables.c + crt_places.c +
+ * crt_bilinear.c + crt_assemble.c) for all six FAEST-EM sets and emits
+ * crt_tables_data.c: the const definition of voleith_crt_paramvole[],
+ * compiled into libvoleith.  This is how the engine's output (and only the
+ * engine's output) becomes the library's shipped table data: no faest-ref
+ * data is read, and nothing is built at runtime.  CMake runs this during the
+ * build (native host == target); the generated file is not checked in.
+ *
+ * Usage: crt_emit [OUTFILE]   (writes stdout when OUTFILE is omitted)
+ */
+
+#include <inttypes.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "crt_assemble.h"
+#include "crt_paramvole.h"
+#include "crt_places.h"
+#include "crt_tables.h"
+#include "gf2x.h"
+
+/* One gf2x_t as a brace-enclosed uint64 initializer: {{w0, w1, ...}}. */
+static void
+emit_gf2x(FILE *f, const gf2x_t *g)
+{
+    fputs("{{", f);
+    for (unsigned int i = 0; i < GF2X_WORDS; i++)
+        fprintf(f, "%s0x%016" PRIx64 "ULL", i ? ", " : "", g->w[i]);
+    fputs("}}", f);
+}
+
+/* One vcrt_gatemask_t as a brace-enclosed uint64 initializer. */
+static void
+emit_gatemask(FILE *f, const vcrt_gatemask_t *m)
+{
+    fputs("{{", f);
+    for (unsigned int i = 0; i < VCRT_GATEMASK_WORDS; i++)
+        fprintf(f, "%s0x%016" PRIx64 "ULL", i ? ", " : "", m->w[i]);
+    fputs("}}", f);
+}
+
+/*
+ * One vcrt_tables_t as a designated initializer.  Only the used prefixes of
+ * the fixed-size arrays (tau for di/start/Mi, n_delta for wcrt) are written;
+ * C aggregate initialization zero-fills the remaining entries, which matches
+ * the calloc'd engine output exactly.
+ */
+static void
+emit_tables(FILE *f, const vcrt_tables_t *t)
+{
+    fputs("{\n", f);
+    fprintf(f, "        .lambda = %u, .tau = %u, .w_grind = %u,\n", t->lambda,
+            t->tau, t->w_grind);
+    fprintf(f, "        .n_delta = %u, .k = %u, .tau1 = %u,\n", t->n_delta,
+            t->k, t->tau1);
+
+    fputs("        .di = {", f);
+    for (unsigned int i = 0; i < t->tau; i++)
+        fprintf(f, "%s%u", i ? ", " : "", t->di[i]);
+    fputs("},\n", f);
+
+    fputs("        .start = {", f);
+    for (unsigned int i = 0; i < t->tau; i++)
+        fprintf(f, "%s%u", i ? ", " : "", t->start[i]);
+    fputs("},\n", f);
+
+    fputs("        .Mi = {\n", f);
+    for (unsigned int i = 0; i < t->tau; i++) {
+        fputs("            ", f);
+        emit_gf2x(f, &t->Mi[i]);
+        fputs(",\n", f);
+    }
+    fputs("        },\n", f);
+
+    fputs("        .Mtree = ", f);
+    emit_gf2x(f, &t->Mtree);
+    fputs(",\n", f);
+
+    fputs("        .wcrt = {\n", f);
+    for (unsigned int j = 0; j < t->n_delta; j++) {
+        fputs("            ", f);
+        emit_gf2x(f, &t->wcrt[j]);
+        fputs(",\n", f);
+    }
+    fputs("        },\n", f);
+    fputs("    }", f);
+}
+
+/*
+ * One vcrt_assembled_t as a designated initializer.  Only the used prefixes
+ * (nmult for F/G, lambda for Wtree/Wgate) are written; the fixed-array tails
+ * zero-fill to match the engine's calloc'd output.
+ */
+static void
+emit_assembled(FILE *f, const vcrt_assembled_t *a)
+{
+    fputs("{\n", f);
+    fprintf(f,
+            "        .lambda = %u, .n_delta = %u, .N = %u, .nmult = %u, "
+            ".nres = %u,\n",
+            a->lambda, a->n_delta, a->N, a->nmult, a->nres);
+
+    fputs("        .F = {\n", f);
+    for (unsigned int e = 0; e < a->nmult; e++) {
+        fputs("            ", f);
+        emit_gf2x(f, &a->F[e]);
+        fputs(",\n", f);
+    }
+    fputs("        },\n", f);
+
+    fputs("        .G = {\n", f);
+    for (unsigned int e = 0; e < a->nmult; e++) {
+        fputs("            ", f);
+        emit_gf2x(f, &a->G[e]);
+        fputs(",\n", f);
+    }
+    fputs("        },\n", f);
+
+    fputs("        .Wtree = {\n", f);
+    for (unsigned int r = 0; r < a->lambda; r++) {
+        fputs("            ", f);
+        emit_gf2x(f, &a->Wtree[r]);
+        fputs(",\n", f);
+    }
+    fputs("        },\n", f);
+
+    fputs("        .Wgate = {\n", f);
+    for (unsigned int r = 0; r < a->lambda; r++) {
+        fputs("            ", f);
+        emit_gatemask(f, &a->Wgate[r]);
+        fputs(",\n", f);
+    }
+    fputs("        },\n", f);
+    fputs("    }", f);
+}
+
+int
+main(int argc, char **argv)
+{
+    FILE *f = stdout;
+    vcrt_tables_t *t;
+    vcrt_portfolio_t *pf;
+    vcrt_assembled_t *a;
+    int rc = 1;
+
+    if (argc > 1) {
+        f = fopen(argv[1], "w");
+        if (f == NULL) {
+            perror(argv[1]);
+            return 1;
+        }
+    }
+
+    t = calloc(1, sizeof(*t));
+    pf = calloc(1, sizeof(*pf));
+    a = calloc(1, sizeof(*a));
+    if (t == NULL || pf == NULL || a == NULL) {
+        fprintf(stderr, "crt_emit: allocation failed\n");
+        goto out;
+    }
+
+    fputs("/*\n"
+          " * Generated by tools/crt_emit from the clean-room CRT engine\n"
+          " * (crt/crt_tables.c + crt_places.c + crt_bilinear.c +\n"
+          " * crt_assemble.c).  DO NOT EDIT; regenerate via the build.\n"
+          " * SPDX-License-Identifier: AGPL-3.0-only\n"
+          " */\n\n",
+          f);
+    fputs("#include \"crt_paramvole.h\"\n\n", f);
+    fputs("const vcrt_paramvole_t voleith_crt_paramvole[VCRT_SET_COUNT] = {\n",
+          f);
+
+    for (int s = 0; s < VCRT_SET_COUNT; s++) {
+        if (vcrt_build(t, (vcrt_set_t)s) != 0 ||
+            vcrt_portfolio_build(t, pf) != 0 ||
+            vcrt_assemble_build(t, pf, a) != 0) {
+            fprintf(stderr, "crt_emit: engine build failed for set %d\n", s);
+            goto out;
+        }
+        fprintf(f, "    [%d] = {\n    .tables = ", s);
+        emit_tables(f, t);
+        fputs(",\n    .assembled = ", f);
+        emit_assembled(f, a);
+        fputs(" },\n", f);
+    }
+
+    fputs("};\n", f);
+    rc = 0;
+
+out:
+    free(t);
+    free(pf);
+    free(a);
+    if (f != stdout && fclose(f) != 0) {
+        perror("crt_emit: fclose");
+        return 1;
+    }
+    return rc;
+}

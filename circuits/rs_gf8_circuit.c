@@ -846,17 +846,29 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
          * inv_in); capture the range so the packer can fill it. */
         kdf_invin_first = voleith_gf8_circuit_witness_count(c);
         if (op_params->prim_default == VOLEITH_RS_OPENER_ARGUS_PRIM_AESDM) {
-            if (voleith_rs_opener_dem_aesdm_gf8(
-                    c, opener_support_wires, op_params->msg_bytes,
-                    op_params->ds_iv, id_wires, opener_tag_ct_wires,
-                    key_bytes) != 0)
+            int r = cfg->opener_otp_d7
+                        ? voleith_rs_opener_dem_aesdm_d7_gf8(
+                              c, opener_support_wires, op_params->msg_bytes,
+                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
+                              key_bytes)
+                        : voleith_rs_opener_dem_aesdm_gf8(
+                              c, opener_support_wires, op_params->msg_bytes,
+                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
+                              key_bytes);
+            if (r != 0)
                 goto out;
         } else if (op_params->prim_default ==
                    VOLEITH_RS_OPENER_ARGUS_PRIM_GROSTL256) {
-            if (voleith_rs_opener_dem_grostl256_gf8(
-                    c, opener_support_wires, op_params->msg_bytes,
-                    op_params->ds_iv, id_wires, opener_tag_ct_wires,
-                    key_bytes) != 0)
+            int r = cfg->opener_otp_d7
+                        ? voleith_rs_opener_dem_grostl256_d7_gf8(
+                              c, opener_support_wires, op_params->msg_bytes,
+                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
+                              key_bytes)
+                        : voleith_rs_opener_dem_grostl256_gf8(
+                              c, opener_support_wires, op_params->msg_bytes,
+                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
+                              key_bytes);
+            if (r != 0)
                 goto out;
         }
 

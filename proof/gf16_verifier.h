@@ -45,4 +45,20 @@ int voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
                            const uint8_t *delta, const uint8_t *chall_2,
                            const uint8_t *const *a_in, uint8_t *a0_tilde_out);
 
+/*
+ * FAEST v3 (CRT) QuickSilver verify (GF(2^16)).  As voleith_gf16_qs_verify, but
+ * q_star comes from the CRT mask q-shares qbar (the nmask masks from
+ * VOLEReconstruct; first d response, last 4 consistency-check) rather than the
+ * Q correction columns, and the ell*16 committed-bit bit-ness constraints are
+ * prepended (spec Figs 7.18/7.19).  Q carries only the ell*16 witness+mul
+ * bit-columns (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.
+ */
+int voleith_gf16_qs_verify_crt(const voleith_gf16_circuit_t *circuit,
+                               const voleith_gf16_t *instance,
+                               unsigned int lambda, const uint8_t **Q,
+                               const uint8_t *d, const uint8_t *qbar,
+                               const uint8_t *delta, const uint8_t *chall_2,
+                               const uint8_t *const *a_in,
+                               uint8_t *a0_tilde_out);
+
 #endif /* VOLEITH_GF16_VERIFIER_H */

@@ -39,6 +39,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "circuit.h"
+#include "proof.h"
 
 /*
  * Compute ell = witness_count + and_gate_count for a circuit.
@@ -48,11 +49,24 @@
 size_t voleith_qs_ell(const voleith_circuit_t *circuit);
 
 /*
- * Compute ellhat = ell + 3*lambda + UNIVERSAL_HASH_B_BITS (= 16).
+ * Compute ellhat = ell + (d + 1)*lambda + UNIVERSAL_HASH_B_BITS, d the
+ * circuit QuickSilver degree (the FAEST v2 VOLE layout, in bits).
  *
  * ellhat is the total VOLE output length required by the protocol.
  */
 size_t voleith_qs_ellhat(const voleith_circuit_t *circuit, unsigned int lambda);
+
+/*
+ * ellhat (in bits) for the VOLE kind selected by `params`.  v2 (default):
+ * voleith_qs_ellhat(circuit, params->lambda).  v3 (CRT): ell + nmask*d0
+ * (spec Fig 6.1), nmask = circuit QuickSilver degree + 3 (zero-form, d_zk + 3 =
+ * (d_zk - 1) response masks + 4 KOS-check masks, FAEST_V3_MIGRATION_DESIGN.md
+ * 3c/3d), d0 = voleith_crt_d0(params).  The proof layer calls this; the
+ * two-argument form above stays the v2 sizing primitive the tests exercise
+ * directly.
+ */
+size_t voleith_qs_ellhat_params(const voleith_circuit_t *circuit,
+                                const voleith_params_t *params);
 
 /*
  * QuickSilver prover.
@@ -82,6 +96,48 @@ int voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
                      const uint8_t *u, const uint8_t **V,
                      const uint8_t *chall_2, uint8_t *d_out, uint8_t *a0_tilde,
                      uint8_t *a1_tilde, uint8_t *a2_tilde);
+
+/*
+ * As voleith_qs_prove, threading the accumulate across `pool` (NULL or a
+ * single-worker pool = the serial voleith_qs_prove).  The opened coefficients
+ * are byte-identical to the serial path at any worker count.
+ */
+int voleith_qs_prove_ex(const voleith_circuit_t *circuit,
+                        const uint8_t *witness, const uint8_t *instance,
+                        unsigned int lambda, const uint8_t *u,
+                        const uint8_t **V, const uint8_t *chall_2,
+                        uint8_t *d_out, uint8_t *a0_tilde, uint8_t *a1_tilde,
+                        uint8_t *a2_tilde, struct ichor_pool *pool);
+
+/*
+ * FAEST v3 (CRT) QuickSilver prove (base GF(2)).  As voleith_qs_prove, but the
+ * response masks come from the CRT mask field elements ubar/vbar (the nmask
+ * masks from VOLECommit; zero-form: first d-1 response, last 4
+ * consistency-check) rather than the VOLE correction columns, and the ell
+ * committed-bit bit-ness constraints are prepended (spec Figs 7.18/7.19).  V
+ * carries only the ell witness+and bit-columns (CRT-lifted tags).  ubar/vbar
+ * are nmask*(lambda/8) bytes.  a_out is the degree-generic opening vector:
+ * a_out[0..d] receive a_0..a_d; the degree-d zero error a_out[d] is 0.
+ */
+int voleith_qs_prove_crt(const voleith_circuit_t *circuit,
+                         const uint8_t *witness, const uint8_t *instance,
+                         unsigned int lambda, const uint8_t *u,
+                         const uint8_t **V, const uint8_t *ubar,
+                         const uint8_t *vbar, const uint8_t *chall_2,
+                         uint8_t *d_out, uint8_t *const *a_out);
+
+/*
+ * As voleith_qs_prove_crt, threading the accumulate across `pool` (NULL or a
+ * single-worker pool = the serial voleith_qs_prove_crt).  The opened
+ * coefficients are byte-identical to the serial path at any worker count.
+ */
+int voleith_qs_prove_crt_ex(const voleith_circuit_t *circuit,
+                            const uint8_t *witness, const uint8_t *instance,
+                            unsigned int lambda, const uint8_t *u,
+                            const uint8_t **V, const uint8_t *ubar,
+                            const uint8_t *vbar, const uint8_t *chall_2,
+                            uint8_t *d_out, uint8_t *const *a_out,
+                            struct ichor_pool *pool);
 
 /*
  * Compute only the VOLE correction d, without the full QuickSilver hash.

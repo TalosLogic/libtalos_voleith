@@ -142,11 +142,24 @@ typedef struct {
      * equal that length.  There is no hash selector in 1.11.0 (single compiled
      * prim per lambda); a selector is a future-additive field.  When the opener
      * is on, a lambda/8-byte id field joins the leaf preimage (Q2) and is shared
-     * with the V4 commitment id (Q8: commit_id_bytes == lambda/8). */
+     * with the V4 commitment id (Q8: commit_id_bytes == lambda/8).
+     *
+     * opener_otp_d7 selects the degree form of the OTP/KDF hash (AES-DM at
+     * lambda=128, Grostl-256 at lambda=256): 0 (default) emits the frozen twin,
+     * byte-identical to pre-1.14 proofs; 1 emits the FAEST v3 degree-7 twin,
+     * smaller inv_in (AES-DM 120 vs 200 bytes/block).  Both forms are zero-form
+     * and prove under v2 or v3, but the smaller witness only shrinks the PROOF
+     * under v3 (v2's per-rep proof size does not reflect it), so set it for a v3
+     * proof, matching the d7 node-hash vt chosen for the membership tree; under
+     * v2 it is valid but gives no size benefit, so keep 0 there.  It is a no-op
+     * when enable_opener == 0.  The flag joins the cfg-fingerprint only when set,
+     * so every d7=0 opener fingerprint stays byte-identical to the pre-selector
+     * value (Q4). */
     int enable_opener;
     voleith_rs_opener_argus_set_t opener_set;
     const uint8_t *opener_pk;
     size_t opener_pk_bytes;
+    int opener_otp_d7;
 } voleith_rs_config_t;
 
 /* ================================================================
@@ -265,6 +278,7 @@ int voleith_rs_config_validate(const voleith_rs_config_t *cfg);
  *                   epoch_sk_bytes_le8 || leaf_salt_bytes_le8 ||
  *                   epoch_hash_preimage_ok_byte
  *   [if opener]     opener_set_le4 || SHAKE256(M)[0:16] || hash_id_byte
+ *                   [|| 0x01 iff opener_otp_d7]
  *
  * then squeezes 16 bytes.  The opener section is absorbed last (highest
  * module bit), so every bit-6-off fingerprint is byte-identical to the
@@ -663,6 +677,25 @@ int voleith_rs_sign(voleith_rs_sig_t *sig_out, const voleith_rs_config_t *cfg,
                     size_t m_len);
 
 /*
+ * voleith_rs_sign_ex - voleith_rs_sign with threading options.
+ *
+ * Identical to voleith_rs_sign but routes a worker pool into the prover.
+ * opts == NULL requests the physical-core default; opts = { .nthreads = 1 }
+ * (or .pool == NULL with nthreads 1) is exactly voleith_rs_sign.  The pool
+ * parallelises the VOLE commit and the QuickSilver prove - the dominant
+ * signing cost - and the output proof bytes are independent of thread
+ * count.  This is the primary lever for sub-second signing of the heavy V5
+ * designated-opener circuit.  voleith_rs_sign stays single-threaded, matching
+ * the library convention that threading is opt-in via an _ex entry point.
+ */
+int voleith_rs_sign_ex(voleith_rs_sig_t *sig_out,
+                       const voleith_rs_config_t *cfg,
+                       const voleith_params_t *params, const uint8_t *sk,
+                       const uint8_t *attrs, const voleith_rs_path_t *path,
+                       const voleith_rs_public_t *pub, const uint8_t *m,
+                       size_t m_len, const voleith_threading_opts_t *opts);
+
+/*
  * voleith_rs_verify - verify a composable ring signature.
  *
  * Rebuilds the circuit (deterministic in cfg), fills the instance from
@@ -676,6 +709,18 @@ int voleith_rs_verify(const voleith_rs_sig_t *sig,
                       const voleith_params_t *params,
                       const voleith_rs_public_t *pub, const uint8_t *m,
                       size_t m_len);
+
+/*
+ * As voleith_rs_verify, with a threading pool (opts): threads the VOLE
+ * reconstruct and QuickSilver-verify across the worker pool (verdict
+ * independent of the worker count).  voleith_rs_verify is the single-threaded
+ * special case.
+ */
+int voleith_rs_verify_ex(const voleith_rs_sig_t *sig,
+                         const voleith_rs_config_t *cfg,
+                         const voleith_params_t *params,
+                         const voleith_rs_public_t *pub, const uint8_t *m,
+                         size_t m_len, const voleith_threading_opts_t *opts);
 
 /* ================================================================
  * Linkability (V2.LINK).

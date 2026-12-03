@@ -2,18 +2,28 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * example_membership_vt_norm_gf8.c - frozen vs norm node hashes in a real
- * Merkle membership proof, across the node-hash choices a deployment would
- * actually pick.
+ * example_membership_vt_norm_d7_gf8.c - frozen vs norm vs degree-7 node hashes
+ * in a real Merkle membership proof, across the node-hash choices a deployment
+ * would actually pick.
  *
  * A depth-10 ring-membership circuit (prove "I am a member of the tree with
  * root R" without revealing which leaf) is built on the node_hash_vt layer,
  * which lets the LEAF hash (owf_hash) and the internal-NODE hash (tree_hash)
- * be chosen independently.  Each configuration is proven once with the frozen
- * S-box and once with the FAEST paired-round norm S-box; the node output is
- * identical, so the Merkle root is the same, only the witness/circuit differ.
- * Run it to compare witness bytes, proof size, and prove/verify time per
- * configuration (bench_util.h documents the timing methodology).
+ * be chosen independently.  Each configuration is proven three ways - with the
+ * frozen S-box (degree 2), the FAEST paired-round norm S-box (degree 3), and
+ * the FAEST v3 degree-7 S-box - all producing the identical Merkle root, so
+ * only the witness/circuit differ.  Run it to compare witness bytes, proof
+ * size, and prove/verify time per configuration (bench_util.h documents the
+ * timing methodology).
+ *
+ * Prover: each node hash is benched on the prover it is meant for - frozen and
+ * norm (the v2-era constructions) under v2, d7 under v3 (the recommended path),
+ * where d7's smaller witness becomes the smaller proof.  Pairing frozen/norm
+ * with v3 is not shown: it buys nothing (d7 is much smaller), and v3 does not
+ * accept the value-form norm family at all (see proof/gf8_proof.c
+ * gf8_v3_rejects_norm_family).  This example builds the circuit and calls the
+ * dispatching gf8 prover itself, independent of the rs_gf8 sign/verify
+ * wrappers, whose v3 routing is ticket R1.
  *
  * The four configurations, and why a deployment picks each:
  *
@@ -49,6 +59,7 @@
 #include "gf8_proof.h"
 #include "merkle_vt_gf8_helpers.h"
 #include "node_hash_vt.h"
+#include "proof.h" /* v3 param globals */
 #include "ring_sig_v1_gf8.h"
 #include "rs_membership_gf8.h"
 #include "rs_membership_gf8_circuit.h"
@@ -69,13 +80,11 @@
 #define BENCH_VERIFY_ITERS 20
 
 static int
-bench_report(const char *label, voleith_gf8_circuit_t *c,
-             const uint8_t *witness, const uint8_t *instance)
+bench_report(const char *label, const voleith_params_t *params,
+             voleith_gf8_circuit_t *c, const uint8_t *witness,
+             const uint8_t *instance)
 {
-    const voleith_params_t *params = &voleith_params_em_128f;
     size_t ell = voleith_gf8_qs_ell(c);
-    size_t wlen = voleith_gf8_circuit_witness_byte_len(c);
-    size_t ilen = voleith_gf8_circuit_instance_byte_len(c);
     double prove_ms[BENCH_PROVE_ITERS];
     double verify_ms[BENCH_VERIFY_ITERS];
     voleith_proof_t kept = {0};
@@ -85,28 +94,25 @@ bench_report(const char *label, voleith_gf8_circuit_t *c,
     printf("      witness bytes: %zu\n", voleith_gf8_circuit_witness_count(c));
     printf("      mul gates:     %zu\n", voleith_gf8_circuit_mul_count(c));
     printf("      ell:           %zu\n", ell);
-    printf("      proof bytes:   %zu\n",
-           voleith_gf8_proof_byte_size(params, ell));
 
     for (int w = 0; w < BENCH_WARMUP; w++) {
         voleith_proof_t p = {0};
-        if (voleith_gf8_prove_v2(&p, params, c, witness, wlen, instance, ilen,
-                                 label, strlen(label)) != 0) {
-            fprintf(stderr, "prove failed (warmup)\n");
+        if (voleith_gf8_prove(&p, params, c, witness, instance, label,
+                              strlen(label)) != 0) {
+            fprintf(stderr, "prove failed (warmup) [%s]\n", label);
             return 1;
         }
-        voleith_gf8_verify_v2(&p, params, c, instance, ilen, label,
-                              strlen(label));
+        voleith_gf8_verify(&p, params, c, instance, label, strlen(label));
         voleith_proof_free(&p);
     }
     for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
         voleith_proof_t p = {0};
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_prove_v2(&p, params, c, witness, wlen, instance,
-                                      ilen, label, strlen(label));
+        int rc = voleith_gf8_prove(&p, params, c, witness, instance, label,
+                                   strlen(label));
         uint64_t t1 = bench_now_ns();
         if (rc != 0) {
-            fprintf(stderr, "prove failed\n");
+            fprintf(stderr, "prove failed [%s]\n", label);
             return 1;
         }
         prove_ms[i] = (double)(t1 - t0) / 1e6;
@@ -117,8 +123,8 @@ bench_report(const char *label, voleith_gf8_circuit_t *c,
     }
     for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_verify_v2(&kept, params, c, instance, ilen, label,
-                                       strlen(label));
+        int rc = voleith_gf8_verify(&kept, params, c, instance, label,
+                                    strlen(label));
         uint64_t t1 = bench_now_ns();
         if (rc != 0)
             verify_ok = 0;
@@ -140,7 +146,8 @@ bench_report(const char *label, voleith_gf8_circuit_t *c,
 /* Build the depth-DEPTH membership circuit for (tree_vt, owf_vt) and bench it.
  * owf_vt == NULL means the leaf uses the node hash (a "pure" config). */
 static int
-run_config(const char *label, const voleith_node_hash_vt *tree_vt,
+run_config(const char *label, const voleith_params_t *params,
+           const voleith_node_hash_vt *tree_vt,
            const voleith_node_hash_vt *owf_vt, size_t sk_bytes)
 {
     voleith_rs_membership_config_t cfg;
@@ -192,7 +199,7 @@ run_config(const char *label, const voleith_node_hash_vt *tree_vt,
         goto done;
     memcpy(instance + layout.inst_root_off, root, layout.inst_root_bytes);
 
-    rc = bench_report(label, c, witness, instance);
+    rc = bench_report(label, params, c, witness, instance);
 
 done:
     if (c != NULL)
@@ -209,35 +216,53 @@ done:
 int
 main(void)
 {
+    const voleith_params_t *v2 = &voleith_params_em_128f;
+    const voleith_params_t *v3 = &voleith_params_em_128f_v3;
     int rc = 0;
 
-    printf("=== Merkle membership: frozen vs norm node hashes (depth %d) ===\n",
+    printf("=== Merkle membership: frozen vs norm vs d7 node hashes (depth %d) "
+           "===\n",
            DEPTH);
-    printf("Same root both ways; only the witness/circuit differ.\n\n");
+    printf("Same root all three ways; only the witness/circuit differ.  Each "
+           "node hash is benched on its home prover: frozen + norm under v2, "
+           "d7 under v3 (the recommended path).\n");
+    printf("(v3 does not accept the value-form norm family, and pairing "
+           "frozen/norm with v3 buys nothing - d7 is much smaller - so those "
+           "combinations are not shown.)\n\n");
 
     printf("1. pure Hirose (AES-256 double-block, 128-bit CR):\n");
-    rc |= run_config("hirose-frozen", &voleith_node_hash_hirose, NULL, 32);
-    rc |= run_config("hirose-norm", &voleith_node_hash_hirose_norm, NULL, 32);
+    rc |= run_config("hirose-frozen [v2]", v2, &voleith_node_hash_hirose, NULL,
+                     32);
+    rc |= run_config("hirose-norm [v2]", v2, &voleith_node_hash_hirose_norm,
+                     NULL, 32);
+    rc |= run_config("hirose-d7 [v3]", v3, &voleith_node_hash_hirose_d7, NULL,
+                     32);
 
     printf("2. MIX: Grostl-256 leaf + Hirose node (wide cheap leaf, cheap "
            "fixed node; 128-bit CR):\n");
-    rc |= run_config("mix-frozen", &voleith_node_hash_hirose,
+    rc |= run_config("mix-frozen [v2]", v2, &voleith_node_hash_hirose,
                      &voleith_node_hash_grostl256_fixed, 32);
-    rc |= run_config("mix-norm", &voleith_node_hash_hirose_norm,
+    rc |= run_config("mix-norm [v2]", v2, &voleith_node_hash_hirose_norm,
                      &voleith_node_hash_grostl256_fixed_norm, 32);
+    rc |= run_config("mix-d7 [v3]", v3, &voleith_node_hash_hirose_d7,
+                     &voleith_node_hash_grostl256_fixed_d7, 32);
 
     printf("3. pure Grostl-256 (all-Grostl, 128-bit CR; avoids Hirose quantum "
            "posture):\n");
-    rc |= run_config("grostl256-frozen", &voleith_node_hash_grostl256_fixed,
-                     NULL, 32);
-    rc |= run_config("grostl256-norm", &voleith_node_hash_grostl256_fixed_norm,
-                     NULL, 32);
+    rc |= run_config("grostl256-frozen [v2]", v2,
+                     &voleith_node_hash_grostl256_fixed, NULL, 32);
+    rc |= run_config("grostl256-norm [v2]", v2,
+                     &voleith_node_hash_grostl256_fixed_norm, NULL, 32);
+    rc |= run_config("grostl256-d7 [v3]", v3,
+                     &voleith_node_hash_grostl256_fixed_d7, NULL, 32);
 
     printf("4. pure Grostl-512 (256-bit CR; the only 256-bit config here):\n");
-    rc |= run_config("grostl512-frozen", &voleith_node_hash_grostl512_fixed,
-                     NULL, 64);
-    rc |= run_config("grostl512-norm", &voleith_node_hash_grostl512_fixed_norm,
-                     NULL, 64);
+    rc |= run_config("grostl512-frozen [v2]", v2,
+                     &voleith_node_hash_grostl512_fixed, NULL, 64);
+    rc |= run_config("grostl512-norm [v2]", v2,
+                     &voleith_node_hash_grostl512_fixed_norm, NULL, 64);
+    rc |= run_config("grostl512-d7 [v3]", v3,
+                     &voleith_node_hash_grostl512_fixed_d7, NULL, 64);
 
     return rc ? 1 : 0;
 }

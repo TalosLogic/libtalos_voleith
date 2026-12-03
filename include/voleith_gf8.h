@@ -169,9 +169,9 @@
 /* Library version */
 #ifndef VOLEITH_VERSION_MAJOR
 #define VOLEITH_VERSION_MAJOR 1
-#define VOLEITH_VERSION_MINOR 12
+#define VOLEITH_VERSION_MINOR 13
 #define VOLEITH_VERSION_PATCH 0
-#define VOLEITH_VERSION_STRING "1.12.0"
+#define VOLEITH_VERSION_STRING "1.13.0"
 #endif
 
 /* GF(2⁸) proof system: circuit builder and prove/verify API */

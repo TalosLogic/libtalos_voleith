@@ -964,6 +964,47 @@ test_lt_degree_accessor(void)
     voleith_gf8_circuit_free(c);
 }
 
+/* E1: a circuit can declare an arbitrary high-degree assert via
+ * voleith_gf8_circuit_set_max_qs_degree, qs_degree reports the tracked maximum,
+ * the setter is a monotonic max (never lowers), and it composes with the LT
+ * fold (the larger of the two wins). */
+static void
+test_set_max_qs_degree(void)
+{
+    voleith_gf8_circuit_t *c0 = voleith_gf8_circuit_new();
+    gf8_wire_id a = voleith_gf8_add_witness(c0);
+    gf8_wire_id b = voleith_gf8_add_witness(c0);
+    (void)voleith_gf8_add_mul(c0, a, b);
+    check("set_max_qs_degree: floors at 2 before any declaration",
+          voleith_gf8_circuit_qs_degree(c0) == 2);
+    voleith_gf8_circuit_set_max_qs_degree(c0, 7);
+    check("set_max_qs_degree: declares d=7",
+          voleith_gf8_circuit_qs_degree(c0) == 7);
+    voleith_gf8_circuit_set_max_qs_degree(c0, 3);
+    check("set_max_qs_degree: monotonic (lower d=3 does not lower)",
+          voleith_gf8_circuit_qs_degree(c0) == 7);
+    voleith_gf8_circuit_set_max_qs_degree(c0, 16);
+    check("set_max_qs_degree: raises to d=16",
+          voleith_gf8_circuit_qs_degree(c0) == 16);
+    voleith_gf8_circuit_set_max_qs_degree(c0, VOLEITH_QS_D_MAX);
+    check("set_max_qs_degree: raises to the VOLEITH_QS_D_MAX ceiling",
+          voleith_gf8_circuit_qs_degree(c0) == VOLEITH_QS_D_MAX);
+    voleith_gf8_circuit_free(c0);
+
+    /* Composition with the LT fold: LT width 15 sets 16; a smaller declared
+     * degree is subsumed, a larger one wins. */
+    voleith_gf8_circuit_t *c = build_lt_circuit(15, 0);
+    check("set_max_qs_degree: LT fold present (w=15 -> 16)",
+          voleith_gf8_circuit_qs_degree(c) == 16);
+    voleith_gf8_circuit_set_max_qs_degree(c, 7);
+    check("set_max_qs_degree: smaller declaration subsumed by LT (stays 16)",
+          voleith_gf8_circuit_qs_degree(c) == 16);
+    voleith_gf8_circuit_set_max_qs_degree(c, 20);
+    check("set_max_qs_degree: larger declaration overrides LT (-> 20)",
+          voleith_gf8_circuit_qs_degree(c) == 20);
+    voleith_gf8_circuit_free(c);
+}
+
 static void
 test_lt_wide(void)
 {
@@ -1614,6 +1655,7 @@ main(void)
     test_lt_basic();
     test_lt_mixed_degree();
     test_lt_degree_accessor();
+    test_set_max_qs_degree();
     test_lt_wide();
     test_product3_basic();
     test_product3_forgery();

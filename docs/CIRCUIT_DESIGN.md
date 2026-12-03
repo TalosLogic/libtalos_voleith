@@ -135,6 +135,89 @@ FAEST-EM byte-exact compatibility mode must reuse unchanged; the general `_norm`
 circuits' witness byte orders and conjugate maps are per-circuit and not
 compat-frozen.
 
+## FAEST v3 degree-7 S-box: the `_d7` circuit family
+
+The `_norm` family above keeps the QuickSilver opening degree low (degree 3)
+because v2 pays for degree per VOLE repetition. FAEST v3 changes that: its
+CRT-sourced masks make a degree-`d` opening cost `d + 3` mask slots once,
+rather than `(d + 1)·λ` per repetition (see `docs/DESIGN.md` → "FAEST v3").
+That makes a much higher-degree, much smaller-witness S-box arithmetization
+worthwhile - the degree-7 (`_d7`) meet-in-the-middle form.
+
+The AES S-box is `GF(2⁸)` inversion; its univariate representation has degree
+7 over the Galois conjugates. The `_d7` circuit proves the inverse with a
+degree-7 "meet in the middle" relation that commits fewer intermediate witness
+bytes than either the frozen degree-2 form (one inverse byte + product per
+S-box) or the degree-3 norm form. Concretely the committed inverse witness per
+AES-128 call is 200 B frozen, 160 B norm, **120 B d7**; Grøstl's `_d7` shrinks
+similarly. Output is byte-identical to the frozen and norm twins, so a `_d7`
+circuit drops into any `merkle_vt` / `indexed_merkle_vt` and produces the same
+Merkle root.
+
+Circuits: `aes{128,256}_d7_gf8_circuit`, `grostl{256,512}_d7`, and `_d7`
+node-hash vts (`aes_dm_d7`, `aes_cmac128_d7`, `hirose*_d7`, `grostl*_d7`).
+
+The win is the smaller *witness*, not the proof format: v3 vs v2 on the same
+circuit is a near-wash (a small CRT-mask trade, see `docs/DESIGN.md`). What v3
+unlocks is the ability to *use* the smaller-witness degree-7 encoding at all -
+under v2 its degree would cost more than the witness it saves. Pairing: use
+`_d7` with the `em_*_v3` sets. The `_norm` family is **rejected** under v3
+params (it emits value-form coefficients the v3 zero-form opening does not
+satisfy; the public API returns an error rather than a proof that cannot
+verify). So frozen/`_norm` are the v2 constructions and `_d7` is their v3
+replacement.
+
+## Keccak / FIPS 202 in-circuit (SHA-3 / SHAKE), degree-16
+
+`voleith_keccak_f1600_circuit` is a clean-room GF(2) circuit for the
+Keccak-f[1600] permutation, and `voleith_keccak_sponge_circuit` layers the
+FIPS 202 sponge on top (SHAKE128/256 and SHA3-224/256/384/512, differing only
+in rate, the domain pad byte, and output length). The sponge's absorb/squeeze
+are XOR-linear (free); the cost is the permutation.
+
+A Keccak round is `θ` (linear) ∘ `ρ,π` (bit permutation) ∘ `χ` (degree-2), so a
+round is degree 2 and its inverse degree 3. Rather than commit every round
+state, the circuit commits only every 6th state (st0, st6, st12, st18, st24)
+and proves `Round⁴(st_i) = Round⁻²(st_{i+6})` - degree 16 forward (`2⁴`) vs 9
+backward (`3²`); the 4/2 split minimizes the max degree. This "meet in the
+middle over committed states" is ~75% smaller than committing every state, and
+it rides the v3 degree-`d` engine (16 ≤ `VOLEITH_QS_D_MAX`). Keccak is therefore
+a v3 circuit: its degree-16 opening is only affordable with CRT masks.
+
+Why Keccak lives on the **bit-level GF(2)** stack and not GF(2⁸): `χ` is
+natively low-degree over GF(2) and the round's bit permutations keep the state
+packed. Embedding the ~1600-bit state in GF(2⁸) would cost ~8× (a byte wire per
+bit, a GF(2⁸) multiply per bit-AND) and would discard the degree-16 round-match
+that makes the circuit small. ichor's Keccak is the in-the-clear witgen oracle;
+the FIPS 202 KAT vectors validate the circuit end to end.
+
+## Base-GF(2) SHAKE / SHA-3 Merkle tree
+
+Because the Keccak sponge is base GF(2) and the GF(2⁸) `node_hash_vt` / Merkle
+stack is byte-typed, the two do not compose. The all-FIPS-202 Merkle tree is
+therefore a standalone base-GF(2) stack mirroring the GF(2⁸) one:
+
+- `voleith_node_hash_bit_vt` (circuits/node_hash_bit_vt.h): the GF(2) analogue
+  of `voleith_node_hash_vt`, typed on `voleith_circuit_t` / `wire_id`. Its
+  `*_invin_bytes` count the committed Keccak states only (the message bytes are
+  caller-supplied node/leaf wires, and the leaf/inode domain byte is a const).
+- FIPS 202 node hashes on the Keccak sponge: SHAKE128-256b (32 B / 2¹²⁸),
+  SHAKE256-512b (64 B / 2²⁵⁶), SHA3-256 (32 B / 2¹²⁸), SHA3-512 (64 B / 2²⁵⁶).
+  SHAKE is preferred (an XOF decouples output length from rate); SHA3-512's
+  72-byte rate makes its 129-byte inode span two permutations, whereas its
+  ≤ 70-byte leaf is one, so it pairs well as a leaf under a single-permutation
+  SHAKE256 inode. Leaf vs inode are domain-separated by a 1-byte suffix.
+- `merkle_bit_vt_path_circuit` (+ `_secret_dir`) and
+  `indexed_merkle_bit_vt_nonmember_circuit` (+ `_secret_dir`): width-generic
+  membership and non-membership, parameterised by the bit vt, with an
+  independent leaf/inode hash choice (same node width, leaf CR ≥ inode CR). In
+  GF(2) a wire is inherently a bit, so the secret-direction mux needs no
+  booleanity assertion (unlike the GF(2⁸) vt).
+
+This tree is a standalone membership/non-membership proof under the v3 base
+prover; for a hash *inside* the GF(2⁸) ring signature, use the `_d7` Grøstl or
+AES node hashes instead.
+
 ## AES-CMAC for KDF, not raw AES-CTR or Keccak
 
 The KDF circuit building block (`kdf_ctr_cmac_circuit` / `kdf_ctr_cmac_gf8_circuit`) implements NIST SP 800-108r1-upd1 Section 4.1: KDF in Counter Mode with AES-CMAC as the PRF.

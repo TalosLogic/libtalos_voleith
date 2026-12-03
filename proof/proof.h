@@ -69,6 +69,12 @@ typedef enum {
 } voleith_bavc_kind_t;
 
 typedef enum {
+    VOLEITH_VOLE_V2 = 0, /* default; SoftSpokenOT / F2 consistency check */
+    VOLEITH_VOLE_V3_CRT =
+        1, /* FAEST v3 CRT masks + KOS check (FAEST_V3_MIGRATION_DESIGN.md §9) */
+} voleith_vole_kind_t;
+
+typedef enum {
     VOLEITH_PARAM_EM_128F = 0,
     VOLEITH_PARAM_EM_128S = 1,
     VOLEITH_PARAM_EM_192F = 2,
@@ -76,6 +82,14 @@ typedef enum {
     VOLEITH_PARAM_EM_256F = 4,
     VOLEITH_PARAM_EM_256S = 5,
 } voleith_param_set_id_t;
+
+/*
+ * Upper bound on tau (the number of VOLE instances), used to size the
+ * per-proof i_delta[] stack arrays in the prove / verify paths.  The largest
+ * shipped set is FAEST v3 em_256f (tau = 33); 64 leaves headroom.  tau is
+ * range-checked against this in voleith_params_validate.
+ */
+#define VOLEITH_MAX_TAU 64
 
 /* ================================================================
  * Parameter sets
@@ -85,11 +99,12 @@ typedef enum {
  * VOLEitH parameter set.
  *
  * Numeric fields are derived from the FAEST v2.0 spec (meson.build);
- * fs_kind and bavc_kind select the Fiat-Shamir backend and BAVC
- * construction respectively.  The two new fields default to
- * VOLEITH_FS_SHAKE / VOLEITH_BAVC_STANDARD (both value 0), so any
- * pre-existing positional initializer that omits them remains
- * spec-conformant - though new code should set them explicitly.
+ * fs_kind, bavc_kind, and vole_kind select the Fiat-Shamir backend, BAVC
+ * construction, and VOLE commitment variant respectively.  The three
+ * variant fields default to VOLEITH_FS_SHAKE / VOLEITH_BAVC_STANDARD /
+ * VOLEITH_VOLE_V2 (all value 0), so any pre-existing positional
+ * initializer that omits them remains spec-conformant / v2 - though new
+ * code should set them explicitly.
  */
 typedef struct {
     unsigned int lambda; /* security parameter: 128, 192, or 256 */
@@ -101,6 +116,7 @@ typedef struct {
         n_leafcom; /* lambda-bit blocks per leaf commitment (2=EM, 3=FAEST) */
     voleith_fs_kind_t fs_kind;     /* Fiat-Shamir backend */
     voleith_bavc_kind_t bavc_kind; /* BAVC construction */
+    voleith_vole_kind_t vole_kind; /* VOLE commitment: v2 (default) or v3 CRT */
 } voleith_params_t;
 
 /* FAEST-EM-128s: λ=128, τ=11, w_grind=7, T_open=103, n_leafcom=2 */
@@ -120,6 +136,31 @@ extern const voleith_params_t voleith_params_em_256s;
 
 /* FAEST-EM-256f: λ=256, τ=32, w_grind=8, T_open=234, n_leafcom=2 */
 extern const voleith_params_t voleith_params_em_256f;
+
+/*
+ * FAEST v3 variants (vole_kind = VOLEITH_VOLE_V3_CRT): CRT masks + KOS
+ * 4-output check.  Numerics adopted from faest-ref v3.0.3; the fast (f)
+ * sets retune (tau, T_open), the small (s) sets match their v2 twins.
+ * See docs/private/FAEST_V3_MIGRATION_DESIGN.md §9.3.  Staged here ahead
+ * of the prove / verify wiring, which lands in block-1 T3.1.
+ */
+/* FAEST-EM-128s/v3: λ=128, τ=11, w_grind=7, T_open=103, n_leafcom=2 */
+extern const voleith_params_t voleith_params_em_128s_v3;
+
+/* FAEST-EM-128f/v3: λ=128, τ=17, w_grind=8, T_open=105, n_leafcom=2 */
+extern const voleith_params_t voleith_params_em_128f_v3;
+
+/* FAEST-EM-192s/v3: λ=192, τ=16, w_grind=8, T_open=162, n_leafcom=2 */
+extern const voleith_params_t voleith_params_em_192s_v3;
+
+/* FAEST-EM-192f/v3: λ=192, τ=25, w_grind=8, T_open=171, n_leafcom=2 */
+extern const voleith_params_t voleith_params_em_192f_v3;
+
+/* FAEST-EM-256s/v3: λ=256, τ=22, w_grind=6, T_open=218, n_leafcom=2 */
+extern const voleith_params_t voleith_params_em_256s_v3;
+
+/* FAEST-EM-256f/v3: λ=256, τ=33, w_grind=8, T_open=229, n_leafcom=2 */
+extern const voleith_params_t voleith_params_em_256f_v3;
 
 /*
  * Threading options for the *_prove / *_prove_commit _ex entry points.
@@ -169,10 +210,11 @@ voleith_params_t voleith_params_build(voleith_param_set_id_t set,
  *
  * Returns 0 if every field falls within the supported ranges:
  *   lambda    ∈ {128, 192, 256}
- *   tau       ∈ [1, 32]            (upper bound = stack i_delta[32])
+ *   tau       ∈ [1, VOLEITH_MAX_TAU]  (upper bound = stack i_delta[] size)
  *   w_grind   < lambda             (otherwise lambda - w_grind underflows)
  *   n_leafcom ∈ {2, 3}             (2 = FAEST-EM, 3 = FAEST)
  *   T_open    > 0
+ *   vole_kind ∈ {V2, V3_CRT}
  *
  * Returns -1 otherwise.  Called at the top of every public prove /
  * verify entry point so caller-constructed parameters get a clean
@@ -346,6 +388,18 @@ int voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
                    const uint8_t *fs_seed, size_t fs_seed_len);
 
 /*
+ * As voleith_verify, with a threading pool (opts): threads the BAVC reconstruct
+ * and the QuickSilver-verify accumulate across opts->nthreads workers (0 =
+ * physical cores).  The accept/reject verdict is independent of the worker
+ * count; voleith_verify is the opts = { .nthreads = 1 } special case.
+ */
+int voleith_verify_ex(const voleith_proof_t *proof,
+                      const voleith_params_t *params,
+                      const voleith_circuit_t *circuit, const uint8_t *instance,
+                      const uint8_t *fs_seed, size_t fs_seed_len,
+                      const voleith_threading_opts_t *opts);
+
+/*
  * Length-validated verify (M-N3, 1.3.0).  See voleith_prove_v2 above
  * for the rationale and the deprecation timeline of voleith_verify.
  *
@@ -360,6 +414,14 @@ int voleith_verify_v2(const voleith_proof_t *proof,
                       const voleith_circuit_t *circuit, const uint8_t *instance,
                       size_t instance_len, const uint8_t *fs_seed,
                       size_t fs_seed_len);
+
+/* As voleith_verify_v2, with a threading pool (opts).  See voleith_verify_ex. */
+int voleith_verify_v2_ex(const voleith_proof_t *proof,
+                         const voleith_params_t *params,
+                         const voleith_circuit_t *circuit,
+                         const uint8_t *instance, size_t instance_len,
+                         const uint8_t *fs_seed, size_t fs_seed_len,
+                         const voleith_threading_opts_t *opts);
 
 /*
  * Free all heap memory in a proof.
@@ -450,6 +512,39 @@ static inline size_t
 voleith_chall1_bytes(unsigned int lambda)
 {
     return 5u * (lambda / 8u) + 8u;
+}
+
+/*
+ * v3 (CRT) chall_1 length: 8*lambda + 64 bits (spec Fig 8.2 line 6,
+ * H12(...; 8*lambda + 64)).  The four-output VOLEHash-CRT keys off this longer
+ * chall_1 (sd = s0..s3 | s4(64b) | r0..r3, = 8*(lambda/8) + 8 bytes), so the v3
+ * prove/verify paths squeeze and read this many chall_1 bytes, not the shorter
+ * v2 length above.  Buffers that must hold either are sized to this maximum.
+ */
+static inline size_t
+voleith_chall1_bytes_crt(unsigned int lambda)
+{
+    return 8u * (lambda / 8u) + 8u;
+}
+
+/* Upper bound on any chall_1 length (v2 or v3), for stack buffers. */
+#define VOLEITH_CHALL1_BYTES_MAX (8u * 32u + 8u)
+
+/*
+ * FAEST v3 small-VOLE degree d0 = max_i d_i (spec Fig 6.1), from public
+ * parameters alone: n_delta = lambda - w_grind and d0 = ceil(n_delta / tau).
+ * This equals the CRT engine's "larger tree degree" k only when n_delta is not
+ * a multiple of tau; when it divides evenly (tau1 = 0, e.g. EM-128s) every
+ * d_i = k - 1, so d0 = k - 1.  d0 = vcrt_tables_t.di[0] in the engine.  The v3
+ * VOLE layout is ellhat = ell + nmask * d0, with nmask = the circuit's
+ * QuickSilver degree + 3 (dzk - 1 ZK masks + 4 KOS-check masks).  tau is
+ * nonzero for every shipped set (enforced by voleith_params_validate).
+ */
+static inline unsigned int
+voleith_crt_d0(const voleith_params_t *params)
+{
+    unsigned int n_delta = params->lambda - params->w_grind;
+    return (n_delta + params->tau - 1u) / params->tau;
 }
 
 /*

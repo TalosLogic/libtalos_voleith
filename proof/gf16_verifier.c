@@ -25,6 +25,7 @@
 #include "gf16_verifier.h"
 #include "gf16_circuit.h"
 #include "qs_degree.h"
+#include "qs_bitness.h"
 #include "../core/field.h"
 #include "../core/field16.h"
 #include "../core/util.h"
@@ -502,13 +503,19 @@ gf16v_accumulate_syndrome_ref(gf16v_zk_hash_ctx *bctx,
  * Main verifier
  * ===================================================================== */
 
-int
-voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
-                       const voleith_gf16_t *instance, unsigned int lambda,
-                       const uint8_t **Q, const uint8_t *d,
-                       const uint8_t *delta, const uint8_t *chall_2,
-                       const uint8_t *const *a_in, uint8_t *a0_tilde_out)
+static int
+gf16_qs_verify_impl(const voleith_gf16_circuit_t *circuit,
+                    const voleith_gf16_t *instance, unsigned int lambda,
+                    const uint8_t **Q, const uint8_t *d, const uint8_t *qbar,
+                    const uint8_t *delta, const uint8_t *chall_2,
+                    const uint8_t *const *a_in, uint8_t *a0_tilde_out)
 {
+    /* v3 (FAEST CRT): qbar are the nmask CRT mask q-shares from
+     * VOLEReconstruct; non-NULL selects the v3 path (bit-ness constraints +
+     * q_star from the CRT masks instead of the Q correction columns).  v2
+     * passes NULL and is byte-identical to before. */
+    const int v3 = (qbar != NULL);
+
     if (!circuit || !Q || !d || !delta || !chall_2 || !a_in || !a0_tilde_out)
         return -1;
     if (voleith_gf16_circuit_instance_count(circuit) > 0 && !instance)
@@ -516,13 +523,17 @@ voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
     if (lambda != 128 && lambda != 192 && lambda != 256)
         return -1;
 
-    /* Opening count d = max constraint degree (2 today; opener raises it).
-     * a_in[i] = coefficient a_i for i = 1..deg (a_in[0] unused).  Validate
-     * before any allocation so a null buffer returns directly. */
+    /* deg = max constraint degree d (2 today; opener raises it).  It drives the
+     * degree-lifting (bit-ness Delta^(d-2), correction-region size) and MUST
+     * stay the true circuit degree.  open_deg is the opening count: v2
+     * (value-form) opens a_1..a_d; v3 (zero-form, dzk+3) drops the degree-d zero
+     * error and opens only a_1..a_{d-1}.  open_deg drives the q_star mask count,
+     * the Step-5 recombination, and the a_in presence check (a_in[0] unused). */
     unsigned int deg = voleith_gf16_circuit_qs_degree(circuit);
     if (deg > VOLEITH_QS_D_MAX)
         return -1;
-    for (unsigned int i = 1; i <= deg; i++)
+    unsigned int open_deg = (v3 && deg > 0) ? deg - 1u : deg;
+    for (unsigned int i = 1; i <= open_deg; i++)
         if (!a_in[i])
             return -1;
 
@@ -588,15 +599,27 @@ voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
      * 2*lambda, d=2 only). */
     if (ell > (SIZE_MAX - (size_t)deg * lambda) / GF16_ELEM_BITS)
         return -1;
-    size_t n_bit_cols = ell * GF16_ELEM_BITS + (size_t)deg * lambda;
+    /* v3 sources masks from qbar, so Q carries only the ell*16 witness+mul
+     * bit-columns (no correction region). */
+    size_t n_bit_cols = ell * GF16_ELEM_BITS + (v3 ? 0u : (size_t)deg * lambda);
 
     bit_keys = calloc(n_wires, (size_t)GF16_ELEM_BITS * nb);
     if (!bit_keys)
         goto oom;
 
-    Q_T = gf16v_transpose_matrix(Q, lambda, nb, n_bit_cols);
-    if (!Q_T)
-        goto oom;
+    /* v2 transposes lambda VOLE rows; v3 receives Q already in the Q_T-column
+     * orientation (ell*16 per-bit CRT-lifted q-tags), so gather. */
+    if (v3) {
+        Q_T = calloc(n_bit_cols, nb);
+        if (!Q_T)
+            goto oom;
+        for (size_t cc = 0; cc < n_bit_cols; cc++)
+            memcpy(Q_T + cc * nb, Q[cc], nb);
+    } else {
+        Q_T = gf16v_transpose_matrix(Q, lambda, nb, n_bit_cols);
+        if (!Q_T)
+            goto oom;
+    }
 
     uint8_t beta[32] = {0};
     voleith_gf16_embed(beta, 0x0002, (int)lambda);
@@ -697,9 +720,31 @@ voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
     gf16v_zk_hash_ctx bctx;
     gf16v_zk_hash_init(&bctx, chall_2, lambda);
 
+    /* v3 FAEST (spec Figs 7.18/7.19): prepend the ell*16 committed-bit bit-ness
+     * constraints, evaluated at delta, into bctx before the OWF constraints
+     * (mirror of the prover).  Committed bit j = s*16+i has verifier value Q_T
+     * column j plus delta if the correction bit (d[j/8]>>(j%8))&1 is set. */
+    if (v3) {
+        uint8_t gw[32], gz[32];
+        size_t n_cbits = ell * GF16_ELEM_BITS;
+
+        for (size_t j = 0; j < n_cbits; j++) {
+            unsigned int db = (d[j >> 3] >> (j & 7u)) & 1u;
+
+            memcpy(gw, Q_T + j * nb, nb);
+            if (db)
+                for (unsigned int k = 0; k < nb; k++)
+                    gw[k] ^= delta[k];
+            voleith_qs_bitness_verify(gz, gw, delta, deg, lambda);
+            gf16v_zk_hash_update(&bctx, gz, tmp1, tmp2);
+        }
+        voleith_secure_zero(gw, sizeof(gw));
+        voleith_secure_zero(gz, sizeof(gz));
+    }
+
     {
         uint8_t key_a[32], key_b[32], key_c[32];
-        uint8_t prod[32], contrib[32];
+        uint8_t prod[32], contrib[32], dkc[32];
 
         for (size_t w = 0; w < n_wires; w++) {
             const gf16_wire_entry_t *e = &wires[w];
@@ -714,8 +759,16 @@ voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
                                lambda, beta);
 
             gf16v_gf_mul(prod, key_a, key_b, lambda);
-            for (unsigned int k = 0; k < nb; k++)
-                contrib[k] = prod[k] ^ key_c[k];
+            /* v3 zero-form folds the output up one degree: prod + Delta*key_c
+             * (mirror of gf16p_accumulate_mul); v2 value-form: prod + key_c. */
+            if (v3) {
+                gf16v_gf_mul(dkc, delta, key_c, lambda);
+                for (unsigned int k = 0; k < nb; k++)
+                    contrib[k] = prod[k] ^ dkc[k];
+            } else {
+                for (unsigned int k = 0; k < nb; k++)
+                    contrib[k] = prod[k] ^ key_c[k];
+            }
             gf16v_zk_hash_update(&bctx, contrib, tmp1, tmp2);
         }
 
@@ -731,8 +784,14 @@ voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
                 gf16v_word_combine(key_c, bit_keys + c->c * GF16_ELEM_BITS * nb,
                                    nb, lambda, beta);
                 gf16v_gf_mul(prod, key_a, key_b, lambda);
-                for (unsigned int k = 0; k < nb; k++)
-                    contrib[k] = prod[k] ^ key_c[k];
+                if (v3) {
+                    gf16v_gf_mul(dkc, delta, key_c, lambda);
+                    for (unsigned int k = 0; k < nb; k++)
+                        contrib[k] = prod[k] ^ dkc[k];
+                } else {
+                    for (unsigned int k = 0; k < nb; k++)
+                        contrib[k] = prod[k] ^ key_c[k];
+                }
                 gf16v_zk_hash_update(&bctx, contrib, tmp1, tmp2);
                 break;
             }
@@ -822,22 +881,31 @@ voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
     /* Step 3: q_star correction over d mask blocks (QS_DEGREE_D_DESIGN section
      * 11): q_star = sum_{j=0..d-1} delta^j * q_star_j.  At d=2: q_star_0 +
      * delta * q_star_1. */
-    /* deg (opening count) was derived from qs_degree at entry. */
+    /* open_deg (opening count) was derived at entry: d for v2, d-1 for v3. */
     uint8_t q_star[32];
     {
         uint8_t q_star_j[32], delta_pow[32], term[32];
         size_t corr_start = ell * GF16_ELEM_BITS;
 
-        gf16v_sum_poly_cols(q_star, tmp1, Q_T, lambda, nb, corr_start, lambda);
-        if (deg > 1)
+        /* q_star_j: v2 folds the Q correction columns of block j; v3 reads the
+         * CRT mask q-share qbar[j] directly. */
+        if (v3)
+            memcpy(q_star, qbar, nb);
+        else
+            gf16v_sum_poly_cols(q_star, tmp1, Q_T, lambda, nb, corr_start,
+                                lambda);
+        if (open_deg > 1)
             memcpy(delta_pow, delta, nb); /* delta^1 */
-        for (unsigned int j = 1; j < deg; j++) {
-            gf16v_sum_poly_cols(q_star_j, tmp1, Q_T, lambda, nb,
-                                corr_start + (size_t)j * lambda, lambda);
+        for (unsigned int j = 1; j < open_deg; j++) {
+            if (v3)
+                memcpy(q_star_j, qbar + (size_t)j * nb, nb);
+            else
+                gf16v_sum_poly_cols(q_star_j, tmp1, Q_T, lambda, nb,
+                                    corr_start + (size_t)j * lambda, lambda);
             gf16v_gf_mul(term, delta_pow, q_star_j, lambda);
             for (unsigned int k = 0; k < nb; k++)
                 q_star[k] ^= term[k];
-            if (j + 1 < deg)
+            if (j + 1 < open_deg)
                 gf16v_gf_mul(delta_pow, delta_pow, delta, lambda);
         }
     }
@@ -847,18 +915,18 @@ voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
     gf16v_zk_hash_finalize(q_tilde, &bctx, q_star, chall_2, tmp1, tmp2);
     voleith_secure_zero(&bctx, sizeof(bctx));
 
-    /* Step 5: a0_tilde_out = q_tilde + sum_{i=1..d} delta^i * a_i_tilde
-     * (at d=2: + delta*a1 + delta^2*a2; a_i for i>2 arrive via serialization). */
+    /* Step 5: a0_tilde_out = q_tilde + sum_{i=1..open_deg} delta^i * a_i_tilde
+     * (v2 at d=2: + delta*a1 + delta^2*a2; v3 drops the degree-d term). */
     {
         uint8_t delta_pow[32], term[32];
 
         memcpy(a0_tilde_out, q_tilde, nb);
         memcpy(delta_pow, delta, nb); /* delta^1 */
-        for (unsigned int i = 1; i <= deg; i++) {
+        for (unsigned int i = 1; i <= open_deg; i++) {
             gf16v_gf_mul(term, delta_pow, a_in[i], lambda);
             for (unsigned int k = 0; k < nb; k++)
                 a0_tilde_out[k] ^= term[k];
-            if (i < deg)
+            if (i < open_deg)
                 gf16v_gf_mul(delta_pow, delta_pow, delta, lambda);
         }
     }
@@ -871,4 +939,37 @@ oom:
     free(Q_T);
     free(bit_keys);
     return -1;
+}
+
+int
+voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
+                       const voleith_gf16_t *instance, unsigned int lambda,
+                       const uint8_t **Q, const uint8_t *d,
+                       const uint8_t *delta, const uint8_t *chall_2,
+                       const uint8_t *const *a_in, uint8_t *a0_tilde_out)
+{
+    return gf16_qs_verify_impl(circuit, instance, lambda, Q, d, NULL, delta,
+                               chall_2, a_in, a0_tilde_out);
+}
+
+/*
+ * FAEST v3 (CRT) QuickSilver verify (GF(2^16)).  As voleith_gf16_qs_verify, but
+ * q_star comes from the CRT mask q-shares qbar (the nmask masks from
+ * VOLEReconstruct; first d response, last 4 consistency-check) rather than the
+ * Q correction columns, and the ell*16 committed-bit bit-ness constraints are
+ * prepended (spec Figs 7.18/7.19).  Q carries only the ell*16 witness+mul
+ * bit-columns (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.
+ */
+int
+voleith_gf16_qs_verify_crt(const voleith_gf16_circuit_t *circuit,
+                           const voleith_gf16_t *instance, unsigned int lambda,
+                           const uint8_t **Q, const uint8_t *d,
+                           const uint8_t *qbar, const uint8_t *delta,
+                           const uint8_t *chall_2, const uint8_t *const *a_in,
+                           uint8_t *a0_tilde_out)
+{
+    if (!qbar)
+        return -1;
+    return gf16_qs_verify_impl(circuit, instance, lambda, Q, d, qbar, delta,
+                               chall_2, a_in, a0_tilde_out);
 }

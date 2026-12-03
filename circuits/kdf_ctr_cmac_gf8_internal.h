@@ -26,6 +26,7 @@
 #include "../proof/gf8_circuit.h"
 #include "aes_cmac_gf8_circuit.h"      /* frozen CMAC */
 #include "aes_cmac_norm_gf8_circuit.h" /* norm CMAC */
+#include "aes_cmac_d7_gf8_circuit.h"   /* degree-7 CMAC */
 #include "circuit.h"                   /* VOLEITH_STACK_BUF_MAX */
 #include "../core/util.h"              /* voleith_secure_zero */
 #include <stddef.h>
@@ -46,29 +47,50 @@
 static inline void
 kdf_cmac_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
                  size_t key_bytes, const gf8_wire_id *msg, size_t msg_bytes,
-                 gf8_wire_id tag[16], int norm)
+                 gf8_wire_id tag[16], int variant)
 {
-    if (norm)
+    switch (variant) {
+    case 1:
         aes_cmac_norm_gf8_circuit(c, key, key_bytes, msg, msg_bytes, tag);
-    else
+        break;
+    case 2:
+        aes_cmac_d7_gf8_circuit(c, key, key_bytes, msg, msg_bytes, tag);
+        break;
+    default:
         aes_cmac_gf8_circuit(c, key, key_bytes, msg, msg_bytes, tag);
+        break;
+    }
 }
 
 static inline size_t
-kdf_cmac_witness_bytes(size_t key_bytes, size_t msg_bytes, int norm)
+kdf_cmac_witness_bytes(size_t key_bytes, size_t msg_bytes, int variant)
 {
-    return norm ? aes_cmac_norm_gf8_witness_bytes(key_bytes, msg_bytes)
-                : aes_cmac_gf8_witness_bytes(key_bytes, msg_bytes);
+    switch (variant) {
+    case 1:
+        return aes_cmac_norm_gf8_witness_bytes(key_bytes, msg_bytes);
+    case 2:
+        return aes_cmac_d7_gf8_witness_bytes(key_bytes, msg_bytes);
+    default:
+        return aes_cmac_gf8_witness_bytes(key_bytes, msg_bytes);
+    }
 }
 
 static inline void
 kdf_cmac_build_witness(const uint8_t *key, size_t key_bytes, const uint8_t *msg,
-                       size_t msg_bytes, uint8_t *w, uint8_t tag[16], int norm)
+                       size_t msg_bytes, uint8_t *w, uint8_t tag[16],
+                       int variant)
 {
-    if (norm)
+    switch (variant) {
+    case 1:
         aes_cmac_norm_gf8_build_witness(key, key_bytes, msg, msg_bytes, w, tag);
-    else
+        break;
+    case 2:
+        aes_cmac_d7_gf8_build_witness(key, key_bytes, msg, msg_bytes, w, tag);
+        break;
+    default:
         aes_cmac_gf8_build_witness(key, key_bytes, msg, msg_bytes, w, tag);
+        break;
+    }
 }
 
 /* ================================================================
@@ -80,7 +102,7 @@ static inline int
 kdf_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
                      size_t key_bytes, const gf8_wire_id *fixed_input,
                      size_t fixed_input_bytes, gf8_wire_id *output,
-                     size_t output_bytes, int norm)
+                     size_t output_bytes, int variant)
 {
     size_t n = (output_bytes + 15) / 16; /* ceil(output_bytes / 16) */
     size_t msg_bytes = 4 + fixed_input_bytes;
@@ -102,7 +124,7 @@ kdf_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
         msg[3] = voleith_gf8_add_const(c, (uint8_t)((ctr >> 0) & 0xFF));
 
         gf8_wire_id Ki[16];
-        kdf_cmac_circuit(c, key, key_bytes, msg, msg_bytes, Ki, norm);
+        kdf_cmac_circuit(c, key, key_bytes, msg, msg_bytes, Ki, variant);
 
         size_t out_offset = (i - 1) * 16;
         size_t bytes_to_copy = (out_offset + 16 <= output_bytes)
@@ -122,7 +144,7 @@ static inline int
 kdf_witness_skeleton(const uint8_t *key, size_t key_bytes,
                      const uint8_t *fixed_input, size_t fixed_input_bytes,
                      size_t output_bytes, uint8_t *witness_out,
-                     uint8_t *output_out, int norm)
+                     uint8_t *output_out, int variant)
 {
     /* Witness layout: [key_bytes key] [inv_in for all AES calls, in order]. */
     memcpy(witness_out, key, key_bytes);
@@ -131,7 +153,7 @@ kdf_witness_skeleton(const uint8_t *key, size_t key_bytes,
     size_t n = (output_bytes + 15) / 16;
     size_t msg_bytes = 4 + fixed_input_bytes;
 
-    size_t cmac_w_bytes = kdf_cmac_witness_bytes(key_bytes, msg_bytes, norm);
+    size_t cmac_w_bytes = kdf_cmac_witness_bytes(key_bytes, msg_bytes, variant);
     size_t inv_per_cmac = cmac_w_bytes - key_bytes;
 
     uint8_t *cmac_w = malloc(cmac_w_bytes);
@@ -153,7 +175,7 @@ kdf_witness_skeleton(const uint8_t *key, size_t key_bytes,
 
         uint8_t tag[16];
         kdf_cmac_build_witness(key, key_bytes, msg, msg_bytes, cmac_w, tag,
-                               norm);
+                               variant);
 
         /* Extract only the inv_in portion (skip the key prefix). */
         memcpy(inv_ptr, cmac_w + key_bytes, inv_per_cmac);

@@ -26,7 +26,16 @@ endforeach()
 
 # HW lib: replicate voleith_apply_hw_flags so Grøstl picks up the AES
 # round instructions on whichever ISA is present.
+# Generated FAEST v3 paramVOLE data (absolute build-tree path, attached
+# per-target; see the dudect CMakeLists for the same rationale).  proof.c's v3
+# path pulls voleith_paramvole_for_id, which needs voleith_crt_paramvole.  Mark
+# it GENERATED in this directory scope; build order comes from the top-level
+# voleith_crt_data_gen custom target.
+set_source_files_properties("${VOLEITH_CRT_DATA}" PROPERTIES GENERATED TRUE)
+
 add_library(voleith_core_bench_hw STATIC ${_BENCH_CORE_SOURCES})
+target_sources(voleith_core_bench_hw PRIVATE "${VOLEITH_CRT_DATA}")
+add_dependencies(voleith_core_bench_hw voleith_crt_data_gen)
 target_include_directories(voleith_core_bench_hw
     PUBLIC ${VOLEITH_CORE_INCLUDES}
 )
@@ -61,6 +70,8 @@ endif()
 # targets without hardware AES (per the project's fallback-validation
 # standard, the SW path is a production deployment on those targets).
 add_library(voleith_core_bench_sw STATIC ${_BENCH_CORE_SOURCES})
+target_sources(voleith_core_bench_sw PRIVATE "${VOLEITH_CRT_DATA}")
+add_dependencies(voleith_core_bench_sw voleith_crt_data_gen)
 target_include_directories(voleith_core_bench_sw
     PUBLIC ${VOLEITH_CORE_INCLUDES}
 )

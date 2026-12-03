@@ -15,6 +15,7 @@
  */
 
 #include "circuit.h"
+#include "qs_degree.h" /* VOLEITH_QS_D_MAX */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -331,6 +332,34 @@ test_larger_circuit(void)
     voleith_circuit_free(c);
 }
 
+/*
+ * E1: a GF(2) circuit floors at degree 2 and can declare an arbitrary
+ * high-degree assert via voleith_circuit_set_max_qs_degree; qs_degree reports
+ * the tracked maximum and the setter is a monotonic max (never lowers).
+ */
+static void
+test_set_max_qs_degree(void)
+{
+    voleith_circuit_t *c = voleith_circuit_new();
+    wire_id a = voleith_circuit_add_witness(c);
+    wire_id b = voleith_circuit_add_witness(c);
+    (void)voleith_circuit_add_and(c, a, b);
+    check("set_max_qs_degree: floors at 2 before any declaration",
+          voleith_circuit_qs_degree(c) == 2);
+    voleith_circuit_set_max_qs_degree(c, 7);
+    check("set_max_qs_degree: declares d=7", voleith_circuit_qs_degree(c) == 7);
+    voleith_circuit_set_max_qs_degree(c, 3);
+    check("set_max_qs_degree: monotonic (lower d=3 does not lower)",
+          voleith_circuit_qs_degree(c) == 7);
+    voleith_circuit_set_max_qs_degree(c, 16);
+    check("set_max_qs_degree: raises to d=16",
+          voleith_circuit_qs_degree(c) == 16);
+    voleith_circuit_set_max_qs_degree(c, VOLEITH_QS_D_MAX);
+    check("set_max_qs_degree: raises to the VOLEITH_QS_D_MAX ceiling",
+          voleith_circuit_qs_degree(c) == VOLEITH_QS_D_MAX);
+    voleith_circuit_free(c);
+}
+
 int
 main(void)
 {
@@ -343,6 +372,7 @@ main(void)
     test_constraints();
     test_assert_equal();
     test_larger_circuit();
+    test_set_max_qs_degree();
 
     printf("  %d / %d passed\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;

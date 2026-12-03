@@ -39,6 +39,8 @@
 #include <stddef.h>
 #include "circuit.h"
 
+struct ichor_pool;
+
 /*
  * QuickSilver verifier.
  *
@@ -64,5 +66,39 @@ int voleith_qs_verify(const voleith_circuit_t *circuit, const uint8_t *instance,
                       const uint8_t *delta, const uint8_t *chall_2,
                       const uint8_t *a1_tilde, const uint8_t *a2_tilde,
                       uint8_t *a0_tilde_out);
+
+/* As voleith_qs_verify, threading the accumulate across `pool` (NULL / single
+ * worker = serial).  Reconstructs the identical a0_tilde at any worker count. */
+int voleith_qs_verify_ex(const voleith_circuit_t *circuit,
+                         const uint8_t *instance, unsigned int lambda,
+                         const uint8_t **Q, const uint8_t *d,
+                         const uint8_t *delta, const uint8_t *chall_2,
+                         const uint8_t *a1_tilde, const uint8_t *a2_tilde,
+                         uint8_t *a0_tilde_out, struct ichor_pool *pool);
+
+/*
+ * FAEST v3 (CRT) QuickSilver verify (base GF(2)).  As voleith_qs_verify, but
+ * q_star comes from the CRT mask q-shares qbar (the nmask masks from
+ * VOLEReconstruct; zero-form: first d-1 response, last 4 consistency-check)
+ * rather than the Q correction columns, and the ell committed-bit bit-ness
+ * constraints are prepended (spec Figs 7.18/7.19).  Q carries only the ell
+ * witness+and bit-columns (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.
+ * a_in is the degree-generic opening vector (a_in[0] unused; a_in[1..d-1]).
+ */
+int voleith_qs_verify_crt(const voleith_circuit_t *circuit,
+                          const uint8_t *instance, unsigned int lambda,
+                          const uint8_t **Q, const uint8_t *d,
+                          const uint8_t *qbar, const uint8_t *delta,
+                          const uint8_t *chall_2, const uint8_t *const *a_in,
+                          uint8_t *a0_tilde_out);
+
+/* As voleith_qs_verify_crt, threading the accumulate across `pool` (NULL /
+ * single worker = serial).  Reconstructs the identical a0_tilde at any count. */
+int voleith_qs_verify_crt_ex(const voleith_circuit_t *circuit,
+                             const uint8_t *instance, unsigned int lambda,
+                             const uint8_t **Q, const uint8_t *d,
+                             const uint8_t *qbar, const uint8_t *delta,
+                             const uint8_t *chall_2, const uint8_t *const *a_in,
+                             uint8_t *a0_tilde_out, struct ichor_pool *pool);
 
 #endif /* VOLEITH_VERIFIER_H */

@@ -15,7 +15,7 @@
  *     both parse under crypto-v3.
  *   - A norm node-hash type under crypto-v2 is ERR_REGISTRY.
  *   - A norm standalone entry under crypto-v2 and crypto-v1 is ERR_REGISTRY.
- *   - An unknown stdlib version (crypto-v4) is ERR_HEADER.
+ *   - An unknown stdlib version (crypto-v5) is ERR_HEADER.
  */
 
 #include "shipshape.h"
@@ -168,13 +168,14 @@ test_gating(void)
     check("gating: norm standalone under crypto-v1 => ERR_REGISTRY",
           r == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
 
-    /* Unknown stdlib version: ERR_HEADER. */
+    /* Unknown stdlib version: ERR_HEADER (crypto-v5 is undefined; crypto-v4
+     * is now a valid version, so it is no longer the rejection example). */
     r = parse_str(".shipshape 1\n"
                   "field GF(2^8) irreducible 0x11B\n"
-                  "stdlib crypto-v4\n"
+                  "stdlib crypto-v5\n"
                   "WITNESS -> %a : byte\n"
                   "stdlib/crypto/aes/sbox(%a) -> %b\n");
-    check("gating: unknown stdlib crypto-v4 => ERR_HEADER",
+    check("gating: unknown stdlib crypto-v5 => ERR_HEADER",
           r == VOLEITH_SHIPSHAPE_ERR_HEADER);
 }
 

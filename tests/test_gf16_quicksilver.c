@@ -860,6 +860,46 @@ test_lt_degree_accessor(void)
     voleith_gf16_circuit_free(c);
 }
 
+/* E1: declare an arbitrary high-degree assert via
+ * voleith_gf16_circuit_set_max_qs_degree; qs_degree reports the tracked maximum,
+ * the setter is a monotonic max (never lowers), and it composes with the LT
+ * fold (the larger of the two wins). */
+static void
+test_set_max_qs_degree(void)
+{
+    voleith_gf16_circuit_t *c0 = voleith_gf16_circuit_new();
+    gf16_wire_id a = voleith_gf16_add_witness(c0);
+    gf16_wire_id b = voleith_gf16_add_witness(c0);
+    (void)voleith_gf16_add_mul(c0, a, b);
+    check("gf16 set_max_qs_degree: floors at 2 before any declaration",
+          voleith_gf16_circuit_qs_degree(c0) == 2);
+    voleith_gf16_circuit_set_max_qs_degree(c0, 7);
+    check("gf16 set_max_qs_degree: declares d=7",
+          voleith_gf16_circuit_qs_degree(c0) == 7);
+    voleith_gf16_circuit_set_max_qs_degree(c0, 3);
+    check("gf16 set_max_qs_degree: monotonic (lower d=3 does not lower)",
+          voleith_gf16_circuit_qs_degree(c0) == 7);
+    voleith_gf16_circuit_set_max_qs_degree(c0, 16);
+    check("gf16 set_max_qs_degree: raises to d=16",
+          voleith_gf16_circuit_qs_degree(c0) == 16);
+    voleith_gf16_circuit_set_max_qs_degree(c0, VOLEITH_QS_D_MAX);
+    check("gf16 set_max_qs_degree: raises to the VOLEITH_QS_D_MAX ceiling",
+          voleith_gf16_circuit_qs_degree(c0) == VOLEITH_QS_D_MAX);
+    voleith_gf16_circuit_free(c0);
+
+    voleith_gf16_circuit_t *c = build_lt_circuit(15, 0);
+    check("gf16 set_max_qs_degree: LT fold present (w=15 -> 16)",
+          voleith_gf16_circuit_qs_degree(c) == 16);
+    voleith_gf16_circuit_set_max_qs_degree(c, 7);
+    check(
+        "gf16 set_max_qs_degree: smaller declaration subsumed by LT (stays 16)",
+        voleith_gf16_circuit_qs_degree(c) == 16);
+    voleith_gf16_circuit_set_max_qs_degree(c, 20);
+    check("gf16 set_max_qs_degree: larger declaration overrides LT (-> 20)",
+          voleith_gf16_circuit_qs_degree(c) == 20);
+    voleith_gf16_circuit_free(c);
+}
+
 static void
 test_lt_wide(void)
 {
@@ -953,6 +993,7 @@ main(void)
     test_lt_basic();
     test_lt_mixed_degree();
     test_lt_degree_accessor();
+    test_set_max_qs_degree();
     test_lt_wide();
     test_lt_two_phase(&voleith_params_em_128f, 4, 5, 12, "em_128f w=4");
     test_lt_two_phase(&voleith_params_em_256f, 15, 0x1234, 0x5678,

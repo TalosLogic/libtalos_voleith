@@ -10,6 +10,7 @@
 
 #include "proof.h"
 #include "circuit_fingerprint.h"
+#include "crt_params.h" /* v3: voleith_paramvole_for_id */
 #include "fiat_shamir.h"
 #include "params_fingerprint.h"
 #include "proof_header.h"
@@ -20,6 +21,7 @@
 #include "../vole/voleith.h"
 #include "../vole/convert.h"
 #include "../vole/vc.h"
+#include "../vole/vole_crt.h" /* v3: VOLECommit/Reconstruct CRT */
 
 #include "../core/util.h"
 #include "../core/backend_notice.h"
@@ -43,18 +45,117 @@
  * Layout matches voleith_params_t: {lambda, tau, w_grind, T_open,
  * n_leafcom, fs_kind, bavc_kind}.
  */
-const voleith_params_t voleith_params_em_128s = {
-    128, 11, 7, 103, 2, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD};
-const voleith_params_t voleith_params_em_128f = {
-    128, 16, 8, 112, 2, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD};
-const voleith_params_t voleith_params_em_192s = {
-    192, 16, 8, 162, 2, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD};
-const voleith_params_t voleith_params_em_192f = {
-    192, 24, 8, 176, 2, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD};
-const voleith_params_t voleith_params_em_256s = {
-    256, 22, 6, 218, 2, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD};
-const voleith_params_t voleith_params_em_256f = {
-    256, 32, 8, 234, 2, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD};
+const voleith_params_t voleith_params_em_128s = {128,
+                                                 11,
+                                                 7,
+                                                 103,
+                                                 2,
+                                                 VOLEITH_FS_SHAKE,
+                                                 VOLEITH_BAVC_STANDARD,
+                                                 VOLEITH_VOLE_V2};
+const voleith_params_t voleith_params_em_128f = {128,
+                                                 16,
+                                                 8,
+                                                 112,
+                                                 2,
+                                                 VOLEITH_FS_SHAKE,
+                                                 VOLEITH_BAVC_STANDARD,
+                                                 VOLEITH_VOLE_V2};
+const voleith_params_t voleith_params_em_192s = {192,
+                                                 16,
+                                                 8,
+                                                 162,
+                                                 2,
+                                                 VOLEITH_FS_SHAKE,
+                                                 VOLEITH_BAVC_STANDARD,
+                                                 VOLEITH_VOLE_V2};
+const voleith_params_t voleith_params_em_192f = {192,
+                                                 24,
+                                                 8,
+                                                 176,
+                                                 2,
+                                                 VOLEITH_FS_SHAKE,
+                                                 VOLEITH_BAVC_STANDARD,
+                                                 VOLEITH_VOLE_V2};
+const voleith_params_t voleith_params_em_256s = {256,
+                                                 22,
+                                                 6,
+                                                 218,
+                                                 2,
+                                                 VOLEITH_FS_SHAKE,
+                                                 VOLEITH_BAVC_STANDARD,
+                                                 VOLEITH_VOLE_V2};
+const voleith_params_t voleith_params_em_256f = {256,
+                                                 32,
+                                                 8,
+                                                 234,
+                                                 2,
+                                                 VOLEITH_FS_SHAKE,
+                                                 VOLEITH_BAVC_STANDARD,
+                                                 VOLEITH_VOLE_V2};
+
+/*
+ * FAEST v3 variants (vole_kind = VOLEITH_VOLE_V3_CRT): same struct
+ * layout with the v3 (tau, w_grind, T_open) numerics from faest-ref
+ * v3.0.3 (meson.build).  The fast (f) sets retune tau / T_open; the
+ * small (s) sets are numerically identical to their v2 twins.
+ *
+ * These are defined but not yet wired into any prove / verify path.
+ * The header `vole_kind` byte and the params-fingerprint binding (via
+ * zero_padding[0]) land in block-1 T3.1; see
+ * docs/private/FAEST_V3_MIGRATION_DESIGN.md §9.  NOTE: until that
+ * binding exists the three small (s) v3 sets fingerprint identically to
+ * their v2 twins (same numerics), which is harmless while unused but is
+ * exactly why T3.1 must add the fingerprint discriminator.
+ */
+const voleith_params_t voleith_params_em_128s_v3 = {128,
+                                                    11,
+                                                    7,
+                                                    103,
+                                                    2,
+                                                    VOLEITH_FS_SHAKE,
+                                                    VOLEITH_BAVC_STANDARD,
+                                                    VOLEITH_VOLE_V3_CRT};
+const voleith_params_t voleith_params_em_128f_v3 = {128,
+                                                    17,
+                                                    8,
+                                                    105,
+                                                    2,
+                                                    VOLEITH_FS_SHAKE,
+                                                    VOLEITH_BAVC_STANDARD,
+                                                    VOLEITH_VOLE_V3_CRT};
+const voleith_params_t voleith_params_em_192s_v3 = {192,
+                                                    16,
+                                                    8,
+                                                    162,
+                                                    2,
+                                                    VOLEITH_FS_SHAKE,
+                                                    VOLEITH_BAVC_STANDARD,
+                                                    VOLEITH_VOLE_V3_CRT};
+const voleith_params_t voleith_params_em_192f_v3 = {192,
+                                                    25,
+                                                    8,
+                                                    171,
+                                                    2,
+                                                    VOLEITH_FS_SHAKE,
+                                                    VOLEITH_BAVC_STANDARD,
+                                                    VOLEITH_VOLE_V3_CRT};
+const voleith_params_t voleith_params_em_256s_v3 = {256,
+                                                    22,
+                                                    6,
+                                                    218,
+                                                    2,
+                                                    VOLEITH_FS_SHAKE,
+                                                    VOLEITH_BAVC_STANDARD,
+                                                    VOLEITH_VOLE_V3_CRT};
+const voleith_params_t voleith_params_em_256f_v3 = {256,
+                                                    33,
+                                                    8,
+                                                    229,
+                                                    2,
+                                                    VOLEITH_FS_SHAKE,
+                                                    VOLEITH_BAVC_STANDARD,
+                                                    VOLEITH_VOLE_V3_CRT};
 
 /*
  * Lookup table backing voleith_params_build().  Index by
@@ -121,9 +222,10 @@ params_to_id(const voleith_params_t *p)
 
 /*
  * Build the 48-byte v1 proof header into `out`.  Computes circuit and
- * params fingerprints, fills magic/version/variant bytes, and zeros
- * flags + reserved.  Returns 0 on success, -1 if any fingerprint or
- * serialize step fails.
+ * params fingerprints, fills magic/version/variant bytes, writes the
+ * vole_kind discriminator into reserved[0], and zeros flags + the rest of
+ * reserved.  Returns 0 on success, -1 if any fingerprint or serialize step
+ * fails.
  */
 static int
 build_header_bytes(uint8_t out[VOLEITH_PROOF_HEADER_BYTES],
@@ -142,6 +244,8 @@ build_header_bytes(uint8_t out[VOLEITH_PROOF_HEADER_BYTES],
     h.fs_kind = (uint8_t)params->fs_kind;
     h.bavc_kind = (uint8_t)params->bavc_kind;
     h.param_set_id = (uint8_t)params_to_id(params);
+    /* vole_kind discriminator (§9.1); v2 = 0 keeps reserved all-zero. */
+    h.reserved[0] = (uint8_t)params->vole_kind;
 
     if (voleith_circuit_fingerprint(circuit, h.circuit_fp) != 0)
         return -1;
@@ -171,6 +275,22 @@ struct voleith_prover_commit_t {
     uint8_t *pbuf;          /* proof buffer (c and iv already written) */
     voleith_threadctx_t
         tctx; /* pool + ownership, plumbed to voleith_commit_ex */
+
+    /*
+     * v3 CRT path (params.vole_kind == VOLEITH_VOLE_V3_CRT).  On the v2 path
+     * these stay NULL/zero and com/state above carry the commitment instead;
+     * on the v3 path com/state are unused and these hold the CRT VOLE.
+     */
+    const vcrt_paramvole_t *pv; /* moduli + assembled tables for the set */
+    voleith_bavc_t bavc;        /* v3 BAVC commit state (for bavc_open) */
+    int have_bavc;              /* 1 once bavc holds a tree to free */
+    uint8_t **V;                /* ell row pointers (CRT-lifted tags) */
+    uint8_t *V_buf;             /* backing store for V: ell * (lambda/8) */
+    uint8_t *u_crt;             /* witness u, ceil(ell/8) bytes */
+    uint8_t *ubar;              /* nmask mask values, nmask * (lambda/8) */
+    uint8_t *vbar;              /* nmask mask v-shares, nmask * (lambda/8) */
+    unsigned int nmask;         /* dzk + 3 */
+    unsigned int nmult;         /* CRT gate count = pv->assembled.nmult */
 };
 
 struct voleith_verifier_reconstruct_t {
@@ -188,6 +308,20 @@ struct voleith_verifier_reconstruct_t {
     size_t n_instance;
     size_t utilde_bytes;
     unsigned int qs_degree; /* QS constraint degree d (d=2 baseline) */
+
+    /* v3 CRT path; NULL/zero on the v2 path (which uses Q above instead). */
+    const vcrt_paramvole_t *pv;
+    uint8_t **Q_crt;    /* ell row pointers (CRT-lifted q-tags) */
+    uint8_t *Q_crt_buf; /* backing store: ell * (lambda/8) */
+    uint8_t *qbar;      /* nmask mask q-shares, nmask * (lambda/8) */
+    uint8_t *eu_copy;   /* transmitted e~u, 4 * (lambda/8) */
+    uint8_t delta[32];  /* reconstructed Delta, lambda/8 bytes */
+    unsigned int nmask; /* dzk + 3 */
+    unsigned int nmult; /* CRT gate count */
+
+    /* Worker pool threading the BAVC reconstruct and the QS-verify accumulate;
+     * borrowed or owned per opts, torn down in voleith_verifier_reconstruct_free. */
+    voleith_threadctx_t tctx;
 };
 
 /* ================================================================
@@ -233,9 +367,10 @@ voleith_params_validate(const voleith_params_t *params)
         return -1;
     /* tau == 0 is rejected by voleith_vc_params_init's signed `<= 0` check
      * after an unsigned-to-signed cast, but we check it cleanly here.
-     * Upper bound 32 mirrors the stack `i_delta[32]` array used by both
-     * proof.c and gf8_proof.c (see P-6, V-8). */
-    if (params->tau == 0 || params->tau > 32)
+     * VOLEITH_MAX_TAU mirrors the stack `i_delta[VOLEITH_MAX_TAU]` arrays in
+     * proof.c / gf8_proof.c / gf16_proof.c; it must cover the largest shipped
+     * tau (FAEST v3 em_256f, tau = 33) (see P-6, V-8). */
+    if (params->tau == 0 || params->tau > VOLEITH_MAX_TAU)
         return -1;
     /* w_grind == lambda would make effective = lambda - w_grind = 0;
      * w_grind > lambda would underflow into a huge unsigned value. */
@@ -254,6 +389,8 @@ voleith_params_validate(const voleith_params_t *params)
     if ((unsigned int)params->fs_kind > (unsigned int)VOLEITH_FS_GROSTL)
         return -1;
     if ((unsigned int)params->bavc_kind > (unsigned int)VOLEITH_BAVC_HALF_TREE)
+        return -1;
+    if ((unsigned int)params->vole_kind > (unsigned int)VOLEITH_VOLE_V3_CRT)
         return -1;
     /* C-N1: bound the per-vector depth k = (lambda - w_grind) / tau + 1.
      * vole/convert.c sizes a `v_ptrs[VOLEITH_MAX_K]` stack array and
@@ -386,6 +523,136 @@ voleith_proof_byte_size(const voleith_params_t *params, size_t ell)
 }
 
 /* ================================================================
+ * v3 CRT (vole_kind == VOLEITH_VOLE_V3_CRT) size / layout
+ * ================================================================ */
+
+/*
+ * v3 per-proof CRT dimensions from (params, circuit): the paramVOLE bundle,
+ * nmask = dzk + 3, the gate count nmult, and the cmult byte length
+ * (nmask rows of ceil(nmult/8) bytes).  Returns 0, or -1 if the param set has
+ * no CRT tables (out of range), leaving outputs untouched.
+ */
+static int
+crt_dims(const voleith_params_t *params, const voleith_circuit_t *circuit,
+         const vcrt_paramvole_t **pv_out, unsigned int *nmask_out,
+         unsigned int *nmult_out, size_t *cmult_bytes_out)
+{
+    const vcrt_paramvole_t *pv = voleith_paramvole_for_id(params_to_id(params));
+    if (pv == NULL)
+        return -1;
+    unsigned int nmask = voleith_circuit_qs_degree(circuit) + 3u;
+    unsigned int nmult = pv->assembled.nmult;
+
+    if (pv_out)
+        *pv_out = pv;
+    if (nmask_out)
+        *nmask_out = nmask;
+    if (nmult_out)
+        *nmult_out = nmult;
+    if (cmult_bytes_out)
+        *cmult_bytes_out = (size_t)nmask * ((nmult + 7u) / 8u);
+    return 0;
+}
+
+/*
+ * v3 proof-body size.  Follows the FAEST v3 signature structure (spec Fig 8.2,
+ * phase 4): c (ell-width corrections) | cmult | e~u | d | a_1..a_{dzk-1} |
+ * decom_i | chall_3 | ivpre | ctr.  Returns 0 if the set has no CRT tables.
+ */
+static size_t
+proof_body_byte_size_crt(const voleith_params_t *params,
+                         const voleith_circuit_t *circuit)
+{
+    unsigned int nb = params->lambda / 8;
+    unsigned int dzk = voleith_circuit_qs_degree(circuit);
+    size_t ell = voleith_qs_ell(circuit);
+    size_t ell_bytes = (ell + 7u) / 8u;
+    size_t cmult_bytes;
+    voleith_vc_params_t vcp;
+
+    if (crt_dims(params, circuit, NULL, NULL, NULL, &cmult_bytes) != 0)
+        return 0;
+    if (make_vc_params(&vcp, params) != 0)
+        return 0;
+    size_t decom_size = voleith_bavc_opening_size(&vcp);
+
+    return (size_t)(params->tau - 1u) * ell_bytes /* c (ell-width) */
+           + cmult_bytes                          /* cmult */
+           + 4u * nb                              /* e~u */
+           + ell_bytes                            /* d */
+           + (size_t)(dzk - 1u) * nb              /* a_1..a_{dzk-1} */
+           + decom_size                           /* decom_i */
+           + nb                                   /* chall_3 */
+           + IV_SIZE                              /* ivpre */
+           + 4u;                                  /* ctr */
+}
+
+/*
+ * v3 proof-body layout.  Maps the Fig 8.2 field order onto a base pointer.
+ * a_out[i] points at a_{i+1} (dzk-1 opened coefficients); a_0 is recomputed by
+ * the verifier and a_{dzk} is the dropped zero error, so neither is stored.
+ */
+static void
+proof_layout_crt(const uint8_t *base, const voleith_params_t *params,
+                 unsigned int dzk, size_t ell_bytes, size_t cmult_bytes,
+                 size_t decom_size, const uint8_t **c_out,
+                 const uint8_t **cmult_out, const uint8_t **eu_out,
+                 const uint8_t **d_out, const uint8_t **a_out,
+                 const uint8_t **decom_i_out, const uint8_t **chall_3_out,
+                 const uint8_t **iv_out, const uint8_t **ctr_out)
+{
+    unsigned int nb = params->lambda / 8;
+    const uint8_t *p = base;
+
+    if (c_out)
+        *c_out = p;
+    p += (size_t)(params->tau - 1u) * ell_bytes;
+    if (cmult_out)
+        *cmult_out = p;
+    p += cmult_bytes;
+    if (eu_out)
+        *eu_out = p;
+    p += 4u * nb;
+    if (d_out)
+        *d_out = p;
+    p += ell_bytes;
+    for (unsigned int i = 0; i + 1u < dzk; i++) {
+        if (a_out)
+            a_out[i] = p;
+        p += nb;
+    }
+    if (decom_i_out)
+        *decom_i_out = p;
+    p += decom_size;
+    if (chall_3_out)
+        *chall_3_out = p;
+    p += nb;
+    if (iv_out)
+        *iv_out = p;
+    p += IV_SIZE;
+    if (ctr_out)
+        *ctr_out = p;
+}
+
+/* Writable-pointer variant of proof_layout_crt. */
+static void
+proof_layout_crt_w(uint8_t *base, const voleith_params_t *params,
+                   unsigned int dzk, size_t ell_bytes, size_t cmult_bytes,
+                   size_t decom_size, uint8_t **c_out, uint8_t **cmult_out,
+                   uint8_t **eu_out, uint8_t **d_out, uint8_t **a_out,
+                   uint8_t **decom_i_out, uint8_t **chall_3_out,
+                   uint8_t **iv_out, uint8_t **ctr_out)
+{
+    proof_layout_crt((const uint8_t *)base, params, dzk, ell_bytes, cmult_bytes,
+                     decom_size, (const uint8_t **)c_out,
+                     (const uint8_t **)cmult_out, (const uint8_t **)eu_out,
+                     (const uint8_t **)d_out, (const uint8_t **)a_out,
+                     (const uint8_t **)decom_i_out,
+                     (const uint8_t **)chall_3_out, (const uint8_t **)iv_out,
+                     (const uint8_t **)ctr_out);
+}
+
+/* ================================================================
  * Two-phase API: implementation
  * ================================================================ */
 
@@ -394,7 +661,21 @@ voleith_commit_blob_size(const voleith_params_t *params,
                          const voleith_circuit_t *circuit)
 {
     unsigned int nb = params->lambda / 8;
-    size_t ellhat = voleith_qs_ellhat(circuit, params->lambda);
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT) {
+        /*
+         * v3 blob: header || com (2*nb) || c ((tau-1)*ell_bytes) || cmult || iv.
+         * cmult is absorbed into chall_1 (spec Fig 8.2 line 6), and c is
+         * ell-width (mask rows carry no correction), unlike the v2 ellhat-width
+         * c below.
+         */
+        size_t ell_bytes = (voleith_qs_ell(circuit) + 7u) / 8u;
+        size_t cmult_bytes;
+        if (crt_dims(params, circuit, NULL, NULL, NULL, &cmult_bytes) != 0)
+            return 0;
+        return VOLEITH_PROOF_HEADER_BYTES + 2u * nb +
+               (size_t)(params->tau - 1u) * ell_bytes + cmult_bytes + IV_SIZE;
+    }
+    size_t ellhat = voleith_qs_ellhat_params(circuit, params);
     size_t ellhat_bytes = (ellhat + 7) / 8;
     /*
      * Blob layout for the v1 metadata header design:
@@ -404,6 +685,175 @@ voleith_commit_blob_size(const voleith_params_t *params,
      */
     return VOLEITH_PROOF_HEADER_BYTES + 2u * nb +
            (params->tau - 1u) * ellhat_bytes + IV_SIZE;
+}
+
+/*
+ * v3 CRT commit phase (spec Fig 8.2 phases 1-2 up to chall_1): BAVC + CRT
+ * VOLECommit, writing the v3 proof header + c + cmult + iv into the context
+ * proof buffer, and the chall_1 blob (header || com || c || cmult || iv) into
+ * commitment_out.  The secret CRT VOLE (u, V, ubar, vbar) and the BAVC tree
+ * persist on the context for prove_respond_crt.  opts drives a worker pool on
+ * ctx->tctx that threads the BAVC commit + ConvertToVOLE here and the QS-CRT
+ * accumulate in prove_respond_crt; it is torn down in voleith_prover_commit_free.
+ */
+static int
+prove_commit_crt_ex(voleith_prover_commit_t **ctx_out,
+                    const voleith_params_t *params,
+                    const voleith_circuit_t *circuit, const uint8_t *witness,
+                    const uint8_t *instance, const uint8_t *fs_seed,
+                    size_t fs_seed_len, uint8_t *commitment_out,
+                    const voleith_threading_opts_t *opts)
+{
+    (void)witness; /* consumed in prove_respond_crt */
+    (void)instance;
+
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    unsigned int tau = params->tau;
+    size_t ell = voleith_qs_ell(circuit);
+    size_t ell_bytes = (ell + 7u) / 8u;
+    unsigned int dzk = voleith_circuit_qs_degree(circuit);
+
+    /*
+     * The v3 free-XOR label reuses the first lambda witness VOLE rows as gate
+     * labels (spec Fig 6.2 line 22: L1e = L0e XOR u[0..lambda)), so the witness
+     * must be at least lambda bits.  Every real voleith circuit (AES, Keccak,
+     * Merkle, the opener) satisfies this; reject a tiny circuit cleanly rather
+     * than let vole_commit_crt read past the ell-bit u / V rows.
+     */
+    if (ell < (size_t)lambda)
+        return -1;
+
+    const vcrt_paramvole_t *pv;
+    unsigned int nmask, nmult;
+    size_t cmult_bytes;
+    if (crt_dims(params, circuit, &pv, &nmask, &nmult, &cmult_bytes) != 0)
+        return -1;
+
+    voleith_prover_commit_t *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx)
+        return -1;
+
+    ctx->params = *params;
+    ctx->ell = ell;
+    ctx->ell_bytes = ell_bytes;
+    ctx->n_instance = voleith_circuit_instance_count(circuit);
+    ctx->qs_degree = dzk;
+    ctx->pv = pv;
+    ctx->nmask = nmask;
+    ctx->nmult = nmult;
+
+    if (make_vc_params(&ctx->vcp, params) != 0)
+        goto fail;
+
+    ctx->decom_size = voleith_bavc_opening_size(&ctx->vcp);
+    ctx->proof_size =
+        VOLEITH_PROOF_HEADER_BYTES + proof_body_byte_size_crt(params, circuit);
+
+    ctx->pbuf = calloc(ctx->proof_size, 1);
+    if (!ctx->pbuf)
+        goto fail;
+
+    /*
+     * Worker pool on ctx->tctx (mirrors the v2 prove_commit_ex): a caller pool
+     * (opts->pool) is borrowed, else one is created sized by opts->nthreads
+     * (0 = physical cores, opts == NULL = default).  It threads the BAVC commit
+     * and ConvertToVOLE below and the QS-CRT accumulate in prove_respond_crt;
+     * torn down (when owned) in voleith_prover_commit_free.  The scratch is
+     * sized to the CRT ell_hat = ell + nmask * d0 so the commit chain does no
+     * per-proof allocation.
+     */
+    if (opts && opts->pool) {
+        ctx->tctx.pool = opts->pool;
+        ctx->tctx.owns_pool = 0;
+    } else {
+        unsigned int nthreads = opts ? opts->nthreads : 0;
+        if (ichor_pool_create(&ctx->tctx.pool, nthreads) != 0)
+            goto fail;
+        ctx->tctx.owns_pool = 1;
+    }
+    {
+        size_t d0 = pv->tables.di[0];
+        size_t ellhat_bytes = (ell + (size_t)nmask * d0 + 7u) / 8u;
+
+        if (voleith_threadctx_scratch_init(&ctx->tctx, &ctx->vcp,
+                                           ellhat_bytes) != 0)
+            goto fail;
+    }
+
+    /* Secret CRT VOLE outputs; persist to the respond phase. */
+    ctx->u_crt = calloc(ell_bytes ? ell_bytes : 1u, 1);
+    ctx->V_buf = calloc(ell ? ell : 1u, nb);
+    ctx->V = calloc(ell ? ell : 1u, sizeof(*ctx->V));
+    ctx->ubar = calloc(nmask, nb);
+    ctx->vbar = calloc(nmask, nb);
+    if (!ctx->u_crt || !ctx->V_buf || !ctx->V || !ctx->ubar || !ctx->vbar)
+        goto fail;
+    for (size_t j = 0; j < ell; j++)
+        ctx->V[j] = ctx->V_buf + j * nb;
+
+    /* Step 0: v3 metadata header (reserved[0] = vole_kind) into pbuf[0..47]. */
+    if (build_header_bytes(ctx->pbuf, circuit, params) != 0)
+        goto fail;
+    const uint8_t *header_bytes = ctx->pbuf;
+    uint8_t *body_base = ctx->pbuf + VOLEITH_PROOF_HEADER_BYTES;
+
+    uint8_t *c_ptr, *cmult_ptr, *eu_ptr, *d_ptr, *decom_ptr, *chall3_ptr;
+    uint8_t *iv_ptr, *ctr_ptr;
+    uint8_t *a_ptr[VOLEITH_QS_D_MAX];
+    proof_layout_crt_w(body_base, params, dzk, ell_bytes, cmult_bytes,
+                       ctx->decom_size, &c_ptr, &cmult_ptr, &eu_ptr, &d_ptr,
+                       a_ptr, &decom_ptr, &chall3_ptr, &iv_ptr, &ctr_ptr);
+    (void)eu_ptr;
+    (void)d_ptr;
+    (void)a_ptr;
+    (void)decom_ptr;
+    (void)chall3_ptr;
+    (void)ctr_ptr;
+
+    /* Step 1: root_seed || iv via H3(header || fs_seed), as v2. */
+    uint8_t root_seed[32];
+    {
+        uint8_t buf[48];
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H3);
+        voleith_transcript_absorb(&t, header_bytes, VOLEITH_PROOF_HEADER_BYTES);
+        voleith_transcript_absorb(&t, fs_seed, fs_seed_len);
+        voleith_transcript_squeeze(&t, buf, nb + IV_SIZE);
+        voleith_transcript_clear(&t);
+        memcpy(root_seed, buf, nb);
+        memcpy(iv_ptr, buf + nb, IV_SIZE);
+        voleith_secure_zero(buf, sizeof(buf));
+    }
+
+    /* Step 2: CRT VOLECommit -> com, c, cmult, u, V, ubar, vbar, bavc. */
+    uint8_t com[64];
+    int rc = voleith_vole_commit_crt_ex(
+        &ctx->vcp, pv, lambda, root_seed, iv_ptr, ell, nmask, &ctx->bavc, com,
+        c_ptr, cmult_ptr, ctx->u_crt, ctx->V, ctx->ubar, ctx->vbar, &ctx->tctx);
+    voleith_secure_zero(root_seed, sizeof(root_seed));
+    if (rc != 0)
+        goto fail;
+    ctx->have_bavc = 1;
+
+    /* chall_1 blob: header || com || c || cmult || iv. */
+    size_t off = 0;
+    memcpy(commitment_out + off, header_bytes, VOLEITH_PROOF_HEADER_BYTES);
+    off += VOLEITH_PROOF_HEADER_BYTES;
+    memcpy(commitment_out + off, com, 2u * nb);
+    off += 2u * nb;
+    memcpy(commitment_out + off, c_ptr, (size_t)(tau - 1u) * ell_bytes);
+    off += (size_t)(tau - 1u) * ell_bytes;
+    memcpy(commitment_out + off, cmult_ptr, cmult_bytes);
+    off += cmult_bytes;
+    memcpy(commitment_out + off, iv_ptr, IV_SIZE);
+
+    *ctx_out = ctx;
+    return 0;
+
+fail:
+    voleith_prover_commit_free(ctx);
+    return -1;
 }
 
 int
@@ -447,12 +897,17 @@ voleith_prove_commit_ex(voleith_prover_commit_t **ctx_out,
     if (voleith_circuit_validate(circuit) != 0)
         return -1;
 
+    /* v3 CRT path: separate commit (keeps the v2 path below byte-identical). */
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+        return prove_commit_crt_ex(ctx_out, params, circuit, witness, instance,
+                                   fs_seed, fs_seed_len, commitment_out, opts);
+
     unsigned int lambda = params->lambda;
     unsigned int nb = lambda / 8;
     unsigned int tau = params->tau;
 
     size_t ell = voleith_qs_ell(circuit);
-    size_t ellhat = voleith_qs_ellhat(circuit, lambda);
+    size_t ellhat = voleith_qs_ellhat_params(circuit, params);
     size_t ellhat_bytes = (ellhat + 7) / 8;
     size_t ell_bytes = (ell + 7) / 8;
     size_t utilde_bytes = nb + VOLEITH_VOLE_HASH_B;
@@ -593,6 +1048,133 @@ voleith_prove_commit_ex(voleith_prover_commit_t **ctx_out,
     return 0;
 }
 
+/*
+ * v3 CRT respond phase (spec Fig 8.2 phases 2-4): the four-output consistency
+ * hash, chall_2, the degree-dzk QuickSilver-CRT proof (bit-ness folded in by
+ * voleith_qs_prove_crt), then the grinding loop + BAVC open.  Emits the Fig 8.2
+ * signature body already laid out in ctx->pbuf by prove_commit_crt_ex.
+ */
+static int
+prove_respond_crt(voleith_proof_t *proof_out, voleith_prover_commit_t *ctx,
+                  const voleith_circuit_t *circuit, const uint8_t *witness,
+                  const uint8_t *instance, const uint8_t *chall_1)
+{
+    const voleith_params_t *params = &ctx->params;
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    size_t ell = ctx->ell;
+    size_t ell_bytes = ctx->ell_bytes;
+    unsigned int dzk = ctx->qs_degree;
+    unsigned int nmask = ctx->nmask;
+    const uint8_t *inst = instance ? instance : (const uint8_t *)"";
+    size_t cmult_bytes = (size_t)nmask * ((ctx->nmult + 7u) / 8u);
+
+    uint8_t *c, *cmult, *eu, *d, *decom_i, *chall_3, *iv, *ctr;
+    uint8_t *a_tilde[VOLEITH_QS_D_MAX]; /* a_1..a_{dzk-1} */
+    proof_layout_crt_w(ctx->pbuf + VOLEITH_PROOF_HEADER_BYTES, params, dzk,
+                       ell_bytes, cmult_bytes, ctx->decom_size, &c, &cmult, &eu,
+                       &d, a_tilde, &decom_i, &chall_3, &iv, &ctr);
+    (void)c;
+    (void)cmult;
+    (void)iv;
+
+    /* Consistency hash: e~u into the proof body, e~V local (binds chall_2). */
+    uint8_t eV[4 * 32];
+    if (voleith_vole_check_prove_crt(eu, eV, chall_1, ctx->u_crt,
+                                     (const uint8_t *const *)ctx->V, ell,
+                                     ctx->ubar, ctx->vbar, nmask, lambda) != 0)
+        return -1;
+
+    /* d = circuit_eval XOR u (witness commitment). */
+    if (voleith_qs_compute_d(circuit, witness, inst, ctx->u_crt, d) != 0)
+        return -1;
+
+    /* chall_2 = H_2^2(chall_1 || e~u || e~V || d). */
+    uint8_t chall_2[3 * 32 + 8];
+    {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_2);
+        voleith_transcript_absorb(&t, chall_1,
+                                  voleith_chall1_bytes_crt(lambda));
+        voleith_transcript_absorb(&t, eu, 4u * nb);
+        voleith_transcript_absorb(&t, eV, 4u * nb);
+        voleith_transcript_absorb(&t, d, ell_bytes);
+        voleith_transcript_squeeze(&t, chall_2, 3 * nb + 8);
+        voleith_transcript_clear(&t);
+    }
+
+    /* QuickSilver-CRT prove -> a_0..a_{dzk}.  a_0 and the zero error a_{dzk}
+     * are local (not transmitted); a_1..a_{dzk-1} land in the proof body. */
+    uint8_t a0_tilde[32];
+    uint8_t a_top[32];
+    uint8_t *a_out[VOLEITH_QS_D_MAX + 1];
+    a_out[0] = a0_tilde;
+    for (unsigned int i = 1; i < dzk; i++)
+        a_out[i] = a_tilde[i - 1];
+    a_out[dzk] = a_top;
+    {
+        uint8_t d_tmp_stack[VOLEITH_STACK_BUF_MAX];
+        uint8_t *d_tmp_heap = NULL;
+        uint8_t *d_dyn;
+        if (ell_bytes > sizeof(d_tmp_stack)) {
+            d_tmp_heap = calloc(ell_bytes, 1);
+            if (!d_tmp_heap)
+                return -1;
+            d_dyn = d_tmp_heap;
+        } else
+            d_dyn = d_tmp_stack;
+
+        int ret = voleith_qs_prove_crt_ex(circuit, witness, inst, lambda,
+                                          ctx->u_crt, (const uint8_t **)ctx->V,
+                                          ctx->ubar, ctx->vbar, chall_2, d_dyn,
+                                          a_out, ctx->tctx.pool);
+        if (d_tmp_heap) {
+            voleith_secure_zero(d_tmp_heap, ell_bytes);
+            free(d_tmp_heap);
+        } else
+            voleith_secure_zero(d_tmp_stack, ell_bytes);
+        if (ret != 0)
+            return -1;
+    }
+
+    /* Grinding: chall_3 = H_2^3(chall_2 || a_0..a_{dzk-1} || ctr) + BAVC open. */
+    uint32_t ctr_val = 0;
+    for (;; ctr_val++) {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_3);
+        voleith_transcript_absorb(&t, chall_2, 3 * nb + 8);
+        for (unsigned int i = 0; i < dzk; i++)
+            voleith_transcript_absorb(&t, a_out[i], nb);
+        uint8_t ctr_bytes[4];
+        memcpy(ctr_bytes, &ctr_val, 4);
+        voleith_transcript_absorb(&t, ctr_bytes, 4);
+        voleith_transcript_squeeze(&t, chall_3, nb);
+        voleith_transcript_clear(&t);
+
+        if (!check_grinding(chall_3, lambda, params->w_grind))
+            continue;
+
+        size_t i_delta[VOLEITH_MAX_TAU];
+        voleith_decode_challenge(chall_3, &ctx->vcp, i_delta);
+
+        voleith_bavc_opening_t opening;
+        memset(&opening, 0, sizeof(opening));
+        if (voleith_bavc_open(&opening, &ctx->bavc, &ctx->vcp, i_delta) != 0)
+            continue;
+
+        memcpy(decom_i, opening.data, opening.data_len);
+        voleith_bavc_opening_free(&opening);
+        break;
+    }
+
+    memcpy(ctr, &ctr_val, 4);
+
+    proof_out->data = ctx->pbuf;
+    proof_out->len = ctx->proof_size;
+    ctx->pbuf = NULL; /* ownership transferred */
+    return 0;
+}
+
 int
 voleith_prove_respond(voleith_proof_t *proof_out, voleith_prover_commit_t *ctx,
                       const voleith_circuit_t *circuit, const uint8_t *witness,
@@ -600,6 +1182,10 @@ voleith_prove_respond(voleith_proof_t *proof_out, voleith_prover_commit_t *ctx,
 {
     if (!proof_out || !ctx || !ctx->pbuf || !circuit || !witness || !chall_1)
         return -1;
+
+    if (ctx->params.vole_kind == VOLEITH_VOLE_V3_CRT)
+        return prove_respond_crt(proof_out, ctx, circuit, witness, instance,
+                                 chall_1);
 
     const voleith_params_t *params = &ctx->params;
     unsigned int lambda = params->lambda;
@@ -663,9 +1249,10 @@ voleith_prove_respond(voleith_proof_t *proof_out, voleith_prover_commit_t *ctx,
         } else
             d_dyn = d_tmp_stack;
 
-        int ret = voleith_qs_prove(circuit, witness, inst, lambda, ctx->com.u,
-                                   (const uint8_t **)ctx->state.v, chall_2,
-                                   d_dyn, a0_tilde, a1_tilde, a2_tilde);
+        int ret =
+            voleith_qs_prove_ex(circuit, witness, inst, lambda, ctx->com.u,
+                                (const uint8_t **)ctx->state.v, chall_2, d_dyn,
+                                a0_tilde, a1_tilde, a2_tilde, ctx->tctx.pool);
         /* X-9: d_dyn carries `witness ⊕ u_slots` (qs_prove writes d
          * here).  On a memory-disclosure attack combined with u_slots
          * recovery, this would reveal witness bits.  Zero before free
@@ -698,7 +1285,7 @@ voleith_prove_respond(voleith_proof_t *proof_out, voleith_prover_commit_t *ctx,
         if (!check_grinding(chall_3, lambda, params->w_grind))
             continue;
 
-        size_t i_delta[32];
+        size_t i_delta[VOLEITH_MAX_TAU];
         voleith_decode_challenge(chall_3, &ctx->vcp, i_delta);
 
         voleith_bavc_opening_t opening;
@@ -730,11 +1317,165 @@ voleith_prover_commit_free(voleith_prover_commit_t *ctx)
         ichor_pool_destroy(ctx->tctx.pool);
     voleith_commitment_free(&ctx->com);
     voleith_prover_free(&ctx->state);
+    /* v3 CRT state (NULL/zero on the v2 path). */
+    if (ctx->have_bavc)
+        voleith_bavc_free(&ctx->bavc);
+    if (ctx->V_buf) {
+        voleith_secure_zero(ctx->V_buf, ctx->ell * (ctx->params.lambda / 8));
+        free(ctx->V_buf);
+    }
+    free(ctx->V);
+    if (ctx->u_crt) {
+        voleith_secure_zero(ctx->u_crt, ctx->ell_bytes);
+        free(ctx->u_crt);
+    }
+    if (ctx->ubar) {
+        voleith_secure_zero(ctx->ubar,
+                            (size_t)ctx->nmask * (ctx->params.lambda / 8));
+        free(ctx->ubar);
+    }
+    if (ctx->vbar) {
+        voleith_secure_zero(ctx->vbar,
+                            (size_t)ctx->nmask * (ctx->params.lambda / 8));
+        free(ctx->vbar);
+    }
     if (ctx->pbuf) {
         voleith_secure_zero(ctx->pbuf, ctx->proof_size);
         free(ctx->pbuf);
     }
     free(ctx);
+}
+
+/*
+ * v3 CRT body reconstruction (spec Fig 8.3 up to chall_1): parse the Fig 8.2
+ * body, VOLEReconstruct-CRT into Q (ell rows) + qbar + Delta, and write the
+ * com_rec || c || cmult || iv blob tail that chall_1 absorbs.  Mirrors
+ * verify_reconstruct_body for the v3 path.
+ */
+static int
+verify_reconstruct_body_crt(voleith_verifier_reconstruct_t **ctx_out,
+                            const voleith_proof_t *body_proof,
+                            const voleith_params_t *params,
+                            const voleith_circuit_t *circuit,
+                            uint8_t *body_blob_out,
+                            const voleith_threading_opts_t *opts)
+{
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    unsigned int tau = params->tau;
+    size_t ell = voleith_qs_ell(circuit);
+    size_t ell_bytes = (ell + 7u) / 8u;
+    unsigned int dzk = voleith_circuit_qs_degree(circuit);
+
+    /* v3 requires ell >= lambda (free-XOR labels); see prove_commit_crt_ex. */
+    if (ell < (size_t)lambda)
+        return -1;
+
+    const vcrt_paramvole_t *pv;
+    unsigned int nmask, nmult;
+    size_t cmult_bytes;
+    if (crt_dims(params, circuit, &pv, &nmask, &nmult, &cmult_bytes) != 0)
+        return -1;
+
+    voleith_vc_params_t vcp;
+    if (make_vc_params(&vcp, params) != 0)
+        return -1;
+    size_t decom_size = voleith_bavc_opening_size(&vcp);
+    if (body_proof->len != proof_body_byte_size_crt(params, circuit))
+        return -1;
+
+    const uint8_t *c, *cmult, *eu, *d, *decom_i_ptr, *chall_3_ptr, *iv,
+        *ctr_ptr;
+    const uint8_t *a_tilde[VOLEITH_QS_D_MAX];
+    proof_layout_crt(body_proof->data, params, dzk, ell_bytes, cmult_bytes,
+                     decom_size, &c, &cmult, &eu, &d, a_tilde, &decom_i_ptr,
+                     &chall_3_ptr, &iv, &ctr_ptr);
+
+    if (!check_grinding(chall_3_ptr, lambda, params->w_grind))
+        return -1;
+
+    size_t i_delta[VOLEITH_MAX_TAU];
+    voleith_decode_challenge(chall_3_ptr, &vcp, i_delta);
+
+    voleith_verifier_reconstruct_t *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx)
+        return -1;
+
+    ctx->params = *params;
+    ctx->vcp = vcp;
+    ctx->ell = ell;
+    ctx->ell_bytes = ell_bytes;
+    ctx->n_instance = voleith_circuit_instance_count(circuit);
+    ctx->qs_degree = dzk;
+    ctx->pv = pv;
+    ctx->nmask = nmask;
+    ctx->nmult = nmult;
+    memcpy(ctx->chall_3, chall_3_ptr, nb);
+    memcpy(&ctx->ctr_val, ctr_ptr, 4);
+
+    /* Worker pool on ctx->tctx: borrow opts->pool or create one (opts->nthreads,
+     * 0 = physical cores; opts == NULL = default).  Threads the BAVC reconstruct
+     * below and the QS-verify accumulate in verify_respond_crt; torn down in
+     * voleith_verifier_reconstruct_free.  ctx is calloc'd, so the scratch stays
+     * zeroed and the reconstruct falls back to local per-worker allocation. */
+    if (opts && opts->pool) {
+        ctx->tctx.pool = opts->pool;
+        ctx->tctx.owns_pool = 0;
+    } else {
+        unsigned int nthreads = opts ? opts->nthreads : 0;
+        if (ichor_pool_create(&ctx->tctx.pool, nthreads) != 0)
+            goto fail;
+        ctx->tctx.owns_pool = 1;
+    }
+
+    ctx->d_copy = malloc(ell_bytes ? ell_bytes : 1u);
+    ctx->eu_copy = calloc(4u, nb);
+    if (!ctx->d_copy || !ctx->eu_copy)
+        goto fail;
+    memcpy(ctx->d_copy, d, ell_bytes);
+    memcpy(ctx->eu_copy, eu, 4u * nb);
+    for (unsigned int i = 0; i + 1u < dzk; i++) {
+        ctx->a_tilde_copy[i] = malloc(nb);
+        if (!ctx->a_tilde_copy[i])
+            goto fail;
+        memcpy(ctx->a_tilde_copy[i], a_tilde[i], nb);
+    }
+
+    ctx->Q_crt_buf = calloc(ell ? ell : 1u, nb);
+    ctx->Q_crt = calloc(ell ? ell : 1u, sizeof(*ctx->Q_crt));
+    ctx->qbar = calloc(nmask, nb);
+    if (!ctx->Q_crt_buf || !ctx->Q_crt || !ctx->qbar)
+        goto fail;
+    for (size_t j = 0; j < ell; j++)
+        ctx->Q_crt[j] = ctx->Q_crt_buf + j * nb;
+
+    voleith_bavc_opening_t opening;
+    opening.data = (uint8_t *)decom_i_ptr;
+    opening.data_len = decom_size;
+    opening.n_revealed = 0;
+
+    uint8_t com_rec[64];
+    if (voleith_vole_reconstruct_crt_ex(
+            &vcp, pv, lambda, &opening, i_delta, iv, ell, nmask, c, cmult,
+            com_rec, ctx->Q_crt, ctx->qbar, ctx->delta, &ctx->tctx) != 0)
+        goto fail;
+
+    /* chall_1 blob tail: com_rec || c || cmult || iv (no header). */
+    size_t off = 0;
+    memcpy(body_blob_out + off, com_rec, 2u * nb);
+    off += 2u * nb;
+    memcpy(body_blob_out + off, c, (size_t)(tau - 1u) * ell_bytes);
+    off += (size_t)(tau - 1u) * ell_bytes;
+    memcpy(body_blob_out + off, cmult, cmult_bytes);
+    off += cmult_bytes;
+    memcpy(body_blob_out + off, iv, IV_SIZE);
+
+    *ctx_out = ctx;
+    return 0;
+
+fail:
+    voleith_verifier_reconstruct_free(ctx);
+    return -1;
 }
 
 /*
@@ -748,7 +1489,8 @@ verify_reconstruct_body(voleith_verifier_reconstruct_t **ctx_out,
                         const voleith_proof_t *body_proof,
                         const voleith_params_t *params,
                         const voleith_circuit_t *circuit,
-                        uint8_t *body_blob_out)
+                        uint8_t *body_blob_out,
+                        const voleith_threading_opts_t *opts)
 {
     if (!ctx_out || !body_proof || !body_proof->data || !params || !circuit ||
         !body_blob_out)
@@ -760,12 +1502,17 @@ verify_reconstruct_body(voleith_verifier_reconstruct_t **ctx_out,
     if (voleith_circuit_validate(circuit) != 0)
         return -1;
 
+    /* v3 CRT path: separate reconstruction (v2 path below stays untouched). */
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+        return verify_reconstruct_body_crt(ctx_out, body_proof, params, circuit,
+                                           body_blob_out, opts);
+
     unsigned int lambda = params->lambda;
     unsigned int nb = lambda / 8;
     unsigned int tau = params->tau;
 
     size_t ell = voleith_qs_ell(circuit);
-    size_t ellhat = voleith_qs_ellhat(circuit, lambda);
+    size_t ellhat = voleith_qs_ellhat_params(circuit, params);
     size_t ellhat_bytes = (ellhat + 7) / 8;
     size_t ell_bytes = (ell + 7) / 8;
     size_t utilde_bytes = nb + VOLEITH_VOLE_HASH_B;
@@ -799,7 +1546,7 @@ verify_reconstruct_body(voleith_verifier_reconstruct_t **ctx_out,
         return -1;
 
     /* Step 2: Decode i_delta */
-    size_t i_delta[32];
+    size_t i_delta[VOLEITH_MAX_TAU];
     voleith_decode_challenge(chall_3_ptr, &vcp, i_delta);
 
     /* Allocate context */
@@ -817,6 +1564,21 @@ verify_reconstruct_body(voleith_verifier_reconstruct_t **ctx_out,
     ctx->qs_degree = qs_degree;
     memcpy(ctx->chall_3, chall_3_ptr, nb);
     memcpy(&ctx->ctr_val, ctr_ptr, 4);
+
+    /* Worker pool on ctx->tctx (v2 path): threads the QS-verify accumulate in
+     * verify_respond; the v2 BAVC reconstruct below stays serial.  Torn down in
+     * voleith_verifier_reconstruct_free. */
+    if (opts && opts->pool) {
+        ctx->tctx.pool = opts->pool;
+        ctx->tctx.owns_pool = 0;
+    } else {
+        unsigned int nthreads = opts ? opts->nthreads : 0;
+        if (ichor_pool_create(&ctx->tctx.pool, nthreads) != 0) {
+            voleith_verifier_reconstruct_free(ctx);
+            return -1;
+        }
+        ctx->tctx.owns_pool = 1;
+    }
 
     /* Copy small proof fields into context (so caller may free proof after reconstruct) */
     ctx->u_tilde_copy = malloc(utilde_bytes);
@@ -884,12 +1646,13 @@ verify_reconstruct_body(voleith_verifier_reconstruct_t **ctx_out,
  * entry point; the one-phase voleith_verify handles legacy via the
  * body helper directly.
  */
-int
-voleith_verify_reconstruct(voleith_verifier_reconstruct_t **ctx_out,
-                           const voleith_proof_t *proof,
-                           const voleith_params_t *params,
-                           const voleith_circuit_t *circuit,
-                           uint8_t *commitment_out)
+static int
+verify_reconstruct_opts(voleith_verifier_reconstruct_t **ctx_out,
+                        const voleith_proof_t *proof,
+                        const voleith_params_t *params,
+                        const voleith_circuit_t *circuit,
+                        uint8_t *commitment_out,
+                        const voleith_threading_opts_t *opts)
 {
     voleith_proof_header_t h;
     voleith_proof_t body_view;
@@ -912,7 +1675,89 @@ voleith_verify_reconstruct(voleith_verifier_reconstruct_t **ctx_out,
     body_view.len = proof->len - VOLEITH_PROOF_HEADER_BYTES;
 
     return verify_reconstruct_body(ctx_out, &body_view, params, circuit,
-                                   commitment_out + VOLEITH_PROOF_HEADER_BYTES);
+                                   commitment_out + VOLEITH_PROOF_HEADER_BYTES,
+                                   opts);
+}
+
+int
+voleith_verify_reconstruct(voleith_verifier_reconstruct_t **ctx_out,
+                           const voleith_proof_t *proof,
+                           const voleith_params_t *params,
+                           const voleith_circuit_t *circuit,
+                           uint8_t *commitment_out)
+{
+    return verify_reconstruct_opts(ctx_out, proof, params, circuit,
+                                   commitment_out, NULL);
+}
+
+/*
+ * v3 CRT respond/verify (spec Fig 8.3 phases 2-4): reconstruct D (= e~V) from
+ * the CRT consistency check, rebuild chall_2, run QuickSilver-CRT verify, then
+ * recompute and compare chall_3.
+ */
+static int
+verify_respond_crt(voleith_verifier_reconstruct_t *ctx,
+                   const voleith_circuit_t *circuit, const uint8_t *instance,
+                   const uint8_t *chall_1)
+{
+    const voleith_params_t *params = &ctx->params;
+    unsigned int lambda = params->lambda;
+    unsigned int nb = lambda / 8;
+    size_t ell = ctx->ell;
+    size_t ell_bytes = ctx->ell_bytes;
+    unsigned int dzk = ctx->qs_degree;
+    unsigned int nmask = ctx->nmask;
+    const uint8_t *inst = instance ? instance : (const uint8_t *)"";
+
+    /* D = e~Q + Delta*e~u = e~V (honest prover), from (Q, qbar, delta, e~u). */
+    uint8_t D[4 * 32];
+    if (voleith_vole_check_verify_crt(
+            D, chall_1, (const uint8_t *const *)ctx->Q_crt, ell, ctx->qbar,
+            nmask, ctx->delta, ctx->eu_copy, lambda) != 0)
+        return -1;
+
+    /* chall_2 = H_2^2(chall_1 || e~u || D || d). */
+    uint8_t chall_2[3 * 32 + 8];
+    {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_2);
+        voleith_transcript_absorb(&t, chall_1,
+                                  voleith_chall1_bytes_crt(lambda));
+        voleith_transcript_absorb(&t, ctx->eu_copy, 4u * nb);
+        voleith_transcript_absorb(&t, D, 4u * nb);
+        voleith_transcript_absorb(&t, ctx->d_copy, ell_bytes);
+        voleith_transcript_squeeze(&t, chall_2, 3 * nb + 8);
+        voleith_transcript_clear(&t);
+    }
+
+    /* QuickSilver-CRT verify -> a_0.  a_in[0] unused; a_in[1..dzk-1] opened. */
+    uint8_t a0_out[32];
+    const uint8_t *a_in[VOLEITH_QS_D_MAX + 1];
+    a_in[0] = NULL;
+    for (unsigned int i = 1; i < dzk; i++)
+        a_in[i] = ctx->a_tilde_copy[i - 1];
+    if (voleith_qs_verify_crt_ex(
+            circuit, inst, lambda, (const uint8_t **)ctx->Q_crt, ctx->d_copy,
+            ctx->qbar, ctx->delta, chall_2, a_in, a0_out, ctx->tctx.pool) != 0)
+        return -1;
+
+    /* Recompute chall_3 = H_2^3(chall_2 || a_0..a_{dzk-1} || ctr), compare. */
+    uint8_t chall_3_check[32];
+    {
+        voleith_transcript_t t;
+        voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_3);
+        voleith_transcript_absorb(&t, chall_2, 3 * nb + 8);
+        voleith_transcript_absorb(&t, a0_out, nb);
+        for (unsigned int i = 0; i + 1u < dzk; i++)
+            voleith_transcript_absorb(&t, ctx->a_tilde_copy[i], nb);
+        uint8_t ctr_bytes[4];
+        memcpy(ctr_bytes, &ctx->ctr_val, 4);
+        voleith_transcript_absorb(&t, ctr_bytes, 4);
+        voleith_transcript_squeeze(&t, chall_3_check, nb);
+        voleith_transcript_clear(&t);
+    }
+
+    return voleith_const_memcmp(chall_3_check, ctx->chall_3, nb) ? -1 : 0;
 }
 
 int
@@ -922,6 +1767,9 @@ voleith_verify_respond(voleith_verifier_reconstruct_t *ctx,
 {
     if (!ctx || !circuit || !chall_1)
         return -1;
+
+    if (ctx->params.vole_kind == VOLEITH_VOLE_V3_CRT)
+        return verify_respond_crt(ctx, circuit, instance, chall_1);
 
     const voleith_params_t *params = &ctx->params;
     unsigned int lambda = params->lambda;
@@ -957,10 +1805,11 @@ voleith_verify_respond(voleith_verifier_reconstruct_t *ctx,
 
     /* Step 7: QuickSilver verify → a0_tilde_out */
     uint8_t a0_tilde_out[32];
-    if (voleith_qs_verify(circuit, inst, lambda, (const uint8_t **)ctx->Q,
-                          ctx->d_copy, ctx->chall_3, /* delta = chall_3 */
-                          chall_2, ctx->a_tilde_copy[0], ctx->a_tilde_copy[1],
-                          a0_tilde_out) != 0)
+    if (voleith_qs_verify_ex(circuit, inst, lambda, (const uint8_t **)ctx->Q,
+                             ctx->d_copy, ctx->chall_3, /* delta = chall_3 */
+                             chall_2, ctx->a_tilde_copy[0],
+                             ctx->a_tilde_copy[1], a0_tilde_out,
+                             ctx->tctx.pool) != 0)
         return -1;
 
     /* Step 8: Recompute chall_3' and compare */
@@ -1009,6 +1858,25 @@ voleith_verifier_reconstruct_free(voleith_verifier_reconstruct_t *ctx)
             free(ctx->a_tilde_copy[i]);
         }
     }
+    /* v3 CRT state (NULL on the v2 path). */
+    if (ctx->Q_crt_buf) {
+        voleith_secure_zero(ctx->Q_crt_buf,
+                            ctx->ell * (ctx->params.lambda / 8));
+        free(ctx->Q_crt_buf);
+    }
+    free(ctx->Q_crt);
+    if (ctx->qbar) {
+        voleith_secure_zero(ctx->qbar,
+                            (size_t)ctx->nmask * (ctx->params.lambda / 8));
+        free(ctx->qbar);
+    }
+    if (ctx->eu_copy) {
+        voleith_secure_zero(ctx->eu_copy, 4u * (ctx->params.lambda / 8));
+        free(ctx->eu_copy);
+    }
+    voleith_threadctx_scratch_free(&ctx->tctx);
+    if (ctx->tctx.owns_pool)
+        ichor_pool_destroy(ctx->tctx.pool);
     free(ctx);
 }
 
@@ -1065,7 +1933,10 @@ voleith_prove_ex(voleith_proof_t *proof, const voleith_params_t *params,
      * without needing a separate absorb call here.  This is the same
      * format used by two-phase shared-transcript callers.
      */
-    uint8_t chall_1[5 * 32 + 8];
+    uint8_t chall_1[VOLEITH_CHALL1_BYTES_MAX];
+    size_t chall1_len = (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+                            ? voleith_chall1_bytes_crt(lambda)
+                            : voleith_chall1_bytes(lambda);
     {
         voleith_transcript_t t;
         voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_1);
@@ -1073,7 +1944,7 @@ voleith_prove_ex(voleith_proof_t *proof, const voleith_params_t *params,
         if (n_instance > 0)
             voleith_transcript_absorb(&t, inst, instance_bytes);
         voleith_transcript_absorb(&t, blob, blob_size);
-        voleith_transcript_squeeze(&t, chall_1, voleith_chall1_bytes(lambda));
+        voleith_transcript_squeeze(&t, chall_1, chall1_len);
         voleith_transcript_clear(&t);
     }
     free(blob);
@@ -1088,10 +1959,11 @@ voleith_prove_ex(voleith_proof_t *proof, const voleith_params_t *params,
  * Verify
  * ================================================================ */
 
-int
-voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
-               const voleith_circuit_t *circuit, const uint8_t *instance,
-               const uint8_t *fs_seed, size_t fs_seed_len)
+static int
+verify_impl(const voleith_proof_t *proof, const voleith_params_t *params,
+            const voleith_circuit_t *circuit, const uint8_t *instance,
+            const uint8_t *fs_seed, size_t fs_seed_len,
+            const voleith_threading_opts_t *opts)
 {
     if (!proof || !proof->data || !params || !circuit || !fs_seed)
         return -1;
@@ -1125,18 +1997,20 @@ voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
         blob = malloc(blob_size);
         if (!blob)
             return -1;
-        rec_rc = voleith_verify_reconstruct(&ctx, proof, params, circuit, blob);
+        rec_rc =
+            verify_reconstruct_opts(&ctx, proof, params, circuit, blob, opts);
     } else {
 #ifdef VOLEITH_LEGACY_VERIFY
         /* Legacy blob: hcom_rec || c || iv, no header prefix. */
-        size_t ellhat = voleith_qs_ellhat(circuit, lambda);
+        size_t ellhat = voleith_qs_ellhat_params(circuit, params);
         size_t ellhat_bytes = (ellhat + 7) / 8;
         blob_size =
             2u * nb + (params->tau - 1u) * ellhat_bytes + (size_t)IV_SIZE;
         blob = malloc(blob_size);
         if (!blob)
             return -1;
-        rec_rc = verify_reconstruct_body(&ctx, proof, params, circuit, blob);
+        rec_rc =
+            verify_reconstruct_body(&ctx, proof, params, circuit, blob, opts);
 #else
         return -1;
 #endif
@@ -1152,7 +2026,10 @@ voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
      * starts with the metadata header; for legacy the blob is the
      * pre-header format.  Either way absorption matches the prover.
      */
-    uint8_t chall_1[5 * 32 + 8];
+    uint8_t chall_1[VOLEITH_CHALL1_BYTES_MAX];
+    size_t chall1_len = (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+                            ? voleith_chall1_bytes_crt(lambda)
+                            : voleith_chall1_bytes(lambda);
     {
         voleith_transcript_t t;
         voleith_transcript_init(&t, lambda, VOLEITH_FS_H2_1);
@@ -1160,7 +2037,7 @@ voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
         if (n_instance > 0)
             voleith_transcript_absorb(&t, inst, instance_bytes);
         voleith_transcript_absorb(&t, blob, blob_size);
-        voleith_transcript_squeeze(&t, chall_1, voleith_chall1_bytes(lambda));
+        voleith_transcript_squeeze(&t, chall_1, chall1_len);
         voleith_transcript_clear(&t);
     }
     free(blob);
@@ -1168,6 +2045,25 @@ voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
     int ret = voleith_verify_respond(ctx, circuit, instance, chall_1);
     voleith_verifier_reconstruct_free(ctx);
     return ret;
+}
+
+int
+voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
+               const voleith_circuit_t *circuit, const uint8_t *instance,
+               const uint8_t *fs_seed, size_t fs_seed_len)
+{
+    return verify_impl(proof, params, circuit, instance, fs_seed, fs_seed_len,
+                       NULL);
+}
+
+int
+voleith_verify_ex(const voleith_proof_t *proof, const voleith_params_t *params,
+                  const voleith_circuit_t *circuit, const uint8_t *instance,
+                  const uint8_t *fs_seed, size_t fs_seed_len,
+                  const voleith_threading_opts_t *opts)
+{
+    return verify_impl(proof, params, circuit, instance, fs_seed, fs_seed_len,
+                       opts);
 }
 
 /* ================================================================
@@ -1245,6 +2141,22 @@ voleith_verify_v2(const voleith_proof_t *proof, const voleith_params_t *params,
 
     return voleith_verify(proof, params, circuit, instance, fs_seed,
                           fs_seed_len);
+}
+
+int
+voleith_verify_v2_ex(const voleith_proof_t *proof,
+                     const voleith_params_t *params,
+                     const voleith_circuit_t *circuit, const uint8_t *instance,
+                     size_t instance_len, const uint8_t *fs_seed,
+                     size_t fs_seed_len, const voleith_threading_opts_t *opts)
+{
+    if (circuit == NULL)
+        return -1;
+    if (instance_len != voleith_circuit_instance_byte_len(circuit))
+        return -1;
+
+    return voleith_verify_ex(proof, params, circuit, instance, fs_seed,
+                             fs_seed_len, opts);
 }
 
 /* ================================================================

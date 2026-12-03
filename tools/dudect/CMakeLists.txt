@@ -19,6 +19,15 @@ foreach(_src ${VOLEITH_CORE_SOURCES})
 endforeach()
 
 add_library(voleith_core_dudect STATIC ${_DUDECT_CORE_SOURCES})
+# The generated FAEST v3 paramVOLE data (absolute path in the build tree, so it
+# is attached per-target rather than listed in VOLEITH_CORE_SOURCES which the
+# loop above re-anchors).  proof.c's v3 path references voleith_paramvole_for_id
+# (crt_params.c), which needs voleith_crt_paramvole defined here.  The GENERATED
+# property is directory-scoped, so mark it here; the build-order dependency on
+# the codegen comes from voleith_crt_data_gen (defined in the top-level).
+set_source_files_properties("${VOLEITH_CRT_DATA}" PROPERTIES GENERATED TRUE)
+target_sources(voleith_core_dudect PRIVATE "${VOLEITH_CRT_DATA}")
+add_dependencies(voleith_core_dudect voleith_crt_data_gen)
 target_include_directories(voleith_core_dudect
     PUBLIC ${VOLEITH_CORE_INCLUDES}
 )
@@ -31,6 +40,11 @@ target_include_directories(voleith_core_dudect
 # built because voleith set ICHOR_BUILD_SOFT_LIB when VOLEITH_BUILD_DUDECT is on.
 # This lib is never installed, so PUBLIC leaks nothing.
 target_link_libraries(voleith_core_dudect PUBLIC ichor_soft)
+# Expose the internal CRT mask-layer statics (crt_label / crt_residues /
+# crt_combine / crt_lift_row) with external linkage so the T3.2 constant-time
+# targets in targets_vole_crt_ct.c can measure them (see vole/vole_crt_probe.h).
+# Production builds never define this, so those helpers stay static there.
+target_compile_definitions(voleith_core_dudect PRIVATE VOLEITH_CRT_PROBE)
 unset(_DUDECT_CORE_SOURCES)
 
 # Harness executable.
@@ -45,6 +59,7 @@ set(DUDECT_SOURCES
     targets_grostl.c
     targets_erasure_ct.c
     targets_rs_epoch_ct.c
+    targets_vole_crt_ct.c
 )
 
 add_executable(dudect ${DUDECT_SOURCES})

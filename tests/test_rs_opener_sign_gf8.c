@@ -22,6 +22,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+/*
+ * This slow opener test threads every proof across an 8-worker pool: redirect
+ * the serial voleith_rs_sign / voleith_rs_verify at their call sites to the
+ * pooled _ex twins (proof bytes and verdict are independent of the worker
+ * count).  The header is already included above, so the real declarations are
+ * intact; these macros only rewrite the direct calls below.
+ */
+static const voleith_threading_opts_t rs_pool = {8u, NULL};
+#define voleith_rs_sign(a, b, c, d, e, f, g, h, i)                             \
+    voleith_rs_sign_ex((a), (b), (c), (d), (e), (f), (g), (h), (i), &rs_pool)
+#define voleith_rs_verify(a, b, c, d, e, f)                                    \
+    voleith_rs_verify_ex((a), (b), (c), (d), (e), (f), &rs_pool)
+
 static int test_count = 0;
 static int pass_count = 0;
 

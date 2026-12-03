@@ -50,7 +50,15 @@ fixed_prefix_valid(const uint8_t magic[4], uint8_t format_version,
         return 0;
     if (flags != 0)
         return 0;
-    for (i = 0; i < 6; i++) {
+    /*
+     * reserved[0] carries the vole_kind discriminator
+     * (FAEST_V3_MIGRATION_DESIGN.md §9.1): 0 = v2 (SoftSpokenOT / F2 check),
+     * 1 = v3 (CRT masks + KOS 4-output check).  reserved[1..5] stay zero.  Old
+     * v2 proofs carry reserved all-zero, so they parse unchanged as vole_kind 0.
+     */
+    if (reserved[0] > (uint8_t)VOLEITH_VOLE_V3_CRT)
+        return 0;
+    for (i = 1; i < 6; i++) {
         if (reserved[i] != 0)
             return 0;
     }

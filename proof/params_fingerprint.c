@@ -22,7 +22,15 @@ voleith_params_fingerprint(const voleith_params_t *params,
     voleith_hash_ctx_t ctx;
     static const uint8_t domain_tag[] =
         VOLEITH_PARAMS_FINGERPRINT_DOMAIN_TAG "\x00";
-    static const uint8_t zero_padding[6] = {0};
+    /*
+     * The 6-byte trailing block after fs_kind||bavc_kind carries the vole_kind
+     * discriminator in byte 0 (FAEST_V3_MIGRATION_DESIGN.md §9.1); bytes 1..5
+     * stay zero.  v2 (vole_kind 0) leaves the absorbed stream unchanged, so the
+     * v2 params fingerprint is byte-identical.  This is load-bearing: the three
+     * small (`s`) v3 sets are numerically identical to v2, so this byte is the
+     * only thing distinguishing their fingerprints.
+     */
+    uint8_t vole_pad[6] = {0};
     uint8_t fs_bavc[2];
     int rc = 0;
 
@@ -46,7 +54,8 @@ voleith_params_fingerprint(const voleith_params_t *params,
     fs_bavc[1] = (uint8_t)params->bavc_kind;
     rc |= voleith_shake128_absorb(&ctx, fs_bavc, sizeof(fs_bavc));
 
-    rc |= voleith_shake128_absorb(&ctx, zero_padding, sizeof(zero_padding));
+    vole_pad[0] = (uint8_t)params->vole_kind;
+    rc |= voleith_shake128_absorb(&ctx, vole_pad, sizeof(vole_pad));
 
     /* rc accumulates the absorb returns: nonzero only on absorb-after-squeeze,
      * unreachable here (single squeeze below) but propagated defensively. */

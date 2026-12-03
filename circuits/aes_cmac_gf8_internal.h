@@ -26,20 +26,30 @@
 #include "../proof/gf8_circuit.h"
 #include "aes_gf8_circuit.h"      /* frozen AES block cipher + witness */
 #include "aes_norm_gf8_circuit.h" /* norm AES block cipher + witness */
+#include "aes_d7_gf8_circuit.h"   /* degree-7 AES block cipher + witness */
 #include "../core/util.h"         /* voleith_secure_zero */
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
+/* Inner-AES S-box strategy: 0 = frozen (degree-2 per-call inverse byte),
+ * 1 = norm (degree-3 paired round), 2 = d7 (degree-7 meet-in-the-middle). */
+
 /* inv_in bytes committed per AES call (the per-call witness minus the key
- * prefix): frozen 200/276, norm 160/220 (75% of frozen). */
+ * prefix): frozen 200/276, norm 160/220, d7 120/164. */
 static inline size_t
-cmac_gf8_inv_per_call(size_t key_bytes, int norm)
+cmac_gf8_inv_per_call(size_t key_bytes, int variant)
 {
-    if (norm)
+    switch (variant) {
+    case 1:
         return (key_bytes == 16) ? (AES128_NORM_GF8_WITNESS_BYTES - 16u)
                                  : (AES256_NORM_GF8_WITNESS_BYTES - 32u);
-    return (key_bytes == 16) ? 200u : 276u;
+    case 2:
+        return (key_bytes == 16) ? (AES128_D7_GF8_WITNESS_BYTES - 16u)
+                                 : (AES256_D7_GF8_WITNESS_BYTES - 32u);
+    default:
+        return (key_bytes == 16) ? 200u : 276u;
+    }
 }
 
 /* ================================================================
@@ -83,18 +93,27 @@ cmac_xor_blocks_gf8(voleith_gf8_circuit_t *c, const gf8_wire_id a[16],
 static inline void
 cmac_aes_block_gf8(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
                    size_t key_bytes, const gf8_wire_id in[16],
-                   gf8_wire_id out[16], int norm)
+                   gf8_wire_id out[16], int variant)
 {
-    if (norm) {
+    switch (variant) {
+    case 1:
         if (key_bytes == 16)
             aes128_norm_gf8_circuit(c, key, in, out);
         else
             aes256_norm_gf8_circuit(c, key, in, out);
-    } else {
+        break;
+    case 2:
+        if (key_bytes == 16)
+            aes128_d7_gf8_circuit(c, key, in, out);
+        else
+            aes256_d7_gf8_circuit(c, key, in, out);
+        break;
+    default:
         if (key_bytes == 16)
             aes128_gf8_circuit(c, key, in, out);
         else
             aes256_gf8_circuit(c, key, in, out);
+        break;
     }
 }
 
@@ -105,7 +124,7 @@ cmac_aes_block_gf8(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
 static inline void
 cmac_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
                       size_t key_bytes, const gf8_wire_id *message,
-                      size_t message_bytes, gf8_wire_id tag[16], int norm)
+                      size_t message_bytes, gf8_wire_id tag[16], int variant)
 {
     /* Subkey generation: L = AES(key, 0^16), K1 = shift_xor_rb(L),
      * K2 = shift_xor_rb(K1). */
@@ -114,7 +133,7 @@ cmac_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
         zero[k] = voleith_gf8_add_const(c, 0x00);
 
     gf8_wire_id L[16];
-    cmac_aes_block_gf8(c, key, key_bytes, zero, L, norm);
+    cmac_aes_block_gf8(c, key, key_bytes, zero, L, variant);
 
     gf8_wire_id K1[16], K2[16];
     cmac_shift_xor_rb_gf8(c, L, K1);
@@ -135,7 +154,7 @@ cmac_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
     for (size_t blk = 0; blk < n_inner; blk++) {
         gf8_wire_id inp[16];
         cmac_xor_blocks_gf8(c, X, message + blk * 16, inp);
-        cmac_aes_block_gf8(c, key, key_bytes, inp, X, norm);
+        cmac_aes_block_gf8(c, key, key_bytes, inp, X, variant);
     }
 
     /* Last block: M_last XOR chaining value. */
@@ -158,7 +177,7 @@ cmac_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
     }
 
     /* Final AES call: T = AES(key, last_inp). */
-    cmac_aes_block_gf8(c, key, key_bytes, last_inp, tag, norm);
+    cmac_aes_block_gf8(c, key, key_bytes, last_inp, tag, variant);
 }
 
 /* ================================================================
@@ -178,23 +197,32 @@ cmac_shift_xor_rb_bytes(const uint8_t in[16], uint8_t out[16])
  * per-call inv_in bytes at *inv_ptr, advancing it. */
 static inline void
 cmac_do_aes_witness(const uint8_t *key, size_t key_bytes, const uint8_t pt[16],
-                    uint8_t ct_out[16], uint8_t **inv_ptr, int norm)
+                    uint8_t ct_out[16], uint8_t **inv_ptr, int variant)
 {
     uint8_t w_temp[308];
 
-    if (norm) {
+    switch (variant) {
+    case 1:
         if (key_bytes == 16)
             aes128_norm_gf8_build_witness(key, pt, w_temp, ct_out);
         else
             aes256_norm_gf8_build_witness(key, pt, w_temp, ct_out);
-    } else {
+        break;
+    case 2:
+        if (key_bytes == 16)
+            aes128_d7_gf8_build_witness(key, pt, w_temp, ct_out);
+        else
+            aes256_d7_gf8_build_witness(key, pt, w_temp, ct_out);
+        break;
+    default:
         if (key_bytes == 16)
             aes128_gf8_build_witness(key, pt, w_temp, ct_out);
         else
             aes256_gf8_build_witness(key, pt, w_temp, ct_out);
+        break;
     }
 
-    size_t inv_per_call = cmac_gf8_inv_per_call(key_bytes, norm);
+    size_t inv_per_call = cmac_gf8_inv_per_call(key_bytes, variant);
     memcpy(*inv_ptr, w_temp + key_bytes, inv_per_call);
     *inv_ptr += inv_per_call;
     /* w_temp held the full per-call AES witness (key prefix + S-box inv_in),
@@ -205,7 +233,7 @@ cmac_do_aes_witness(const uint8_t *key, size_t key_bytes, const uint8_t pt[16],
 static inline void
 cmac_witness_skeleton(const uint8_t *key, size_t key_bytes,
                       const uint8_t *message, size_t message_bytes,
-                      uint8_t *witness_out, uint8_t tag_out[16], int norm)
+                      uint8_t *witness_out, uint8_t tag_out[16], int variant)
 {
     /* Witness layout: [key_bytes key] [inv_per_call per AES call, in order]. */
     memcpy(witness_out, key, key_bytes);
@@ -214,7 +242,7 @@ cmac_witness_skeleton(const uint8_t *key, size_t key_bytes,
     /* Subkey generation: L = AES(key, 0^16). */
     uint8_t zero[16] = {0};
     uint8_t L[16];
-    cmac_do_aes_witness(key, key_bytes, zero, L, &inv_ptr, norm);
+    cmac_do_aes_witness(key, key_bytes, zero, L, &inv_ptr, variant);
 
     uint8_t K1[16], K2[16];
     cmac_shift_xor_rb_bytes(L, K1);
@@ -233,7 +261,7 @@ cmac_witness_skeleton(const uint8_t *key, size_t key_bytes,
         uint8_t inp[16];
         for (int i = 0; i < 16; i++)
             inp[i] = X[i] ^ message[blk * 16 + i];
-        cmac_do_aes_witness(key, key_bytes, inp, X, &inv_ptr, norm);
+        cmac_do_aes_witness(key, key_bytes, inp, X, &inv_ptr, variant);
     }
 
     /* Last block. */
@@ -251,7 +279,7 @@ cmac_witness_skeleton(const uint8_t *key, size_t key_bytes,
     }
 
     uint8_t ct[16];
-    cmac_do_aes_witness(key, key_bytes, last_inp, ct, &inv_ptr, norm);
+    cmac_do_aes_witness(key, key_bytes, last_inp, ct, &inv_ptr, variant);
 
     if (tag_out)
         memcpy(tag_out, ct, 16);

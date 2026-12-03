@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 cmake_minimum_required(VERSION 3.16)
-project(libvoleith VERSION 1.12.0 LANGUAGES C)
+project(libvoleith VERSION 1.13.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -22,6 +22,7 @@ option(VOLEITH_BUILD_BENCH "Build FS-hash microbenchmarks (tools/bench_fs_hash)"
 option(VOLEITH_BUILD_REGISTRY_FREEZE "Build the crypto-v1 registry freeze tool (tools/shipshape_registry_freeze)" OFF)
 option(VOLEITH_FUZZ "Build libFuzzer parser harnesses (clang only; fuzz/)" OFF)
 option(VOLEITH_SANITIZE "Instrument the library, tests, and examples with AddressSanitizer + UndefinedBehaviorSanitizer (GCC or Clang; use a dedicated build dir)" OFF)
+option(VOLEITH_SANITIZE_THREAD "Instrument the library, tests, and examples with ThreadSanitizer (data-race detector; GCC or Clang; use a dedicated build dir; mutually exclusive with VOLEITH_SANITIZE and VOLEITH_FUZZ)" OFF)
 option(VOLEITH_LEGACY_VERIFY "Accept pre-header proofs in voleith_verify (legacy fallback; SECURITY: legacy path skips header circuit/params identity binding, set OFF if you also accept v1 headered proofs)" ON)
 
 # Propagate VOLEITH_LEGACY_VERIFY as a compile definition for every
@@ -66,6 +67,36 @@ if(VOLEITH_SANITIZE AND NOT VOLEITH_FUZZ)
         -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
     add_link_options(-fsanitize=address,undefined)
     message(STATUS "voleith: ASan + UBSan instrumentation = ENABLED")
+endif()
+
+# Instrument the whole build with ThreadSanitizer to pinpoint data races in the
+# prover/verifier thread-pool paths.  TSan shares shadow-memory machinery with
+# ASan and cannot be combined with it (or with libFuzzer, which links ASan), so
+# the three options are mutually exclusive and must each use a dedicated build
+# directory.  Like the ASan block above, these options must be set before any
+# target is defined so every target picks them up; works with GCC or Clang.  A
+# TSan build is pointless without the real thread pool, so warn when threads are
+# off.  Run the slow opener tests under this build - that is where the pooled
+# verify path exercises the most concurrency.  See README.md "Sanitizer builds".
+if(VOLEITH_SANITIZE_THREAD)
+    if(VOLEITH_SANITIZE)
+        message(FATAL_ERROR
+            "VOLEITH_SANITIZE_THREAD (TSan) and VOLEITH_SANITIZE (ASan) are "
+            "mutually exclusive; configure them in separate build directories.")
+    endif()
+    if(VOLEITH_FUZZ)
+        message(FATAL_ERROR
+            "VOLEITH_SANITIZE_THREAD (TSan) is incompatible with VOLEITH_FUZZ "
+            "(libFuzzer links AddressSanitizer).")
+    endif()
+    if(NOT VOLEITH_THREADS)
+        message(WARNING
+            "voleith: VOLEITH_SANITIZE_THREAD with VOLEITH_THREADS=OFF has no "
+            "thread pool to race; re-run with -DVOLEITH_THREADS=ON.")
+    endif()
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer -g)
+    add_link_options(-fsanitize=thread)
+    message(STATUS "voleith: ThreadSanitizer instrumentation = ENABLED")
 endif()
 
 # Report which AES backend will be active.  Done after the AES-NI
@@ -254,7 +285,7 @@ endif()
 # than reading a subdirectory-scoped CMake variable) works regardless of how
 # ichor is pulled in and fails fast if the submodule is not initialized.  A
 # compile-time guard in core/ichor_compat.h re-checks the major at TU compile.
-set(VOLEITH_ICHOR_VERSION_MIN 1.0.0)
+set(VOLEITH_ICHOR_VERSION_MIN 1.4.0)
 set(VOLEITH_ICHOR_VERSION_MAX 2.0.0)
 set(_voleith_ichor_version_h
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/libtalos_ichor/include/ichor/version.h")
@@ -315,10 +346,12 @@ set(VOLEITH_CORE_SOURCES
     core/field_scalar.c
     core/field16.c
     core/prg.c
+    core/keccak_wiring.c
     core/backend_notice.c
     vole/vc.c
     vole/convert.c
     vole/voleith.c
+    vole/vole_crt.c
     proof/circuit.c
     proof/gf8_circuit.c
     proof/prover.c
@@ -335,27 +368,40 @@ set(VOLEITH_CORE_SOURCES
     proof/gf16_circuit_fingerprint.c
     proof/params_fingerprint.c
     proof/vole_hash.c
+    proof/qs_bitness.c
+    proof/qs_highdeg.c
+    proof/keccak_roundmatch.c
     proof/proof.c
     proof/gf8_proof.c
     proof/gf16_proof.c
+    proof/crt_params.c
     proof/rs_membership_gf8.c
     proof/rs_gf8.c
     proof/rs_epoch_gf8.c
     proof/ring_sig_v1_gf8.c
+    proof/rs_membership_bit.c
+    proof/ring_sig_v1_bit.c
+    proof/rs_bit.c
+    proof/rs_epoch_bit.c
     proof/rs_chunk_cert_proof.c
     proof/rs_opener_gf8.c
     proof/rs_opener_argus_gf8.c
+    proof/rs_opener_shake.c
     circuits/aes_circuit.c
     circuits/aes_gf8_circuit.c
     circuits/aes_norm_gf8_circuit.c
+    circuits/aes_d7_gf8_circuit.c
     circuits/grostl_gf8_circuit.c
     circuits/grostl_norm_gf8_circuit.c
+    circuits/grostl_d7_gf8_circuit.c
     circuits/aes_cmac_circuit.c
     circuits/aes_cmac_gf8_circuit.c
     circuits/aes_cmac_norm_gf8_circuit.c
+    circuits/aes_cmac_d7_gf8_circuit.c
     circuits/kdf_ctr_cmac_circuit.c
     circuits/kdf_ctr_cmac_gf8_circuit.c
     circuits/kdf_ctr_cmac_norm_gf8_circuit.c
+    circuits/kdf_ctr_cmac_d7_gf8_circuit.c
     circuits/merkle_circuit.c
     circuits/merkle_gf8_circuit.c
     circuits/merkle_grostl_gf8_circuit.c
@@ -365,10 +411,13 @@ set(VOLEITH_CORE_SOURCES
     circuits/range_gf8_circuit.c
     circuits/node_hash_hirose_gf8.c
     circuits/node_hash_hirose_norm_gf8.c
+    circuits/node_hash_hirose_d7_gf8.c
     circuits/node_hash_aes_gf8.c
     circuits/node_hash_aes_norm_gf8.c
+    circuits/node_hash_aes_d7_gf8.c
     circuits/node_hash_grostl_gf8.c
     circuits/node_hash_grostl_norm_gf8.c
+    circuits/node_hash_grostl_d7_gf8.c
     circuits/merkle_vt_gf8_circuit.c
     circuits/merkle_vt_gf8_helpers.c
     circuits/indexed_merkle_vt_gf8_circuit.c
@@ -377,11 +426,21 @@ set(VOLEITH_CORE_SOURCES
     circuits/rs_leaf_gf8_circuit.c
     circuits/rs_gf8_circuit.c
     circuits/rs_opener_gf8_circuit.c
+    circuits/rs_opener_dem_shake_bit.c
     circuits/rlnc_gf16_circuit.c
     circuits/rlnc_gf16_cert_circuit.c
     circuits/permutation_gf16_circuit.c
     circuits/rlnc_confidential_gf16_circuit.c
     circuits/rs_chunk_cert_circuit.c
+    circuits/keccak_circuit.c
+    circuits/keccak_sponge_circuit.c
+    circuits/node_hash_shake_bit.c
+    circuits/merkle_bit_vt_circuit.c
+    circuits/indexed_merkle_bit_vt_circuit.c
+    circuits/merkle_bit_vt_helpers.c
+    circuits/rs_membership_bit_circuit.c
+    circuits/compare_bit.c
+    circuits/rs_bit_circuit.c
 )
 
 set(VOLEITH_PARSERS_SOURCES
@@ -414,9 +473,23 @@ set(VOLEITH_ERASURE_SOURCES
 )
 list(APPEND VOLEITH_CORE_SOURCES ${VOLEITH_ERASURE_SOURCES})
 
+# CRT table engine (FAEST v3): general F2[x] arithmetic + the clean-room
+# CRT table construction.  Depends only on core/ and ichor (gf2x mul rides
+# ichor_clmul64); consumed by the VOLE layer.  See
+# docs/private/FAEST_V3_MIGRATION_DESIGN.md section 9 / block-1 T1.
+set(VOLEITH_CRT_SOURCES
+    crt/gf2x.c
+    crt/crt_tables.c
+    crt/crt_places.c
+    crt/crt_bilinear.c
+    crt/crt_assemble.c
+)
+list(APPEND VOLEITH_CORE_SOURCES ${VOLEITH_CRT_SOURCES})
+
 set(VOLEITH_CORE_INCLUDES
     ${CMAKE_CURRENT_SOURCE_DIR}/core
     ${CMAKE_CURRENT_SOURCE_DIR}/vole
+    ${CMAKE_CURRENT_SOURCE_DIR}/crt
     ${CMAKE_CURRENT_SOURCE_DIR}/erasure
     ${CMAKE_CURRENT_SOURCE_DIR}/proof
     ${CMAKE_CURRENT_SOURCE_DIR}/circuits
@@ -467,11 +540,84 @@ if(HAVE_PMULL AND ARMV8_CRYPTO_FLAGS)
         COMPILE_FLAGS "${ARMV8_CRYPTO_FLAGS}")
 endif()
 
+# ---------------------------------------------------------------------------
+# FAEST v3 paramVOLE table data (block-1 T2.1).  The per-instance tree moduli
+# and small-VOLE layout are generated at build time from the clean-room CRT
+# engine (crt/crt_tables.c) by tools/crt_emit and compiled into the library as
+# const data.  Our own engine is the single source of truth: no table is read
+# from faest-ref and none is built at runtime.  crt_emit runs on the build
+# host, so this assumes a native (host == target) build; voleith ships a
+# build-once / run-everywhere binary via runtime CPU dispatch, so that holds.
+# ---------------------------------------------------------------------------
+add_executable(crt_emit
+    tools/crt_emit/crt_emit.c
+    crt/gf2x.c
+    crt/crt_tables.c
+    crt/crt_places.c
+    crt/crt_bilinear.c
+    crt/crt_assemble.c)
+target_include_directories(crt_emit PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/crt
+    "${VOLEITH_ICHOR_INCLUDE_DIR}")
+target_link_libraries(crt_emit PRIVATE ichor)
+
+set(VOLEITH_CRT_DATA "${CMAKE_CURRENT_BINARY_DIR}/generated/crt_tables_data.c")
+
+# Under a sanitizer build crt_emit is instrumented along with everything else
+# (it links the instrumented ichor, so it cannot be opted out without a second
+# ichor build).  Running an ASan binary as a build step then hits the same
+# shadow-mapping SIGSEGV that the test step does on high-ASLR kernels
+# (vm.mmap_rnd_bits=32): it dies before main with a bare "Segmentation fault"
+# and no sanitizer output.  cmake --build has no setarch wrapper (only the
+# ctest invocation in .gitlab-ci.yml does), so run the codegen under
+# `setarch -R` (ASLR off) ourselves, mirroring that workaround.  Leak reporting
+# is disabled for this one-shot generator; engine leaks are still caught by the
+# instrumented crt tests, which exercise the same build functions.
+set(VOLEITH_CRT_EMIT_PREFIX "")
+if((VOLEITH_SANITIZE OR VOLEITH_SANITIZE_THREAD OR VOLEITH_FUZZ)
+   AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    find_program(VOLEITH_SETARCH setarch)
+    if(VOLEITH_SETARCH)
+        set(VOLEITH_CRT_EMIT_PREFIX
+            ${CMAKE_COMMAND} -E env ASAN_OPTIONS=detect_leaks=0
+            ${VOLEITH_SETARCH} ${CMAKE_HOST_SYSTEM_PROCESSOR} -R)
+    else()
+        message(WARNING
+            "voleith: setarch not found; the crt_emit codegen step may SIGSEGV "
+            "at startup under a sanitizer on high-ASLR kernels")
+    endif()
+endif()
+
+add_custom_command(
+    OUTPUT "${VOLEITH_CRT_DATA}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    COMMAND ${VOLEITH_CRT_EMIT_PREFIX} $<TARGET_FILE:crt_emit> "${VOLEITH_CRT_DATA}"
+    DEPENDS crt_emit
+    COMMENT "Generating FAEST v3 paramVOLE tables from the clean-room CRT engine")
+
+# Wrap the generated data in a custom target so core-rebuilding libraries in
+# other directories (tools/dudect, tools/bench_fs_hash) can establish a
+# build-order dependency on the codegen; the GENERATED source property is
+# directory-scoped pre-CMP0118, so each such subdirectory also marks the file
+# GENERATED itself before attaching it.
+add_custom_target(voleith_crt_data_gen DEPENDS "${VOLEITH_CRT_DATA}")
+
 # Production static library (libtalos_voleith.a)
 add_library(voleith_core STATIC ${VOLEITH_CORE_SOURCES})
 set_target_properties(voleith_core PROPERTIES OUTPUT_NAME talos_voleith)
 target_include_directories(voleith_core PUBLIC ${VOLEITH_CORE_INCLUDES})
 voleith_apply_hw_flags(voleith_core)
+
+# The generated paramVOLE data is attached per-target with target_sources, not
+# appended to VOLEITH_CORE_SOURCES: the tools/ variants (dudect, bench_fs_hash)
+# rebuild the core from that list prefixing each entry with the source root, so
+# they require relative entries, whereas VOLEITH_CRT_DATA is an absolute path in
+# the build tree.  Since proof.c's v3 path references voleith_paramvole_for_id
+# (crt_params.c -> voleith_crt_paramvole), every target that compiles the core
+# now needs this data attached: the main library here, and each variant lib in
+# tools/dudect and tools/bench_fs_hash.
+target_sources(voleith_core PRIVATE "${VOLEITH_CRT_DATA}")
 
 # Link the shared layer-0 core.  PRIVATE: ichor's headers are an internal
 # implementation detail and must not be re-exported to external consumers of
@@ -492,6 +638,7 @@ if(VOLEITH_BUILD_SHARED)
     )
     target_include_directories(voleith_core_shared PUBLIC ${VOLEITH_CORE_INCLUDES})
     voleith_apply_hw_flags(voleith_core_shared)
+    target_sources(voleith_core_shared PRIVATE "${VOLEITH_CRT_DATA}")
     target_link_libraries(voleith_core_shared PRIVATE ichor)
     target_include_directories(voleith_core_shared PUBLIC
         "$<BUILD_INTERFACE:${VOLEITH_ICHOR_INCLUDE_DIR}>")

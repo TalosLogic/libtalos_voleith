@@ -38,6 +38,7 @@
 #include "../core/field.h"
 #include "../core/util.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -176,4 +177,172 @@ voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
     voleith_secure_zero(term1, sizeof(term1));
     voleith_secure_zero(&h1, sizeof(h1));
     voleith_secure_zero(&t_key, sizeof(t_key));
+}
+
+/* =====================================================================
+ * VOLEHash-CRT (FAEST v3, four-output)
+ * ===================================================================== */
+
+void
+voleith_vole_hash_crt(uint8_t *out, const uint8_t *sd, const uint8_t *x0,
+                      size_t n0, const uint8_t *x1, unsigned int lambda)
+{
+    unsigned int nb = lambda / 8u;
+    const uint8_t *key[5]; /* s0..s3, then s4 (64-bit-valued, zero-extended) */
+    const uint8_t *r[4];
+    uint8_t s4ext[32];
+    uint8_t y[5][32]; /* Horner accumulators y0..y4, all in F2^lambda */
+    uint8_t tmp[32], hi[32];
+    unsigned int j, k;
+    size_t i;
+
+    /*
+     * All five hashes are F2^lambda polynomial evaluations; s4 is a 64-bit-
+     * valued field element (its high lambda-64 bits are zero), NOT a GF(2^64)
+     * word hash.  Keeping every y_j in F2^lambda is what makes VOLEHash
+     * F2^lambda-linear, so e~Q = e~V + Delta * e~u holds.
+     */
+    for (j = 0; j < 4u; j++) {
+        key[j] = sd + (size_t)j * nb;
+        r[j] = sd + (size_t)4u * nb + 8u + (size_t)j * nb;
+    }
+    memset(s4ext, 0, nb);
+    memcpy(s4ext, sd + (size_t)4u * nb, 8);
+    key[4] = s4ext;
+
+    for (j = 0; j < 5u; j++)
+        memset(y[j], 0, nb);
+
+    /* y_j = y_j * key_j + chunk; chunk 0 carries the top power (as in the v2
+     * hash above). */
+    for (i = 0; i < n0; i++) {
+        const uint8_t *chunk = x0 + i * nb;
+
+        for (j = 0; j < 5u; j++) {
+            gf_mul(tmp, y[j], key[j], lambda);
+            for (k = 0; k < nb; k++)
+                y[j][k] = tmp[k] ^ chunk[k];
+        }
+    }
+
+    /* out_i = r_i * y0 + y_{i+1} + x1[i]. */
+    for (j = 0; j < 4u; j++) {
+        gf_mul(hi, r[j], y[0], lambda);
+        for (k = 0; k < nb; k++)
+            out[(size_t)j * nb + k] =
+                hi[k] ^ y[j + 1][k] ^ x1[(size_t)j * nb + k];
+    }
+
+    /* P-13: y / tmp / hi are Horner accumulators over secret x0 (the prover's
+     * witness bits, field masks, or V rows). */
+    voleith_secure_zero(y, sizeof(y));
+    voleith_secure_zero(s4ext, sizeof(s4ext));
+    voleith_secure_zero(tmp, sizeof(tmp));
+    voleith_secure_zero(hi, sizeof(hi));
+}
+
+/* =====================================================================
+ * v3 KOS consistency-check assembly
+ * ===================================================================== */
+
+/*
+ * Build the four-output hash input x0 and evaluate.  x0 is the ell witness rows
+ * followed by the first `nap` CRT masks (spec Cor 10.27 / Fig 8.2 lines 8-13:
+ * x0 = (rows, mask_0..mask_{dzk-2}), nap = dzk-1 = nmask-4).  Exactly one of
+ * `rows` / `ubits` is non-NULL for the row part: `rows` are lambda-bit tags
+ * copied directly; `ubits` are packed witness bits, each lifted to the
+ * F2^lambda element 0 or 1 (byte 0 only).  `app` points at the nap appended
+ * masks (contiguous, lambda/8 bytes each); x1 is the four hiding blinders.
+ */
+static int
+check_hash(uint8_t *out, const uint8_t *sd, const uint8_t *const *rows,
+           const uint8_t *ubits, size_t ell, const uint8_t *app,
+           unsigned int nap, const uint8_t *x1, unsigned int lambda)
+{
+    unsigned int nb = lambda / 8u;
+    size_t n0 = ell + (size_t)nap;
+    size_t n = (n0 != 0u) ? n0 : 1u;
+    uint8_t *x0 = calloc(n, nb);
+    size_t j;
+
+    if (x0 == NULL)
+        return -1;
+
+    if (ubits != NULL) {
+        for (j = 0; j < ell; j++)
+            x0[j * nb] = (uint8_t)((ubits[j >> 3] >> (j & 7u)) & 1u);
+    } else {
+        for (j = 0; j < ell; j++)
+            memcpy(x0 + j * nb, rows[j], nb);
+    }
+    if (nap != 0u)
+        memcpy(x0 + ell * nb, app, (size_t)nap * nb);
+
+    voleith_vole_hash_crt(out, sd, x0, n0, x1, lambda);
+
+    /* P-13: x0 carried the prover's secret witness / V / Q rows and masks. */
+    voleith_secure_zero(x0, n * nb);
+    free(x0);
+    return 0;
+}
+
+int
+voleith_vole_check_prove_crt(uint8_t *eu, uint8_t *eV, const uint8_t *sd,
+                             const uint8_t *u, const uint8_t *const *V,
+                             size_t ell, const uint8_t *ubar,
+                             const uint8_t *vbar, unsigned int nmask,
+                             unsigned int lambda)
+{
+    unsigned int nb = lambda / 8u;
+    unsigned int nap;
+    const uint8_t *u_x1, *v_x1;
+
+    if (nmask < 4u)
+        return -1;
+
+    /* x0 appends the first nmask-4 masks (the dzk-1 QS-response masks); the
+     * four hiding blinders x1 are the last four masks (spec Cor 10.27). */
+    nap = nmask - 4u;
+    u_x1 = ubar + (size_t)nap * nb;
+    v_x1 = vbar + (size_t)nap * nb;
+
+    if (check_hash(eu, sd, NULL, u, ell, ubar, nap, u_x1, lambda) != 0)
+        return -1;
+    if (check_hash(eV, sd, V, NULL, ell, vbar, nap, v_x1, lambda) != 0)
+        return -1;
+    return 0;
+}
+
+int
+voleith_vole_check_verify_crt(uint8_t *D, const uint8_t *sd,
+                              const uint8_t *const *Q, size_t ell,
+                              const uint8_t *qbar, unsigned int nmask,
+                              const uint8_t *delta, const uint8_t *eu,
+                              unsigned int lambda)
+{
+    unsigned int nb = lambda / 8u;
+    unsigned int nap;
+    const uint8_t *q_x1;
+    uint8_t eQ[4 * 32];
+    uint8_t prod[32];
+    unsigned int j, k;
+
+    if (nmask < 4u)
+        return -1;
+
+    nap = nmask - 4u;
+    q_x1 = qbar + (size_t)nap * nb;
+    if (check_hash(eQ, sd, Q, NULL, ell, qbar, nap, q_x1, lambda) != 0)
+        return -1;
+
+    /* D = e~Q + Delta * e~u, elementwise in F2^lambda. */
+    for (j = 0; j < 4u; j++) {
+        gf_mul(prod, delta, eu + (size_t)j * nb, lambda);
+        for (k = 0; k < nb; k++)
+            D[(size_t)j * nb + k] = eQ[(size_t)j * nb + k] ^ prod[k];
+    }
+
+    voleith_secure_zero(eQ, sizeof(eQ));
+    voleith_secure_zero(prod, sizeof(prod));
+    return 0;
 }

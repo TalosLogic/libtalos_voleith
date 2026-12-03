@@ -6,7 +6,7 @@
  * (the implementation plan W2.1).
  *
  * Tests:
- *   1: table compiles, links, and has the expected entry count (23)
+ *   1: table compiles, links, and has the expected entry count (29)
  *   2: every entry is well-formed (FQN, kind, signature, bodies)
  *   3: FQNs are unique
  *   4: frozen table agrees with the live descriptors (FQN, kind,
@@ -37,7 +37,7 @@ check(const char *name, int cond)
     }
 }
 
-#define EXPECTED_ENTRIES 23 /* 13 crypto-v1/v2 + 10 crypto-v3 norm */
+#define EXPECTED_ENTRIES 29 /* 13 v1/v2 + 10 crypto-v3 norm + 6 crypto-v4 d7 */
 #define EXPECTED_MAX_VECTOR_LEN (1u << 20)
 
 /* ================================================================
@@ -46,7 +46,7 @@ check(const char *name, int cond)
 static void
 test_count_matches(void)
 {
-    check("registry count == 23",
+    check("registry count == 29",
           voleith_shipshape_registry_count == EXPECTED_ENTRIES);
     check("descriptor count == registry count",
           voleith_shipshape_registry_descriptor_count() ==

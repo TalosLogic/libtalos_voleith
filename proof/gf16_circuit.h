@@ -227,8 +227,14 @@ size_t voleith_gf16_circuit_witness_count(const voleith_gf16_circuit_t *c);
 size_t voleith_gf16_circuit_instance_count(const voleith_gf16_circuit_t *c);
 size_t voleith_gf16_circuit_gate_count(const voleith_gf16_circuit_t *c);
 size_t voleith_gf16_circuit_mul_count(const voleith_gf16_circuit_t *c);
+/* Register a high-degree assert's QuickSilver opening degree (monotonic max;
+ * feeds qs_degree).  d may be any degree up to VOLEITH_QS_D_MAX, no cap below
+ * it; the prover/verifier reject qs_degree > VOLEITH_QS_D_MAX. */
+void voleith_gf16_circuit_set_max_qs_degree(voleith_gf16_circuit_t *c,
+                                            uint32_t d);
 /* Max QuickSilver constraint degree d (opens a_0..a_d; mask region d*lambda
- * bits).  Degree-2 today; derived per-circuit, not transmitted. */
+ * bits).  Max over all constraint families (baseline 2 plus LT, syndrome, or
+ * high-degree asserts); derived per-circuit, not transmitted. */
 unsigned int voleith_gf16_circuit_qs_degree(const voleith_gf16_circuit_t *c);
 size_t
 voleith_gf16_circuit_assert_product_count(const voleith_gf16_circuit_t *c);

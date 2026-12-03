@@ -96,7 +96,7 @@ incoming coded symbol:
   capability 2 in its RLNC form: prove the coded symbol is a valid combination
   `y = c . X` of the committed generation `X`. A corrupted or foreign symbol
   has no valid proof and is dropped, exactly the detect-then-erase pattern.
-- Do I yet have enough to rebuild? RLNC decode reports rank progress (P3), so
+- Do I yet have enough to rebuild? RLNC decode reports rank progress, so
   the receiver knows when k linearly independent symbols have accumulated.
 
 The cheap tier still applies underneath: where the transport already hashes
@@ -197,8 +197,8 @@ core/field16.{c,h}            Layer 1: GF(2^16) element arithmetic
 erasure/rs.{c,h}              new module above core: RS encode/decode (GF(2^8))
 erasure/rlnc.{c,h}            new module above core: RLNC recode/decode (GF(2^16))
 erasure/matrix.{c,h}          shared generator-matrix + Gaussian elimination core
-circuits/rs_chunk_cert_circuit.{c,h}  Layer 5: RS chunk membership certificate (6.1, P6)
-circuits/rlnc_*_circuit.{c,h}         Layer 5: in-circuit RLNC (after plaintext, P5)
+circuits/rs_chunk_cert_circuit.{c,h}  Layer 5: RS chunk membership certificate (6.1)
+circuits/rlnc_*_circuit.{c,h}         Layer 5: in-circuit RLNC (after plaintext)
 circuits/rs_*_circuit.{c,h}           Layer 5: in-circuit RS coordinate / C=G.M (deferred, 6.9)
 ```
 
@@ -990,8 +990,8 @@ them together.
 
 The rest of section 6 assumes encrypt-then-encode: the owner enciphers the data
 with a standard cipher, then RS/RLNC-codes the ciphertext, and the proofs are
-about membership and decodability of pseudorandom chunks. Two papers in
-`docs/specs` instead push confidentiality INTO the coding layer, making the
+about membership and decodability of pseudorandom chunks. Two papers in the
+literature instead push confidentiality INTO the coding layer, making the
 linear combination itself the cipher. Of the two, only Brahimi and Merazka 2022
 ("Data confidentiality-preserving schemes for RLNC", paper 2) is relevant here;
 Noura/Martin/Al Agha 2014 (paper 1) reduces to "secure the coefficient matrix"
@@ -1092,11 +1092,11 @@ What is free in our circuits. Both levers land mostly on existing machinery:
   zero mul gates, `ell = k`. This is the in-circuit form of lever 1.
 - The `T` split and `T^{-1}` are GF(2)-linear (a bit-regrouping), hence free.
   For our GF(2^16) coding field the natural split is `F_{2^16} -> F_{2^8}^2`
-  (`r=8, t=2`). The whole P7 proof is HOSTED ON THE NATIVE GF(2^16) PROVER
-  (`proof/gf16_*`, the P5 stack), NOT a gf8 stack: byte sub-symbols are carried
+  (`r=8, t=2`). The whole proof is HOSTED ON THE NATIVE GF(2^16) PROVER
+  (`proof/gf16_*`), NOT a gf8 stack: byte sub-symbols are carried
   as gf16 wires (value in the low 8 bits), and `T` / `T^{-1}` are free 16x16
   GF(2) linear maps. (This supersedes an earlier "host on the mature gf8 stack /
-  GF(2^8)^2 tower" design: once the native gf16 prover landed in P5 it became the
+  GF(2^8)^2 tower" design: once the native gf16 prover landed it became the
   better substrate, because it lets the wrapper compose the secret-coefficient
   encode, the permutation gadget, and the decodability certificate in ONE prover
   and ONE VOLE instance, and keeps the cheapest gf16 arithmetic on the
@@ -1128,7 +1128,7 @@ that the relation holds, never `C` or `C^{-1}`, so it cannot compute
 `X = C^{-1} . Y`. Cost is an `m x m` matrix-multiply-equals-identity,
 witness x witness, about `m^3` mul gates (m=16 -> ~4k, AES-circuit scale).
 This is the in-circuit counterpart of `voleith_rlnc_gf16_coeffs_full_rank` (the
-plaintext oracle), shipped as `voleith_rlnc_gf16_cert_circuit` (P7 T7.1). Role
+plaintext oracle), shipped as `voleith_rlnc_gf16_cert_circuit`. Role
 constraints (mirrors the 6.8 scope note): the prover must hold the secrets
 (typically the source), the verifying recipient must NOT be the decryptor (else
 decodability assurance is moot). It certifies decodability, not semantic
@@ -1156,7 +1156,7 @@ alternatives (fold each opening into its own proof's pre-challenge transcript)
 conflict with the shared cross-set challenge that would be the point of the
 feature.
 
-What is provided: the standalone rank certificate (T7.1, above, no instance
+What is provided: the standalone rank certificate (above, no instance
 wires) and the data-blind membership circuit (`Y = c . X`, both secret, in
 `rlnc_gf16_circuit`), each individually sound. The codec guardrail stands on its
 own merits: `generation_id` remains OPAQUE (never `generation_id = H(C)`).

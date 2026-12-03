@@ -34,7 +34,6 @@ struct voleith_gf8_circuit {
     gf8_wire_id *lt_bits;
     size_t n_lt_bits;
     size_t cap_lt_bits;
-    unsigned int max_lt_degree; /* max (width+1) over LT entries; 0 if none */
 
     /* Syndrome constraints (Option 3: separate table, fixed-degree path stays
      * byte-identical).  syndrome_bits is the shared pool of bit-wire ids each
@@ -45,7 +44,6 @@ struct voleith_gf8_circuit {
     gf8_wire_id *syndrome_bits;
     size_t n_syndrome_bits;
     size_t cap_syndrome_bits;
-    unsigned int max_syndrome_degree; /* max idx_bits over entries; 0 if none */
 
     /* AES norm round-pair constraints (Option 3: separate table, fixed-degree
      * path stays byte-identical).  norm_wires is the shared pool of wire ids
@@ -69,6 +67,45 @@ struct voleith_gf8_circuit {
     gf8_wire_id *grostl_norm_wires;
     size_t n_grostl_norm_wires;
     size_t cap_grostl_norm_wires;
+
+    /* degree-7 S-box evaluation constraints (cipher-agnostic core shared by the
+     * AES and Grostl d7 circuits).  d7_wires is the shared pool each entry
+     * indexes into (2*nst ids per entry: in, out). */
+    gf8_d7_entry_t *d7_constraints;
+    size_t n_d7;
+    size_t cap_d7;
+    gf8_wire_id *d7_wires;
+    size_t n_d7_wires;
+    size_t cap_d7_wires;
+
+    /* AES degree-7 meet-in-the-middle round-pair constraints (the AES-specific
+     * wrapper around the d7 S-box core).  aes_d7_wires is the shared pool each
+     * entry indexes into (3*nst ids per entry: state_in, s_tilde, k_odd). */
+    gf8_aes_d7_entry_t *aes_d7_constraints;
+    size_t n_aes_d7;
+    size_t cap_aes_d7;
+    gf8_wire_id *aes_d7_wires;
+    size_t n_aes_d7_wires;
+    size_t cap_aes_d7_wires;
+
+    /* Grostl degree-7 meet-in-the-middle round-pair constraints (the Grostl-
+     * specific wrapper around the d7 S-box core, sibling of the AES d7 table;
+     * Grostl's linear layer differs and it has no secret round key).
+     * grostl_d7_wires is the shared pool each entry indexes into (2*nst ids per
+     * entry: state_in, s_tilde). */
+    gf8_grostl_d7_entry_t *grostl_d7_constraints;
+    size_t n_grostl_d7;
+    size_t cap_grostl_d7;
+    gf8_wire_id *grostl_d7_wires;
+    size_t n_grostl_d7_wires;
+    size_t cap_grostl_d7_wires;
+
+    /* Tracked maximum QuickSilver opening degree over all constraint families
+     * (LT width+1, syndrome idx_bits, and any high-degree assert registered via
+     * voleith_gf8_circuit_set_max_qs_degree).  0 if none; qs_degree floors at 2,
+     * so degree-2-only circuits stay byte-identical.  Fixed-width per the stdint
+     * preference; bounded by VOLEITH_QS_D_MAX. */
+    uint32_t max_qs_degree;
 
     size_t n_witness;
     size_t n_instance;
@@ -411,6 +448,12 @@ voleith_gf8_circuit_free(voleith_gf8_circuit_t *c)
     free(c->norm_wires);
     free(c->grostl_norm_constraints);
     free(c->grostl_norm_wires);
+    free(c->d7_constraints);
+    free(c->d7_wires);
+    free(c->aes_d7_constraints);
+    free(c->aes_d7_wires);
+    free(c->grostl_d7_constraints);
+    free(c->grostl_d7_wires);
     free(c);
 }
 
@@ -781,8 +824,8 @@ voleith_gf8_assert_lt(voleith_gf8_circuit_t *c, const gf8_wire_id *a_bits,
     c->lt_constraints[c->n_lt].width = width;
     c->n_lt++;
 
-    if (width + 1u > c->max_lt_degree)
-        c->max_lt_degree = width + 1u;
+    if (width + 1u > c->max_qs_degree)
+        c->max_qs_degree = width + 1u;
 }
 
 size_t
@@ -962,6 +1005,236 @@ voleith_gf8_circuit_grostl_norm_wires(const voleith_gf8_circuit_t *c)
 }
 
 void
+voleith_gf8_assert_d7_sbox(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
+                           const gf8_wire_id *out, unsigned int nst)
+{
+    if (!c || !in || !out || nst == 0) {
+        if (c)
+            c->alloc_ok = 0;
+        return;
+    }
+
+    /* Grow the wire pool by 2*nst ids (in, out). */
+    size_t need = c->n_d7_wires + (size_t)2 * nst;
+    if (need > c->cap_d7_wires) {
+        size_t new_cap = c->cap_d7_wires ? c->cap_d7_wires : 64;
+        while (new_cap < need)
+            new_cap *= 2;
+        gf8_wire_id *p = realloc(c->d7_wires, new_cap * sizeof(gf8_wire_id));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->d7_wires = p;
+        c->cap_d7_wires = new_cap;
+    }
+
+    /* Grow the d7 entry table. */
+    if (c->n_d7 == c->cap_d7) {
+        size_t new_cap = c->cap_d7 ? c->cap_d7 * 2 : 8;
+        gf8_d7_entry_t *p =
+            realloc(c->d7_constraints, new_cap * sizeof(gf8_d7_entry_t));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->d7_constraints = p;
+        c->cap_d7 = new_cap;
+    }
+
+    size_t off = c->n_d7_wires;
+    for (unsigned int i = 0; i < nst; i++)
+        c->d7_wires[off + 0 * nst + i] = in[i];
+    for (unsigned int i = 0; i < nst; i++)
+        c->d7_wires[off + 1 * nst + i] = out[i];
+    c->n_d7_wires += (size_t)2 * nst;
+
+    c->d7_constraints[c->n_d7].wires_off = off;
+    c->d7_constraints[c->n_d7].nst = nst;
+    c->n_d7++;
+
+    /* A d7 S-box opens at QuickSilver degree 7. */
+    voleith_gf8_circuit_set_max_qs_degree(c, 7u);
+}
+
+size_t
+voleith_gf8_circuit_d7_count(const voleith_gf8_circuit_t *c)
+{
+    return c->n_d7;
+}
+
+const gf8_d7_entry_t *
+voleith_gf8_circuit_d7_constraints(const voleith_gf8_circuit_t *c)
+{
+    return c->d7_constraints;
+}
+
+const gf8_wire_id *
+voleith_gf8_circuit_d7_wires(const voleith_gf8_circuit_t *c)
+{
+    return c->d7_wires;
+}
+
+void
+voleith_gf8_assert_aes_d7_roundpair(voleith_gf8_circuit_t *c,
+                                    const gf8_wire_id *state_in,
+                                    const gf8_wire_id *s_tilde,
+                                    const gf8_wire_id *k_odd, unsigned int nst)
+{
+    if (!c || !state_in || !s_tilde || !k_odd || nst == 0) {
+        if (c)
+            c->alloc_ok = 0;
+        return;
+    }
+
+    /* Grow the wire pool by 3*nst ids (state_in, s_tilde, k_odd). */
+    size_t need = c->n_aes_d7_wires + (size_t)3 * nst;
+    if (need > c->cap_aes_d7_wires) {
+        size_t new_cap = c->cap_aes_d7_wires ? c->cap_aes_d7_wires : 64;
+        while (new_cap < need)
+            new_cap *= 2;
+        gf8_wire_id *p =
+            realloc(c->aes_d7_wires, new_cap * sizeof(gf8_wire_id));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->aes_d7_wires = p;
+        c->cap_aes_d7_wires = new_cap;
+    }
+
+    /* Grow the entry table. */
+    if (c->n_aes_d7 == c->cap_aes_d7) {
+        size_t new_cap = c->cap_aes_d7 ? c->cap_aes_d7 * 2 : 8;
+        gf8_aes_d7_entry_t *p = realloc(c->aes_d7_constraints,
+                                        new_cap * sizeof(gf8_aes_d7_entry_t));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->aes_d7_constraints = p;
+        c->cap_aes_d7 = new_cap;
+    }
+
+    size_t off = c->n_aes_d7_wires;
+    for (unsigned int i = 0; i < nst; i++)
+        c->aes_d7_wires[off + 0 * nst + i] = state_in[i];
+    for (unsigned int i = 0; i < nst; i++)
+        c->aes_d7_wires[off + 1 * nst + i] = s_tilde[i];
+    for (unsigned int i = 0; i < nst; i++)
+        c->aes_d7_wires[off + 2 * nst + i] = k_odd[i];
+    c->n_aes_d7_wires += (size_t)3 * nst;
+
+    c->aes_d7_constraints[c->n_aes_d7].wires_off = off;
+    c->aes_d7_constraints[c->n_aes_d7].nst = nst;
+    c->n_aes_d7++;
+
+    /* The meet-in-the-middle match opens at QuickSilver degree 7. */
+    voleith_gf8_circuit_set_max_qs_degree(c, 7u);
+}
+
+size_t
+voleith_gf8_circuit_aes_d7_count(const voleith_gf8_circuit_t *c)
+{
+    return c->n_aes_d7;
+}
+
+const gf8_aes_d7_entry_t *
+voleith_gf8_circuit_aes_d7_constraints(const voleith_gf8_circuit_t *c)
+{
+    return c->aes_d7_constraints;
+}
+
+const gf8_wire_id *
+voleith_gf8_circuit_aes_d7_wires(const voleith_gf8_circuit_t *c)
+{
+    return c->aes_d7_wires;
+}
+
+void
+voleith_gf8_assert_grostl_d7_roundpair(voleith_gf8_circuit_t *c,
+                                       const gf8_wire_id *state_in,
+                                       const gf8_wire_id *s_tilde,
+                                       unsigned int nst, unsigned int cols,
+                                       const uint8_t shift[8], int is_q,
+                                       unsigned int odd_round)
+{
+    if (!c || !state_in || !s_tilde || !shift || nst == 0 || cols == 0 ||
+        (unsigned int)(GROSTL_NORM_ROWS * cols) != nst) {
+        if (c)
+            c->alloc_ok = 0;
+        return;
+    }
+
+    /* Grow the wire pool by 2*nst ids (state_in, s_tilde). */
+    size_t need = c->n_grostl_d7_wires + (size_t)2 * nst;
+    if (need > c->cap_grostl_d7_wires) {
+        size_t new_cap = c->cap_grostl_d7_wires ? c->cap_grostl_d7_wires : 256;
+        while (new_cap < need)
+            new_cap *= 2;
+        gf8_wire_id *p =
+            realloc(c->grostl_d7_wires, new_cap * sizeof(gf8_wire_id));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->grostl_d7_wires = p;
+        c->cap_grostl_d7_wires = new_cap;
+    }
+
+    /* Grow the Grostl d7 entry table. */
+    if (c->n_grostl_d7 == c->cap_grostl_d7) {
+        size_t new_cap = c->cap_grostl_d7 ? c->cap_grostl_d7 * 2 : 8;
+        gf8_grostl_d7_entry_t *p =
+            realloc(c->grostl_d7_constraints, new_cap * sizeof(*p));
+        if (!p) {
+            c->alloc_ok = 0;
+            return;
+        }
+        c->grostl_d7_constraints = p;
+        c->cap_grostl_d7 = new_cap;
+    }
+
+    size_t off = c->n_grostl_d7_wires;
+    for (unsigned int i = 0; i < nst; i++)
+        c->grostl_d7_wires[off + 0 * nst + i] = state_in[i];
+    for (unsigned int i = 0; i < nst; i++)
+        c->grostl_d7_wires[off + 1 * nst + i] = s_tilde[i];
+    c->n_grostl_d7_wires += (size_t)2 * nst;
+
+    gf8_grostl_d7_entry_t *e = &c->grostl_d7_constraints[c->n_grostl_d7];
+    e->wires_off = off;
+    e->nst = nst;
+    e->cols = cols;
+    for (int r = 0; r < 8; r++)
+        e->shift[r] = shift[r];
+    e->odd_round = (uint8_t)odd_round;
+    e->is_q = is_q ? 1u : 0u;
+    c->n_grostl_d7++;
+
+    /* The meet-in-the-middle match opens at QuickSilver degree 7. */
+    voleith_gf8_circuit_set_max_qs_degree(c, 7u);
+}
+
+size_t
+voleith_gf8_circuit_grostl_d7_count(const voleith_gf8_circuit_t *c)
+{
+    return c->n_grostl_d7;
+}
+
+const gf8_grostl_d7_entry_t *
+voleith_gf8_circuit_grostl_d7_constraints(const voleith_gf8_circuit_t *c)
+{
+    return c->grostl_d7_constraints;
+}
+
+const gf8_wire_id *
+voleith_gf8_circuit_grostl_d7_wires(const voleith_gf8_circuit_t *c)
+{
+    return c->grostl_d7_wires;
+}
+
+void
 voleith_gf8_assert_syndrome(voleith_gf8_circuit_t *c,
                             const gf8_wire_id *idx_bit_wires,
                             const gf8_wire_id *s_bit_wires, uint32_t t,
@@ -1038,8 +1311,8 @@ voleith_gf8_assert_syndrome(voleith_gf8_circuit_t *c,
     e->m_bytes = m_bytes;
     c->n_syndrome++;
 
-    if (idx_bits > c->max_syndrome_degree)
-        c->max_syndrome_degree = idx_bits;
+    if (idx_bits > c->max_qs_degree)
+        c->max_qs_degree = idx_bits;
 }
 
 size_t
@@ -1097,19 +1370,32 @@ voleith_gf8_circuit_mul_count(const voleith_gf8_circuit_t *c)
     return c->n_mul;
 }
 
+void
+voleith_gf8_circuit_set_max_qs_degree(voleith_gf8_circuit_t *c, uint32_t d)
+{
+    /* Register a high-degree assert's QuickSilver opening degree (e.g. the
+     * degree-7 S-box relation or a degree-16 Keccak round-match).  Monotonic
+     * max: only ever raises the tracked maximum, never lowers it.  No cap below
+     * VOLEITH_QS_D_MAX; the prover and verifier reject d > VOLEITH_QS_D_MAX. */
+    if (!c)
+        return;
+    if (d > c->max_qs_degree)
+        c->max_qs_degree = d;
+}
+
 unsigned int
 voleith_gf8_circuit_qs_degree(const voleith_gf8_circuit_t *c)
 {
-    /* Baseline degree-2 (MUL gate / assert_product).  A less-than constraint
-     * of width w raises the opening degree to w+1 (tracked as max_lt_degree); a
-     * syndrome constraint raises it to idx_bits (tracked as max_syndrome_degree).
+    /* Baseline degree-2 (MUL gate / assert_product).  Every elevated-degree
+     * constraint family folds its degree into the single tracked maximum
+     * c->max_qs_degree at registration: an LT constraint of width w contributes
+     * w+1, a syndrome constraint contributes idx_bits, and a high-degree assert
+     * contributes its declared degree via voleith_gf8_circuit_set_max_qs_degree.
      * d is derived, not transmitted; degree-2-only circuits stay at 2
      * (byte-identical). */
     unsigned int d = 2u;
-    if (c->max_lt_degree > d)
-        d = c->max_lt_degree;
-    if (c->max_syndrome_degree > d)
-        d = c->max_syndrome_degree;
+    if (c->max_qs_degree > d)
+        d = c->max_qs_degree;
     return d;
 }
 
@@ -1237,6 +1523,37 @@ voleith_gf8_circuit_validate(const voleith_gf8_circuit_t *c)
             if (c->grostl_norm_wires[nm->wires_off + j] >= n)
                 return -1;
     }
+    for (size_t i = 0; i < c->n_d7; i++) {
+        const gf8_d7_entry_t *d7 = &c->d7_constraints[i];
+        size_t cnt = (size_t)2 * d7->nst;
+        if (d7->nst == 0 || d7->wires_off + cnt > c->n_d7_wires)
+            return -1;
+        for (size_t j = 0; j < cnt; j++)
+            if (c->d7_wires[d7->wires_off + j] >= n)
+                return -1;
+    }
+    for (size_t i = 0; i < c->n_aes_d7; i++) {
+        const gf8_aes_d7_entry_t *a = &c->aes_d7_constraints[i];
+        size_t cnt = (size_t)3 * a->nst;
+        if (a->nst == 0 || a->nst > 16u ||
+            a->wires_off + cnt > c->n_aes_d7_wires)
+            return -1;
+        for (size_t j = 0; j < cnt; j++)
+            if (c->aes_d7_wires[a->wires_off + j] >= n)
+                return -1;
+    }
+    for (size_t i = 0; i < c->n_grostl_d7; i++) {
+        const gf8_grostl_d7_entry_t *a = &c->grostl_d7_constraints[i];
+        size_t cnt = (size_t)2 * a->nst;
+        if (a->nst == 0 || a->nst > GROSTL_NORM_MAX_STATE || a->cols == 0 ||
+            a->cols > GROSTL_NORM_MAX_COLS ||
+            (size_t)(GROSTL_NORM_ROWS * a->cols) != a->nst ||
+            a->wires_off + cnt > c->n_grostl_d7_wires)
+            return -1;
+        for (size_t j = 0; j < cnt; j++)
+            if (c->grostl_d7_wires[a->wires_off + j] >= n)
+                return -1;
+    }
     return 0;
 }
 
@@ -1255,6 +1572,40 @@ voleith_gf8_circuit_constraints(const voleith_gf8_circuit_t *c)
 /* ================================================================
  * Evaluation
  * ================================================================ */
+
+/* Forward AES S-box of one byte via the d7 construction (conjugate product
+ * x^254 then the GF8_NORM_AFFINE_C affine) -- the clear-domain collapse of
+ * gf8p_d7_sbox_line / ZK.SBoxEval. */
+static uint8_t
+gf8_d7_sbox_byte(uint8_t x)
+{
+    uint8_t conj = x, z = 1;
+    for (int j = 1; j <= 7; j++) {
+        conj = apply_linear_map(GF8_NORM_SQ, conj); /* x^(2^j) */
+        z = voleith_gf8_mul(z, conj);               /* z = x^254 */
+    }
+    uint8_t acc = GF8_NORM_AFFINE_C[8], zc = z;
+    acc ^= voleith_gf8_mul(GF8_NORM_AFFINE_C[0], zc);
+    for (int k = 1; k < 8; k++) {
+        zc = apply_linear_map(GF8_NORM_SQ, zc);
+        acc ^= voleith_gf8_mul(GF8_NORM_AFFINE_C[k], zc);
+    }
+    return acc;
+}
+
+/* Inverse AES S-box of one byte: inverse affine (GF8_NORM_INV_AFFINE on y^0x63)
+ * then x^254 -- the clear-domain collapse of ZK.InverseSBoxEval. */
+static uint8_t
+gf8_d7_invsbox_byte(uint8_t y)
+{
+    uint8_t s = apply_linear_map(GF8_NORM_INV_AFFINE, (uint8_t)(y ^ 0x63u));
+    uint8_t conj = s, z = 1;
+    for (int j = 1; j <= 7; j++) {
+        conj = apply_linear_map(GF8_NORM_SQ, conj);
+        z = voleith_gf8_mul(z, conj);
+    }
+    return z;
+}
 
 int
 voleith_gf8_circuit_eval(const voleith_gf8_circuit_t *c, const uint8_t *witness,
@@ -1559,6 +1910,114 @@ voleith_gf8_circuit_check_constraints(const voleith_gf8_circuit_t *c,
             if (voleith_gf8_mul(ssq, st[0][i]) != sv)
                 return 0;
             if (voleith_gf8_mul(sv, st[1][i]) != st[0][i])
+                return 0;
+        }
+    }
+    /*
+     * degree-7 S-box evals: cleartext check of out[i] == Sbox(in[i]), the
+     * byte-level collapse of the prover/verifier d7 accumulate.  S-box output
+     * is the conjugate product z = in^254 (6 muls over the Frobenius conjugates)
+     * mapped through the AES affine linearized polynomial GF8_NORM_AFFINE_C.
+     */
+    for (size_t e = 0; e < c->n_d7; e++) {
+        const gf8_d7_entry_t *d7 = &c->d7_constraints[e];
+        unsigned int nst = d7->nst;
+        const gf8_wire_id *in = c->d7_wires + d7->wires_off + 0 * nst;
+        const gf8_wire_id *out = c->d7_wires + d7->wires_off + 1 * nst;
+
+        for (unsigned int i = 0; i < nst; i++)
+            if (wire_vals[out[i]] != gf8_d7_sbox_byte(wire_vals[in[i]]))
+                return 0;
+    }
+    /*
+     * AES degree-7 meet-in-the-middle round pairs: cleartext check of the
+     * uniform match b_i == st_i, where st = AddRoundKey(MixColumns(ShiftRows(
+     * SubBytes(state_in))), k_odd) and b = InverseSBox(InverseShiftRows(
+     * s_tilde)).  Byte-level collapse of the prover/verifier accumulate.
+     */
+    for (size_t e = 0; e < c->n_aes_d7; e++) {
+        const gf8_aes_d7_entry_t *a = &c->aes_d7_constraints[e];
+        unsigned int nst = a->nst;
+        if (nst != 16u)
+            return 0;
+        const gf8_wire_id *state_in = c->aes_d7_wires + a->wires_off + 0 * nst;
+        const gf8_wire_id *s_tilde = c->aes_d7_wires + a->wires_off + 1 * nst;
+        const gf8_wire_id *k_odd = c->aes_d7_wires + a->wires_off + 2 * nst;
+
+        /* Forward: SubBytes, ShiftRows, MixColumns, AddRoundKey(k_odd). */
+        uint8_t so[16], sr[16], st[16];
+        for (unsigned int i = 0; i < 16; i++)
+            so[i] = gf8_d7_sbox_byte(wire_vals[state_in[i]]);
+        for (unsigned int i = 0; i < 16; i++)
+            sr[i] = so[GF8_NORM_SHIFTROWS[i]];
+        for (unsigned int col = 0; col < 4; col++) {
+            unsigned int i0 = 4 * col, i1 = i0 + 1, i2 = i0 + 2, i3 = i0 + 3;
+            uint8_t a0 = sr[i0], a1 = sr[i1], a2 = sr[i2], a3 = sr[i3];
+            st[i0] = (uint8_t)(voleith_gf8_mul(2, a0) ^ voleith_gf8_mul(3, a1) ^
+                               a2 ^ a3);
+            st[i1] = (uint8_t)(a0 ^ voleith_gf8_mul(2, a1) ^
+                               voleith_gf8_mul(3, a2) ^ a3);
+            st[i2] = (uint8_t)(a0 ^ a1 ^ voleith_gf8_mul(2, a2) ^
+                               voleith_gf8_mul(3, a3));
+            st[i3] = (uint8_t)(voleith_gf8_mul(3, a0) ^ a1 ^ a2 ^
+                               voleith_gf8_mul(2, a3));
+        }
+        for (unsigned int i = 0; i < 16; i++)
+            st[i] ^= wire_vals[k_odd[i]];
+
+        /* Backward: InverseShiftRows then InverseSBox; require b == st. */
+        for (unsigned int i = 0; i < 16; i++) {
+            uint8_t iss = wire_vals[s_tilde[GF8_NORM_INV_SHIFTROWS[i]]];
+            if (gf8_d7_invsbox_byte(iss) != st[i])
+                return 0;
+        }
+    }
+    /*
+     * Grostl degree-7 meet-in-the-middle round pairs: cleartext check of the
+     * uniform match b_i == st_i, where st = AddRoundConstant_odd(MixBytes(
+     * ShiftBytes(SubBytes(state_in)))) and b = InverseSBox(InverseShiftBytes(
+     * s_tilde)).  Byte-level collapse of the prover/verifier accumulate; the
+     * Grostl sibling of the AES d7 loop above with Grostl's linear layer and a
+     * public AddRoundConstant (no round key).
+     */
+    for (size_t e = 0; e < c->n_grostl_d7; e++) {
+        const gf8_grostl_d7_entry_t *a = &c->grostl_d7_constraints[e];
+        unsigned int nst = a->nst, cols = a->cols;
+        if (nst == 0 || nst > GROSTL_NORM_MAX_STATE)
+            return 0;
+        const gf8_wire_id *state_in =
+            c->grostl_d7_wires + a->wires_off + 0 * nst;
+        const gf8_wire_id *s_tilde =
+            c->grostl_d7_wires + a->wires_off + 1 * nst;
+
+        uint8_t fwd[GROSTL_NORM_MAX_STATE], inv[GROSTL_NORM_MAX_STATE];
+        uint8_t rc[GROSTL_NORM_MAX_STATE];
+        grostl_norm_build_shift(cols, a->shift, fwd, inv);
+        grostl_norm_round_const(a->is_q, cols, a->odd_round, rc);
+
+        /* Forward: SubBytes, ShiftBytes, MixBytes, odd AddRoundConstant. */
+        uint8_t so[GROSTL_NORM_MAX_STATE], sr[GROSTL_NORM_MAX_STATE];
+        uint8_t st[GROSTL_NORM_MAX_STATE];
+        for (unsigned int i = 0; i < nst; i++)
+            so[i] = gf8_d7_sbox_byte(wire_vals[state_in[i]]);
+        for (unsigned int i = 0; i < nst; i++)
+            sr[i] = so[fwd[i]];
+        for (unsigned int col = 0; col < cols; col++) {
+            for (unsigned int r = 0; r < GROSTL_NORM_ROWS; r++) {
+                uint8_t acc = 0;
+                for (unsigned int j = 0; j < GROSTL_NORM_ROWS; j++)
+                    acc ^= voleith_gf8_mul(GROSTL_NORM_MIX[r][j],
+                                           sr[j + GROSTL_NORM_ROWS * col]);
+                st[r + GROSTL_NORM_ROWS * col] = acc;
+            }
+        }
+        for (unsigned int i = 0; i < nst; i++)
+            st[i] ^= rc[i];
+
+        /* Backward: InverseShiftBytes then InverseSBox; require b == st. */
+        for (unsigned int i = 0; i < nst; i++) {
+            uint8_t iss = wire_vals[s_tilde[inv[i]]];
+            if (gf8_d7_invsbox_byte(iss) != st[i])
                 return 0;
         }
     }

@@ -132,4 +132,36 @@ void voleith_rs_opener_kdf_grostl256_build_witness(const uint8_t ds_iv[16],
                                                    size_t msg_bytes,
                                                    uint8_t *out_invin);
 
+/*
+ * Degree-7 (FAEST v3) twins of the two KDF + XOR-OTP DEM clauses above.  The
+ * DEM math and the byte-exact K are identical to the frozen twins; only the
+ * in-circuit S-box form differs.  The d7 round-pair relations are zero-form, so
+ * they prove under v2 or v3, but the smaller witness only yields a smaller PROOF
+ * under v3; a caller emitting a v3 opener proof selects these
+ * (cfg->opener_otp_d7), mirroring the d7 node-hash vt choice for the membership
+ * tree, while the frozen twins stay the v2 default (d7 under v2 is valid but
+ * gives no size benefit).  Same arguments, returns, and support/ds_iv/id/tag_ct
+ * contract as the frozen twins; the inv_in witness is smaller (d7 commits fewer
+ * bytes per S-box).
+ */
+int voleith_rs_opener_dem_aesdm_d7_gf8(
+    voleith_gf8_circuit_t *c, const gf8_wire_id *support_wires,
+    size_t msg_bytes, const uint8_t ds_iv[16], const gf8_wire_id *id_wires,
+    const gf8_wire_id *tag_ct_wires, size_t key_bytes);
+size_t voleith_rs_opener_kdf_aesdm_d7_invin_bytes(size_t msg_bytes);
+void voleith_rs_opener_kdf_aesdm_d7_build_witness(const uint8_t ds_iv[16],
+                                                  const uint8_t *msg,
+                                                  size_t msg_bytes,
+                                                  uint8_t *out_invin);
+
+int voleith_rs_opener_dem_grostl256_d7_gf8(
+    voleith_gf8_circuit_t *c, const gf8_wire_id *support_wires,
+    size_t msg_bytes, const uint8_t ds_iv[16], const gf8_wire_id *id_wires,
+    const gf8_wire_id *tag_ct_wires, size_t key_bytes);
+size_t voleith_rs_opener_kdf_grostl256_d7_invin_bytes(size_t msg_bytes);
+void voleith_rs_opener_kdf_grostl256_d7_build_witness(const uint8_t ds_iv[16],
+                                                      const uint8_t *msg,
+                                                      size_t msg_bytes,
+                                                      uint8_t *out_invin);
+
 #endif /* VOLEITH_RS_OPENER_GF8_CIRCUIT_H */

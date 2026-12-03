@@ -35,6 +35,7 @@
 #include "gf8_grostl_norm_const.h"
 #include "gf8_norm_const.h"
 #include "qs_degree.h"
+#include "qs_bitness.h"
 #include "../core/field.h"
 #include "../core/util.h"
 
@@ -738,6 +739,321 @@ gf8v_accumulate_grostl_norm(gf8v_zk_hash_ctx *bctx,
 }
 
 /* =====================================================================
+ * degree-7 S-box evaluation (verifier): scalar dual of gf8p_accumulate_d7.
+ * Each wire key is K = L(delta); conjugate keys conj_K[j] = K of in^(2^j) via
+ * GF8_NORM_SQ.  P_k^K = prod_{j!=k} conj_K[j] = (in^-1)^(2^k) at delta, so the
+ * S-box poly at delta is sum_k C[k]*P_k^K + C[8]*delta^7.  The output line,
+ * top-aligned to X^6 by the prover, evaluates to K_out*delta^6.
+ * ===================================================================== */
+static int
+gf8v_accumulate_d7(gf8v_zk_hash_ctx *bctx, const gf8_d7_entry_t *e,
+                   const gf8_wire_id *wires, const uint8_t *bit_keys,
+                   const uint8_t *delta, unsigned int lambda, unsigned int nb,
+                   const uint8_t *alpha8, uint8_t *tmp1, uint8_t *tmp2)
+{
+    unsigned int nst = e->nst;
+    if (nst == 0)
+        return -1;
+    const gf8_wire_id *in = wires + e->wires_off + 0 * nst;
+    const gf8_wire_id *out = wires + e->wires_off + 1 * nst;
+
+    uint8_t embC[9][32];
+    for (unsigned int k = 0; k < 9; k++)
+        gf8v_norm_embed(embC[k], GF8_NORM_AFFINE_C[k], lambda);
+
+    uint8_t d6[32], d7[32];
+    gf8v_gf_pow(d6, delta, 6u, lambda, nb);
+    gf8v_gf_pow(d7, delta, 7u, lambda, nb);
+
+    for (unsigned int i = 0; i < nst; i++) {
+        /* 8 conjugate keys of the input. */
+        uint8_t conj_K[8][32];
+        uint8_t bk[8 * 32], bk2[8 * 32];
+        memcpy(bk, bit_keys + (size_t)in[i] * 8 * nb, (size_t)8 * nb);
+        for (unsigned int j = 0; j < 8; j++) {
+            gf8v_byte_combine(conj_K[j], bk, nb, lambda, alpha8);
+            if (j != 7) {
+                gf8v_apply_linear_map(bk2, bk, GF8_NORM_SQ, nb);
+                memcpy(bk, bk2, (size_t)8 * nb);
+            }
+        }
+
+        uint8_t G[32];
+        memset(G, 0, nb);
+        /* sum_k C[k] * prod_{j!=k} conj_K[j], via prefix / suffix products so
+         * each term is one multiply rather than a fresh 7-element chain (dual
+         * of the prover's prefix/suffix in gf8p_d7_sbox_line). */
+        uint8_t pre[8][32], suf[8][32], Pk[32];
+        memset(pre[0], 0, nb);
+        pre[0][0] = 0x01; /* GF(2^lambda) one */
+        for (unsigned int j = 1; j < 8; j++)
+            gf8v_gf_mul(pre[j], pre[j - 1], conj_K[j - 1], lambda);
+        memset(suf[7], 0, nb);
+        suf[7][0] = 0x01;
+        for (unsigned int j = 7; j-- > 0;)
+            gf8v_gf_mul(suf[j], conj_K[j + 1], suf[j + 1], lambda);
+        for (unsigned int k = 0; k < 8; k++) {
+            gf8v_gf_mul(Pk, pre[k], suf[k], lambda);
+            gf8v_gf_mul(tmp1, embC[k], Pk, lambda);
+            for (unsigned int m = 0; m < nb; m++)
+                G[m] ^= tmp1[m];
+        }
+        /* + C[8]*delta^7. */
+        gf8v_gf_mul(tmp1, embC[8], d7, lambda);
+        for (unsigned int m = 0; m < nb; m++)
+            G[m] ^= tmp1[m];
+        /* + K_out * delta^6. */
+        uint8_t K_out[32];
+        gf8v_byte_combine(K_out, bit_keys + (size_t)out[i] * 8 * nb, nb, lambda,
+                          alpha8);
+        gf8v_gf_mul(tmp1, K_out, d6, lambda);
+        for (unsigned int m = 0; m < nb; m++)
+            G[m] ^= tmp1[m];
+
+        gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+    }
+    return 0;
+}
+
+/* =====================================================================
+ * AES degree-7 meet-in-the-middle round-pair gadget (verifier): scalar dual of
+ * gf8p_accumulate_aes_d7_roundpair.  Per state byte it pushes the single value
+ * G = b(delta) - st(delta), with the forward/backward S-box evaluations at the
+ * verifier keys.
+ * ===================================================================== */
+
+/* SBoxEval of one committed byte, evaluated at delta (scalar key):
+ * sum_k embC[k] * prod_{j!=k} conj_K[j] + embC[8] * delta^7. */
+static void
+gf8v_d7_sbox_key(uint8_t out[32], const uint8_t *in_bit_keys,
+                 const uint8_t *d7pow, const uint8_t embC[9][32],
+                 unsigned int lambda, unsigned int nb, const uint8_t *alpha8,
+                 uint8_t *tmp)
+{
+    uint8_t conj_K[8][32], bk[8 * 32], bk2[8 * 32];
+    memcpy(bk, in_bit_keys, (size_t)8 * nb);
+    for (unsigned int j = 0; j < 8; j++) {
+        gf8v_byte_combine(conj_K[j], bk, nb, lambda, alpha8);
+        if (j != 7) {
+            gf8v_apply_linear_map(bk2, bk, GF8_NORM_SQ, nb);
+            memcpy(bk, bk2, (size_t)8 * nb);
+        }
+    }
+    uint8_t pre[8][32], suf[8][32], Pk[32];
+    memset(pre[0], 0, nb);
+    pre[0][0] = 0x01;
+    for (unsigned int j = 1; j < 8; j++)
+        gf8v_gf_mul(pre[j], pre[j - 1], conj_K[j - 1], lambda);
+    memset(suf[7], 0, nb);
+    suf[7][0] = 0x01;
+    for (unsigned int j = 7; j-- > 0;)
+        gf8v_gf_mul(suf[j], conj_K[j + 1], suf[j + 1], lambda);
+
+    memset(out, 0, nb);
+    for (unsigned int k = 0; k < 8; k++) {
+        gf8v_gf_mul(Pk, pre[k], suf[k], lambda);
+        gf8v_gf_mul(tmp, embC[k], Pk, lambda);
+        for (unsigned int t = 0; t < nb; t++)
+            out[t] ^= tmp[t];
+    }
+    gf8v_gf_mul(tmp, embC[8], d7pow, lambda);
+    for (unsigned int t = 0; t < nb; t++)
+        out[t] ^= tmp[t];
+}
+
+/* InverseSBoxEval of one committed byte at delta: free inverse-affine (constant
+ * 0x05 = M^-1*0x63 folded value-side as emb(0x05^{2^j})*delta) then x^254 =
+ * product of the Frobenius conjugates 1..7. */
+static void
+gf8v_d7_invsbox_key(uint8_t out[32], const uint8_t *iss_bit_keys,
+                    const uint8_t *delta, unsigned int lambda, unsigned int nb,
+                    const uint8_t *alpha8, uint8_t *tmp)
+{
+    uint8_t lin_bk[8 * 32], bk[8 * 32], bk2[8 * 32];
+    gf8v_apply_linear_map(lin_bk, iss_bit_keys, GF8_NORM_INV_AFFINE, nb);
+    memcpy(bk, lin_bk, (size_t)8 * nb);
+
+    uint8_t conj_K[8][32];
+    uint8_t cval = 0x05u; /* M^-1 * 0x63 */
+    for (unsigned int j = 0; j < 8; j++) {
+        gf8v_byte_combine(conj_K[j], bk, nb, lambda, alpha8);
+        uint8_t ec[32];
+        gf8v_norm_embed(ec, cval, lambda);
+        gf8v_gf_mul(tmp, ec, delta, lambda);
+        for (unsigned int t = 0; t < nb; t++)
+            conj_K[j][t] ^= tmp[t];
+        if (j != 7) {
+            gf8v_apply_linear_map(bk2, bk, GF8_NORM_SQ, nb);
+            memcpy(bk, bk2, (size_t)8 * nb);
+            cval = gf8v_norm_bytemap(GF8_NORM_SQ, cval);
+        }
+    }
+    /* product conj_K[1..7]. */
+    uint8_t prod[32];
+    memcpy(prod, conj_K[1], nb);
+    for (unsigned int j = 2; j < 8; j++) {
+        gf8v_gf_mul(tmp, prod, conj_K[j], lambda);
+        memcpy(prod, tmp, nb);
+    }
+    memcpy(out, prod, nb);
+}
+
+static int
+gf8v_accumulate_aes_d7_roundpair(gf8v_zk_hash_ctx *bctx,
+                                 const gf8_aes_d7_entry_t *e,
+                                 const gf8_wire_id *wires,
+                                 const uint8_t *bit_keys, const uint8_t *delta,
+                                 unsigned int lambda, unsigned int nb,
+                                 const uint8_t *alpha8, uint8_t *tmp1,
+                                 uint8_t *tmp2)
+{
+    unsigned int nst = e->nst;
+    if (nst != 16u)
+        return -1;
+    const gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
+    const gf8_wire_id *s_tilde = wires + e->wires_off + 1 * nst;
+    const gf8_wire_id *k_odd = wires + e->wires_off + 2 * nst;
+
+    uint8_t embC[9][32], emb2[32], emb3[32], d6[32], d7[32];
+    for (unsigned int k = 0; k < 9; k++)
+        gf8v_norm_embed(embC[k], GF8_NORM_AFFINE_C[k], lambda);
+    gf8v_norm_embed(emb2, 0x02, lambda);
+    gf8v_norm_embed(emb3, 0x03, lambda);
+    gf8v_gf_pow(d6, delta, 6u, lambda, nb);
+    gf8v_gf_pow(d7, delta, 7u, lambda, nb);
+
+    /* Forward SubBytes keys. */
+    uint8_t fwdk[16][32];
+    for (unsigned int i = 0; i < 16; i++)
+        gf8v_d7_sbox_key(fwdk[i], bit_keys + (size_t)state_in[i] * 8 * nb, d7,
+                         embC, lambda, nb, alpha8, tmp1);
+
+    /* ShiftRows + MixColumns -> stk[16][32]. */
+    uint8_t stk[16][32];
+    for (unsigned int col = 0; col < 4; col++) {
+        unsigned int o0 = 4 * col, o1 = o0 + 1, o2 = o0 + 2, o3 = o0 + 3;
+        const uint8_t *a0 = fwdk[GF8_NORM_SHIFTROWS[o0]];
+        const uint8_t *a1 = fwdk[GF8_NORM_SHIFTROWS[o1]];
+        const uint8_t *a2 = fwdk[GF8_NORM_SHIFTROWS[o2]];
+        const uint8_t *a3 = fwdk[GF8_NORM_SHIFTROWS[o3]];
+        const uint8_t *in[4] = {a0, a1, a2, a3};
+        /* rows of [2 3 1 1; 1 2 3 1; 1 1 2 3; 3 1 1 2]. */
+        static const unsigned int two_at[4] = {0, 1, 2, 3};
+        static const unsigned int three_at[4] = {1, 2, 3, 0};
+        unsigned int ones[4][2] = {{2, 3}, {3, 0}, {0, 1}, {1, 2}};
+        uint8_t *outp[4] = {stk[o0], stk[o1], stk[o2], stk[o3]};
+        for (unsigned int r = 0; r < 4; r++) {
+            memset(outp[r], 0, nb);
+            gf8v_gf_mul(tmp1, emb2, in[two_at[r]], lambda);
+            for (unsigned int t = 0; t < nb; t++)
+                outp[r][t] ^= tmp1[t];
+            gf8v_gf_mul(tmp1, emb3, in[three_at[r]], lambda);
+            for (unsigned int t = 0; t < nb; t++)
+                outp[r][t] ^= tmp1[t] ^ in[ones[r][0]][t] ^ in[ones[r][1]][t];
+        }
+    }
+
+    /* AddRoundKey: + K_k * delta^6. */
+    for (unsigned int i = 0; i < 16; i++) {
+        uint8_t Kk[32];
+        gf8v_byte_combine(Kk, bit_keys + (size_t)k_odd[i] * 8 * nb, nb, lambda,
+                          alpha8);
+        gf8v_gf_mul(tmp1, Kk, d6, lambda);
+        for (unsigned int t = 0; t < nb; t++)
+            stk[i][t] ^= tmp1[t];
+    }
+
+    /* Backward + match: G = b - st per byte. */
+    for (unsigned int i = 0; i < 16; i++) {
+        gf8_wire_id iss = s_tilde[GF8_NORM_INV_SHIFTROWS[i]];
+        uint8_t bk[32], G[32];
+        gf8v_d7_invsbox_key(bk, bit_keys + (size_t)iss * 8 * nb, delta, lambda,
+                            nb, alpha8, tmp1);
+        for (unsigned int t = 0; t < nb; t++)
+            G[t] = bk[t] ^ stk[i][t];
+        gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+    }
+    return 0;
+}
+
+/* =====================================================================
+ * Grostl degree-7 meet-in-the-middle round-pair gadget (verifier): scalar dual
+ * of gf8p_accumulate_grostl_d7_roundpair and Grostl sibling of
+ * gf8v_accumulate_aes_d7_roundpair.  Per state byte it pushes the single value
+ * G = b(delta) - st(delta) with Grostl's ShiftBytes / MixBytes linear layer and
+ * the public odd-round AddRoundConstant (emb(rc)*delta^7, no round key).  fwdk /
+ * stk are caller-owned scratch (nst keys each) because nst reaches 128.
+ * ===================================================================== */
+static int
+gf8v_accumulate_grostl_d7_roundpair(
+    gf8v_zk_hash_ctx *bctx, const gf8_grostl_d7_entry_t *e,
+    const gf8_wire_id *wires, const uint8_t *bit_keys, const uint8_t *delta,
+    unsigned int lambda, unsigned int nb, const uint8_t *alpha8, uint8_t *tmp1,
+    uint8_t *tmp2, uint8_t (*fwdk)[32], uint8_t (*stk)[32])
+{
+    unsigned int nst = e->nst, cols = e->cols;
+    if (nst == 0 || nst > GROSTL_NORM_MAX_STATE || cols == 0 ||
+        (unsigned int)(GROSTL_NORM_ROWS * cols) != nst)
+        return -1;
+    const gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
+    const gf8_wire_id *s_tilde = wires + e->wires_off + 1 * nst;
+
+    uint8_t fwd[GROSTL_NORM_MAX_STATE], inv[GROSTL_NORM_MAX_STATE];
+    uint8_t rc_odd[GROSTL_NORM_MAX_STATE];
+    grostl_norm_build_shift(cols, e->shift, fwd, inv);
+    grostl_norm_round_const(e->is_q, cols, e->odd_round, rc_odd);
+
+    uint8_t embC[9][32], embMul[8][32], d7p[32];
+    for (unsigned int k = 0; k < 9; k++)
+        gf8v_norm_embed(embC[k], GF8_NORM_AFFINE_C[k], lambda);
+    for (unsigned int m = 0; m < 8; m++)
+        gf8v_norm_embed(embMul[m], (uint8_t)m, lambda);
+    gf8v_gf_pow(d7p, delta, 7u, lambda, nb);
+
+    /* Forward SubBytes keys. */
+    for (unsigned int i = 0; i < nst; i++)
+        gf8v_d7_sbox_key(fwdk[i], bit_keys + (size_t)state_in[i] * 8 * nb, d7p,
+                         embC, lambda, nb, alpha8, tmp1);
+
+    /* ShiftBytes then MixBytes: stk[r+8col] = sum_j MIX[r][j]*fwdk[fwd[j+8col]].
+     */
+    for (unsigned int col = 0; col < cols; col++) {
+        for (unsigned int r = 0; r < GROSTL_NORM_ROWS; r++) {
+            uint8_t *o = stk[r + GROSTL_NORM_ROWS * col];
+            memset(o, 0, nb);
+            for (unsigned int j = 0; j < GROSTL_NORM_ROWS; j++) {
+                unsigned int src = fwd[j + GROSTL_NORM_ROWS * col];
+                gf8v_gf_mul(tmp1, embMul[GROSTL_NORM_MIX[r][j]], fwdk[src],
+                            lambda);
+                for (unsigned int m = 0; m < nb; m++)
+                    o[m] ^= tmp1[m];
+            }
+        }
+    }
+
+    /* Public odd-round AddRoundConstant: + emb(rc) * delta^7. */
+    for (unsigned int i = 0; i < nst; i++) {
+        uint8_t er[32];
+        gf8v_norm_embed(er, rc_odd[i], lambda);
+        gf8v_gf_mul(tmp1, er, d7p, lambda);
+        for (unsigned int m = 0; m < nb; m++)
+            stk[i][m] ^= tmp1[m];
+    }
+
+    /* Backward + match: G = b - st per byte. */
+    for (unsigned int i = 0; i < nst; i++) {
+        gf8_wire_id iss = s_tilde[inv[i]];
+        uint8_t bk[32], G[32];
+        gf8v_d7_invsbox_key(bk, bit_keys + (size_t)iss * 8 * nb, delta, lambda,
+                            nb, alpha8, tmp1);
+        for (unsigned int m = 0; m < nb; m++)
+            G[m] = bk[m] ^ stk[i][m];
+        gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+    }
+    return 0;
+}
+
+/* =====================================================================
  * Lever 1 demux tree, verifier (scalar) dual of gf8p_demux_fold.  Leaves are
  * E_i(delta); facbuf holds the 2 scalar factors per bit b as [b][line][32],
  * line 1 = key_b, line 0 = key_b ^ delta.  Folds R_i * E_i(delta) into G.
@@ -765,6 +1081,60 @@ gf8v_demux_fold(unsigned int depth, unsigned int w, uint32_t prefix,
     }
 }
 
+/* Set up the factor line per bit for index k into facbuf (gf8 verifier form). */
+static void
+gf8v_syn_setup_facbuf(uint8_t *facbuf, const gf8_wire_id *idx, uint32_t k,
+                      unsigned int w, const uint8_t *bit_keys,
+                      const uint8_t *delta, unsigned int nb,
+                      unsigned int lambda, const uint8_t *alpha8)
+{
+    for (unsigned int b = 0; b < w; b++) {
+        uint8_t *l1 = facbuf + ((size_t)(b * 2u + 1u)) * 32u;
+        uint8_t *l0 = facbuf + ((size_t)(b * 2u + 0u)) * 32u;
+
+        gf8v_byte_combine(l1,
+                          bit_keys + (size_t)idx[(size_t)k * w + b] * 8 * nb,
+                          nb, lambda, alpha8);
+        for (unsigned int m = 0; m < nb; m++)
+            l0[m] = (uint8_t)(l1[m] ^ delta[m]);
+    }
+}
+
+/* Shared read-only inputs for the threaded gf8 verifier syndrome t-loop. */
+struct gf8v_syn_shared {
+    const uint8_t *bit_keys;
+    const uint8_t *delta;
+    const uint8_t *alpha8;
+    const uint8_t *R;
+    const gf8_wire_id *idx;
+    unsigned int w, lambda, nb;
+    uint32_t n;
+    size_t fac_stride;
+    uint8_t *facbufs; /* W * fac_stride */
+    uint8_t *Gs;      /* W * 32 partial scalar G */
+    const size_t *koffs;
+};
+
+static int
+gf8v_syn_fold_job(size_t b, void *ud)
+{
+    const struct gf8v_syn_shared *sh = ud;
+    unsigned int w = sh->w, nb = sh->nb, lambda = sh->lambda;
+    uint8_t *facbuf = sh->facbufs + b * sh->fac_stride;
+    uint8_t *G = sh->Gs + b * 32u;
+    uint8_t node1[32], tmp[32];
+
+    memset(node1, 0, nb);
+    node1[0] = 0x01;
+    for (size_t k = sh->koffs[b]; k < sh->koffs[b + 1]; k++) {
+        gf8v_syn_setup_facbuf(facbuf, sh->idx, (uint32_t)k, w, sh->bit_keys,
+                              sh->delta, nb, lambda, sh->alpha8);
+        gf8v_demux_fold(0, w, 0, facbuf, node1, sh->R, sh->n, lambda, nb, G,
+                        tmp);
+    }
+    return 0;
+}
+
 /* =====================================================================
  * Syndrome constraint: Horner/circulant COLLAPSED verifier (dual of
  * gf8p_accumulate_syndrome).  Evaluate the single folded constraint at delta
@@ -781,7 +1151,7 @@ gf8v_accumulate_syndrome(gf8v_zk_hash_ctx *bctx, const gf8_syndrome_entry_t *sy,
                          const gf8_wire_id *sbits, const uint8_t *bit_keys,
                          const uint8_t *delta, unsigned int lambda,
                          unsigned int nb, const uint8_t *alpha8, uint8_t *tmp1,
-                         uint8_t *tmp2)
+                         uint8_t *tmp2, struct ichor_pool *pool)
 {
     unsigned int w = sy->idx_bits;
     uint32_t p = sy->p;
@@ -838,21 +1208,72 @@ gf8v_accumulate_syndrome(gf8v_zk_hash_ctx *bctx, const gf8_syndrome_entry_t *sy,
 
     uint8_t G[32];
     memset(G, 0, nb);
-    uint8_t node1[32];
-    memset(node1, 0, nb);
-    node1[0] = 0x01;
-    for (uint32_t k = 0; k < sy->t; k++) {
-        /* factor line 1 = key_b, line 0 = key_b ^ delta (MSB-first by depth). */
-        for (unsigned int b = 0; b < w; b++) {
-            uint8_t *l1 = facbuf + ((size_t)(b * 2u + 1u)) * 32u;
-            uint8_t *l0 = facbuf + ((size_t)(b * 2u + 0u)) * 32u;
-            gf8v_byte_combine(
-                l1, bit_keys + (size_t)idx[(size_t)k * w + b] * 8 * nb, nb,
-                lambda, alpha8);
-            for (unsigned int m = 0; m < nb; m++)
-                l0[m] = (uint8_t)(l1[m] ^ delta[m]);
+
+    size_t fac_stride = (size_t)w * 2u * 32u;
+    unsigned int W = (pool && sy->t > 1u) ? ichor_pool_size(pool) : 1u;
+    if ((uint32_t)W > sy->t)
+        W = (unsigned int)sy->t;
+
+    if (W <= 1u) {
+        uint8_t node1[32], tmp[32];
+        memset(node1, 0, nb);
+        node1[0] = 0x01;
+        for (uint32_t k = 0; k < sy->t; k++) {
+            gf8v_syn_setup_facbuf(facbuf, idx, k, w, bit_keys, delta, nb,
+                                  lambda, alpha8);
+            gf8v_demux_fold(0, w, 0, facbuf, node1, R, n, lambda, nb, G, tmp);
         }
-        gf8v_demux_fold(0, w, 0, facbuf, node1, R, n, lambda, nb, G, tmp1);
+    } else {
+        uint8_t *facbufs = calloc(W, fac_stride);
+        uint8_t *Gs = calloc(W, 32u);
+        size_t *koffs = calloc((size_t)W + 1u, sizeof(*koffs));
+        struct gf8v_syn_shared sh;
+
+        if (!facbufs || !Gs || !koffs) {
+            free(facbufs);
+            free(Gs);
+            free(koffs);
+            free(pow_s);
+            free(R);
+            free(facbuf);
+            return -1;
+        }
+        for (unsigned int b = 0; b <= W; b++)
+            koffs[b] = (size_t)sy->t * b / W;
+        sh.bit_keys = bit_keys;
+        sh.delta = delta;
+        sh.alpha8 = alpha8;
+        sh.R = R;
+        sh.idx = idx;
+        sh.w = w;
+        sh.lambda = lambda;
+        sh.nb = nb;
+        sh.n = n;
+        sh.fac_stride = fac_stride;
+        sh.facbufs = facbufs;
+        sh.Gs = Gs;
+        sh.koffs = koffs;
+
+        if (ichor_pool_parallel_for(pool, W, gf8v_syn_fold_job, &sh) != 0) {
+            voleith_secure_zero(facbufs, (size_t)W * fac_stride);
+            voleith_secure_zero(Gs, (size_t)W * 32u);
+            free(facbufs);
+            free(Gs);
+            free(koffs);
+            free(pow_s);
+            free(R);
+            free(facbuf);
+            return -1;
+        }
+        for (unsigned int b = 0; b < W; b++)
+            for (unsigned int m = 0; m < nb; m++)
+                G[m] ^= Gs[(size_t)b * 32u + m];
+
+        voleith_secure_zero(facbufs, (size_t)W * fac_stride);
+        voleith_secure_zero(Gs, (size_t)W * 32u);
+        free(facbufs);
+        free(Gs);
+        free(koffs);
     }
 
     /* Public term: G += delta^(w-1) * sum_j s^j * key_{s_j}. */
@@ -1230,13 +1651,17 @@ typedef struct {
     uint8_t tmp1[32], tmp2[32];
 } gf8v_accum_scratch_t;
 
-/* One MUL gate check (output wire w, inputs e->a, e->b): byte-identical to the
- * inline Step-2 MUL body. */
+/* One MUL gate check (output wire w, inputs e->a, e->b): the mirror of the
+ * prover's gf8p_accumulate_mul, evaluated at the verifier's keys.
+ *
+ * value-form (zero_form == 0): contrib = key_a*key_b + key_c.
+ * v3 zero-form (zero_form != 0): the committed output is folded up one degree,
+ * contrib = key_a*key_b + Delta*key_c (so the degree-d zero error is dropped). */
 static void
 gf8v_accumulate_mul(gf8v_zk_hash_ctx *bctx, const gf8_wire_entry_t *e,
                     gf8_wire_id w, const uint8_t *bit_keys, unsigned int lambda,
-                    unsigned int nb, const uint8_t *alpha8,
-                    gf8v_accum_scratch_t *sc)
+                    unsigned int nb, const uint8_t *alpha8, int zero_form,
+                    const uint8_t *delta, gf8v_accum_scratch_t *sc)
 {
     gf8v_byte_combine(sc->key_a, bit_keys + (size_t)e->a * 8 * nb, nb, lambda,
                       alpha8);
@@ -1245,8 +1670,14 @@ gf8v_accumulate_mul(gf8v_zk_hash_ctx *bctx, const gf8_wire_entry_t *e,
     gf8v_byte_combine(sc->key_c, bit_keys + (size_t)w * 8 * nb, nb, lambda,
                       alpha8);
     gf8v_gf_mul(sc->prod, sc->key_a, sc->key_b, lambda);
-    for (unsigned int k = 0; k < nb; k++)
-        sc->contrib[k] = sc->prod[k] ^ sc->key_c[k];
+    if (zero_form) {
+        gf8v_gf_mul(sc->dsq, delta, sc->key_c, lambda); /* Delta * key_c */
+        for (unsigned int k = 0; k < nb; k++)
+            sc->contrib[k] = sc->prod[k] ^ sc->dsq[k];
+    } else {
+        for (unsigned int k = 0; k < nb; k++)
+            sc->contrib[k] = sc->prod[k] ^ sc->key_c[k];
+    }
     gf8v_zk_hash_update(bctx, sc->contrib, sc->tmp1, sc->tmp2);
 }
 
@@ -1257,7 +1688,8 @@ gf8v_accumulate_constraint(gf8v_zk_hash_ctx *bctx,
                            const gf8_constraint_entry_t *c,
                            const uint8_t *bit_keys, const uint8_t *delta,
                            unsigned int lambda, unsigned int nb,
-                           const uint8_t *alpha8, gf8v_accum_scratch_t *sc)
+                           const uint8_t *alpha8, int zero_form,
+                           gf8v_accum_scratch_t *sc)
 {
     switch (c->kind) {
     case GF8_CONSTRAINT_PRODUCT:
@@ -1268,8 +1700,15 @@ gf8v_accumulate_constraint(gf8v_zk_hash_ctx *bctx,
         gf8v_byte_combine(sc->key_c, bit_keys + (size_t)c->c * 8 * nb, nb,
                           lambda, alpha8);
         gf8v_gf_mul(sc->prod, sc->key_a, sc->key_b, lambda);
-        for (unsigned int k = 0; k < nb; k++)
-            sc->contrib[k] = sc->prod[k] ^ sc->key_c[k];
+        if (zero_form) {
+            /* v3 zero-form: key_a*key_b + Delta*key_c (output up one degree). */
+            gf8v_gf_mul(sc->dsq, delta, sc->key_c, lambda);
+            for (unsigned int k = 0; k < nb; k++)
+                sc->contrib[k] = sc->prod[k] ^ sc->dsq[k];
+        } else {
+            for (unsigned int k = 0; k < nb; k++)
+                sc->contrib[k] = sc->prod[k] ^ sc->key_c[k];
+        }
         gf8v_zk_hash_update(bctx, sc->contrib, sc->tmp1, sc->tmp2);
         break;
     case GF8_CONSTRAINT_PRODUCT3:
@@ -1322,16 +1761,26 @@ typedef struct {
     const gf8_wire_id *norm_wires;
     const gf8_grostl_norm_entry_t *gnorms;
     const gf8_wire_id *gn_wires;
+    const gf8_d7_entry_t *d7s;
+    const gf8_wire_id *d7_wires;
+    const gf8_aes_d7_entry_t *aes_d7s;
+    const gf8_wire_id *aes_d7_wires;
+    const gf8_grostl_d7_entry_t *gd7s;
+    const gf8_wire_id *gd7_wires;
     const size_t *offs;        /* W+1 partition offsets into [0, n_items)  */
     gf8v_zk_hash_ctx *hashers; /* W per-block local contexts               */
     gf8v_accum_scratch_t *scr; /* W per-block scratch                      */
     uint8_t (*gstb)[32];       /* W * gstb_stride, or NULL if no Grostl    */
     uint8_t (*gsrb)[32];       /* W * gsrb_stride, or NULL if no Grostl    */
+    uint8_t (*gd7fk)[32];      /* W * gd7_stride, or NULL if no Grostl d7  */
+    uint8_t (*gd7sk)[32];      /* W * gd7_stride, or NULL if no Grostl d7  */
     size_t gstb_stride;        /* 2 * GROSTL_NORM_MAX_STATE                */
     size_t gsrb_stride;        /* GROSTL_NORM_MAX_STATE                    */
-    size_t c0, c1, c2, c3, c4; /* cumulative segment bounds                */
+    size_t gd7_stride;         /* GROSTL_NORM_MAX_STATE                    */
+    size_t c0, c1, c2, c3, c4, c5, c6, c7; /* cumulative segment bounds    */
     unsigned int lambda, nb;
     int syn_ref_mode;
+    int zero_form; /* v3: MUL/PRODUCT fold output up one degree (dzk+3) */
 } gf8v_accum_shared_t;
 
 /* Hash one contiguous [g0, g1) sub-range of the canonical item stream into the
@@ -1349,24 +1798,27 @@ gf8v_qs_accum_range(const gf8v_accum_shared_t *sh, size_t blk, size_t g0,
         if (g < sh->c0) {
             gf8_wire_id w = sh->mul_ids[g];
             gf8v_accumulate_mul(h, &sh->wires[w], w, sh->bit_keys, lambda, nb,
-                                sh->alpha8, sc);
+                                sh->alpha8, sh->zero_form, sh->delta, sc);
         } else if (g < sh->c1) {
             gf8v_accumulate_constraint(h, &sh->constraints[g - sh->c0],
                                        sh->bit_keys, sh->delta, lambda, nb,
-                                       sh->alpha8, sc);
+                                       sh->alpha8, sh->zero_form, sc);
         } else if (g < sh->c2) {
             const gf8_lt_entry_t *lt = &sh->lts[g - sh->c1];
             gf8v_accumulate_lt(h, lt, sh->lt_bits + lt->bits_off, sh->bit_keys,
                                sh->delta, lambda, nb, sh->alpha8, t1, t2);
         } else if (g < sh->c3) {
             const gf8_syndrome_entry_t *sy = &sh->syn[g - sh->c2];
+            /* No pool here: serial path only (the parallel phases exclude the
+             * syndrome segment; qs verify threads syndrome as a separate
+             * top-level phase). */
             int rc = sh->syn_ref_mode
                          ? gf8v_accumulate_syndrome_ref(
                                h, sy, sh->syn_bits, sh->bit_keys, sh->delta,
                                lambda, nb, sh->alpha8, t1, t2)
                          : gf8v_accumulate_syndrome(
                                h, sy, sh->syn_bits, sh->bit_keys, sh->delta,
-                               lambda, nb, sh->alpha8, t1, t2);
+                               lambda, nb, sh->alpha8, t1, t2, NULL);
             if (rc != 0)
                 return -1;
         } else if (g < sh->c4) {
@@ -1374,12 +1826,29 @@ gf8v_qs_accum_range(const gf8v_accum_shared_t *sh, size_t blk, size_t g0,
                     h, &sh->norms[g - sh->c3], sh->norm_wires, sh->bit_keys,
                     sh->delta, lambda, nb, sh->alpha8, t1, t2) != 0)
                 return -1;
-        } else {
+        } else if (g < sh->c5) {
             uint8_t(*gstb)[32] = sh->gstb + blk * sh->gstb_stride;
             uint8_t(*gsrb)[32] = sh->gsrb + blk * sh->gsrb_stride;
             if (gf8v_accumulate_grostl_norm(
                     h, &sh->gnorms[g - sh->c4], sh->gn_wires, sh->bit_keys,
                     sh->delta, lambda, nb, sh->alpha8, t1, t2, gstb, gsrb) != 0)
+                return -1;
+        } else if (g < sh->c6) {
+            if (gf8v_accumulate_d7(h, &sh->d7s[g - sh->c5], sh->d7_wires,
+                                   sh->bit_keys, sh->delta, lambda, nb,
+                                   sh->alpha8, t1, t2) != 0)
+                return -1;
+        } else if (g < sh->c7) {
+            if (gf8v_accumulate_aes_d7_roundpair(
+                    h, &sh->aes_d7s[g - sh->c6], sh->aes_d7_wires, sh->bit_keys,
+                    sh->delta, lambda, nb, sh->alpha8, t1, t2) != 0)
+                return -1;
+        } else {
+            uint8_t(*fwdk)[32] = sh->gd7fk + blk * sh->gd7_stride;
+            uint8_t(*stk)[32] = sh->gd7sk + blk * sh->gd7_stride;
+            if (gf8v_accumulate_grostl_d7_roundpair(
+                    h, &sh->gd7s[g - sh->c7], sh->gd7_wires, sh->bit_keys,
+                    sh->delta, lambda, nb, sh->alpha8, t1, t2, fwdk, stk) != 0)
                 return -1;
         }
     }
@@ -1394,18 +1863,97 @@ gf8v_qs_accum_job(size_t blk, void *ud)
     return gf8v_qs_accum_range(sh, blk, sh->offs[blk], sh->offs[blk + 1]);
 }
 
+/* Per-item relative weight for the partition (balance only). */
+static unsigned int
+gf8v_item_weight(const gf8v_accum_shared_t *sh, size_t g)
+{
+    return (g < sh->c2)   ? 1u
+           : (g < sh->c3) ? 8u
+           : (g < sh->c6) ? 16u
+           : (g < sh->c7) ? 256u
+                          : 1024u;
+}
+
+/*
+ * One verify accumulate phase over [lo, hi): weighted partition into W blocks,
+ * accumulate each into its own context on the pool, then fold (stream order,
+ * H = H*s^{n_b} + H_b) into master.  Dual of gf8p_accum_phase; runs the light
+ * groups around the syndrome segment.  Returns 0 or the pool error.
+ */
+static int
+gf8v_accum_phase(gf8v_accum_shared_t *sh, struct ichor_pool *pool, size_t lo,
+                 size_t hi, size_t W, size_t *offs, gf8v_zk_hash_ctx *hashers,
+                 gf8v_zk_hash_ctx *master, const uint8_t *chall_2,
+                 unsigned int lambda, unsigned int nb)
+{
+    uint8_t tmp1[32], tmp2[32], spow[32], tpow[32];
+    uint64_t total = 0, cw = 0;
+    size_t b = 1;
+    int perr;
+
+    if (hi <= lo)
+        return 0;
+
+    offs[0] = lo;
+    offs[W] = hi;
+    for (size_t g = lo; g < hi; g++)
+        total += gf8v_item_weight(sh, g);
+    for (size_t g = lo; g < hi && b < W; g++) {
+        cw += gf8v_item_weight(sh, g);
+        while (b < W && cw * (uint64_t)W >= (uint64_t)b * total) {
+            offs[b] = g + 1;
+            b++;
+        }
+    }
+    while (b < W) {
+        offs[b] = hi;
+        b++;
+    }
+
+    for (size_t bb = 0; bb < W; bb++)
+        gf8v_zk_hash_init(&hashers[bb], chall_2, lambda);
+    sh->offs = offs;
+    sh->hashers = hashers;
+
+    perr = (W <= 1) ? gf8v_qs_accum_range(sh, 0, lo, hi)
+                    : ichor_pool_parallel_for(pool, W, gf8v_qs_accum_job, sh);
+    if (perr != 0)
+        return perr;
+
+    for (size_t bb = 0; bb < W; bb++) {
+        gf8v_zk_hash_ctx *hb = &hashers[bb];
+        gf8v_gf_pow(spow, master->s, hb->n_upd, lambda, nb);
+        gf8v_gf_pow(tpow, master->t, hb->n_upd, lambda, nb);
+        gf8v_gf_mul(tmp1, master->h0, spow, lambda);
+        for (unsigned int k = 0; k < nb; k++)
+            master->h0[k] = tmp1[k] ^ hb->h0[k];
+        gf8v_gf_mul(tmp2, master->h1, tpow, lambda);
+        for (unsigned int k = 0; k < nb; k++)
+            master->h1[k] = tmp2[k] ^ hb->h1[k];
+    }
+    voleith_secure_zero(spow, sizeof(spow));
+    voleith_secure_zero(tpow, sizeof(tpow));
+    return 0;
+}
+
 /* =====================================================================
  * Main verifier
  * ===================================================================== */
 
-int
-voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
-                         const uint8_t *instance, unsigned int lambda,
-                         const uint8_t **Q, const uint8_t *d,
-                         const uint8_t *delta, const uint8_t *chall_2,
-                         const uint8_t *const *a_in, uint8_t *a0_tilde_out,
-                         struct ichor_pool *pool)
+static int
+gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
+                   const uint8_t *instance, unsigned int lambda,
+                   const uint8_t **Q, const uint8_t *d, const uint8_t *qbar,
+                   const uint8_t *delta, const uint8_t *chall_2,
+                   const uint8_t *const *a_in, uint8_t *a0_tilde_out,
+                   struct ichor_pool *pool)
 {
+    /* v3 (FAEST CRT): qbar are the nmask CRT mask q-shares from
+     * VOLEReconstruct; non-NULL selects the v3 path (bit-ness constraints +
+     * q_star sourced from the CRT masks instead of the Q correction columns).
+     * v2 passes NULL and is byte-identical to before. */
+    const int v3 = (qbar != NULL);
+
     if (!circuit || !Q || !d || !delta || !chall_2 || !a_in || !a0_tilde_out)
         return -1;
     if (voleith_gf8_circuit_instance_count(circuit) > 0 && !instance)
@@ -1413,13 +1961,18 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
     if (lambda != 128 && lambda != 192 && lambda != 256)
         return -1;
 
-    /* Opening count d = max constraint degree (2 today; opener raises it).
-     * a_in[i] = coefficient a_i for i = 1..deg (a_in[0] unused).  Validate
-     * before any allocation so a null buffer returns directly. */
+    /* deg = max constraint degree d (2 today; opener raises it).  It drives the
+     * degree-lifting (bit-ness Delta^(d-2), correction-region size) and MUST
+     * stay the true circuit degree.  open_deg is the opening count: v2
+     * (value-form) opens a_1..a_d, while v3 (zero-form, dzk+3) drops the
+     * degree-d zero error and opens only a_1..a_{d-1}.  open_deg drives the
+     * q_star mask count, the Step-5 recombination, and the a_in presence check
+     * (a_in[0] unused). */
     unsigned int deg = voleith_gf8_circuit_qs_degree(circuit);
     if (deg > VOLEITH_QS_D_MAX)
         return -1;
-    for (unsigned int i = 1; i <= deg; i++)
+    unsigned int open_deg = (v3 && deg > 0) ? deg - 1u : deg;
+    for (unsigned int i = 1; i <= open_deg; i++)
         if (!a_in[i])
             return -1;
 
@@ -1502,7 +2055,9 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
      * ell*8 + deg*lambda); scales with the opening degree (was d=2 only). */
     if (ell > (SIZE_MAX - (size_t)deg * lambda) / 8u)
         return -1;
-    size_t n_bit_cols = ell * 8u + (size_t)deg * lambda;
+    /* v3 sources the masks from qbar, so Q carries only the ell*8 witness+mul
+     * bit-columns (no correction region). */
+    size_t n_bit_cols = ell * 8u + (v3 ? 0u : (size_t)deg * lambda);
 
     bit_keys = calloc(n_wires, (size_t)8 * nb);
     if (!bit_keys)
@@ -1514,9 +2069,20 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
     if (!wire_pub)
         goto oom;
 
-    Q_T = gf8v_transpose_matrix(Q, lambda, nb, n_bit_cols, pool);
-    if (!Q_T)
-        goto oom;
+    /* v2 receives Q as lambda VOLE rows and transposes; v3 receives Q already
+     * in the Q_T-column orientation (ell*8 pointers, each the CRT-lifted
+     * lambda-bit q-tag of one committed bit), so gather instead of transpose. */
+    if (v3) {
+        Q_T = calloc(n_bit_cols, nb);
+        if (!Q_T)
+            goto oom;
+        for (size_t c = 0; c < n_bit_cols; c++)
+            memcpy(Q_T + c * nb, Q[c], nb);
+    } else {
+        Q_T = gf8v_transpose_matrix(Q, lambda, nb, n_bit_cols, pool);
+        if (!Q_T)
+            goto oom;
+    }
 
     /* Precompute α_8 in GF(2^λ) */
     uint8_t alpha8[32] = {0};
@@ -1656,6 +2222,31 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
     gf8v_zk_hash_ctx bctx;
     gf8v_zk_hash_init(&bctx, chall_2, lambda);
 
+    /* v3 FAEST (spec Figs 7.18/7.19): prepend the ell*8 committed-bit bit-ness
+     * constraints, evaluated at delta, into the master bctx before the OWF
+     * constraints (mirror of the prover's prepend).  The verifier's commitment
+     * value of committed bit j = s*8+i is Q_T column j plus delta if the sent
+     * correction bit (d[s]>>i)&1 is set; gamma_z =
+     * voleith_qs_bitness_verify(gamma_w, delta, deg). */
+    if (v3) {
+        uint8_t gw[32], gz[32];
+
+        for (size_t s = 0; s < ell; s++) {
+            for (unsigned int i = 0; i < 8u; i++) {
+                size_t j = s * 8u + i;
+
+                memcpy(gw, Q_T + j * nb, nb);
+                if ((d[s] >> i) & 1u)
+                    for (unsigned int k = 0; k < nb; k++)
+                        gw[k] ^= delta[k];
+                voleith_qs_bitness_verify(gz, gw, delta, deg, lambda);
+                gf8v_zk_hash_update(&bctx, gz, tmp1, tmp2);
+            }
+        }
+        voleith_secure_zero(gw, sizeof(gw));
+        voleith_secure_zero(gz, sizeof(gz));
+    }
+
     /*
      * Step 2: accumulate every gate / constraint into zk_hash as a segmented
      * reduction (T3.4b, the verifier twin of the prover's T3.1).  Gather the
@@ -1685,6 +2276,21 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
             n_gn ? voleith_gf8_circuit_grostl_norm_constraints(circuit) : NULL;
         const gf8_wire_id *gn_wires =
             n_gn ? voleith_gf8_circuit_grostl_norm_wires(circuit) : NULL;
+        size_t n_d7 = voleith_gf8_circuit_d7_count(circuit);
+        const gf8_d7_entry_t *d7s =
+            n_d7 ? voleith_gf8_circuit_d7_constraints(circuit) : NULL;
+        const gf8_wire_id *d7_wires =
+            n_d7 ? voleith_gf8_circuit_d7_wires(circuit) : NULL;
+        size_t n_aes_d7 = voleith_gf8_circuit_aes_d7_count(circuit);
+        const gf8_aes_d7_entry_t *aes_d7s =
+            n_aes_d7 ? voleith_gf8_circuit_aes_d7_constraints(circuit) : NULL;
+        const gf8_wire_id *aes_d7_wires =
+            n_aes_d7 ? voleith_gf8_circuit_aes_d7_wires(circuit) : NULL;
+        size_t n_gd7 = voleith_gf8_circuit_grostl_d7_count(circuit);
+        const gf8_grostl_d7_entry_t *gd7s =
+            n_gd7 ? voleith_gf8_circuit_grostl_d7_constraints(circuit) : NULL;
+        const gf8_wire_id *gd7_wires =
+            n_gd7 ? voleith_gf8_circuit_grostl_d7_wires(circuit) : NULL;
 
         /* INFO-3 defense in depth: reject a zero / over-wide LT or syndrome and
          * out-of-range bit references at the untrusted-input boundary, before
@@ -1728,7 +2334,10 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
         size_t c2 = c1 + n_lt;
         size_t c3 = c2 + n_syn;
         size_t c4 = c3 + n_norm;
-        size_t n_items = c4 + n_gn;
+        size_t c5 = c4 + n_gn;
+        size_t c6 = c5 + n_d7;
+        size_t c7 = c6 + n_aes_d7;
+        size_t n_items = c7 + n_gd7;
 
         /* One block per worker, capped at the item count; a null / size<=1 pool
          * runs a single serial block (the bit-identical reference). */
@@ -1746,19 +2355,29 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
         gf8v_accum_scratch_t *scr = calloc(W, sizeof(*scr));
         size_t gstb_stride = (size_t)2 * GROSTL_NORM_MAX_STATE;
         size_t gsrb_stride = GROSTL_NORM_MAX_STATE;
+        size_t gd7_stride = GROSTL_NORM_MAX_STATE;
         uint8_t(*gstb)[32] = NULL;
         uint8_t(*gsrb)[32] = NULL;
+        uint8_t(*gd7fk)[32] = NULL;
+        uint8_t(*gd7sk)[32] = NULL;
         if (n_gn > 0) {
             gstb = calloc(W * gstb_stride, sizeof(*gstb));
             gsrb = calloc(W * gsrb_stride, sizeof(*gsrb));
         }
-        if (!offs || !hashers || !scr || (n_gn > 0 && (!gstb || !gsrb))) {
+        if (n_gd7 > 0) {
+            gd7fk = calloc(W * gd7_stride, sizeof(*gd7fk));
+            gd7sk = calloc(W * gd7_stride, sizeof(*gd7sk));
+        }
+        if (!offs || !hashers || !scr || (n_gn > 0 && (!gstb || !gsrb)) ||
+            (n_gd7 > 0 && (!gd7fk || !gd7sk))) {
             free(mul_ids);
             free(offs);
             free(hashers);
             free(scr);
             free(gstb);
             free(gsrb);
+            free(gd7fk);
+            free(gd7sk);
             goto oom;
         }
 
@@ -1771,11 +2390,17 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
         offs[W] = n_items;
         if (W > 1) {
             uint64_t total_w = (uint64_t)c2 + (uint64_t)n_syn * 8u +
-                               (uint64_t)(n_norm + n_gn) * 16u;
+                               (uint64_t)(n_norm + n_gn + n_d7) * 16u +
+                               (uint64_t)n_aes_d7 * 256u +
+                               (uint64_t)n_gd7 * 1024u;
             uint64_t cw = 0;
             size_t b = 1;
             for (size_t g = 0; g < n_items && b < W; g++) {
-                unsigned int wt = (g < c2) ? 1u : (g < c3) ? 8u : 16u;
+                unsigned int wt = (g < c2)   ? 1u
+                                  : (g < c3) ? 8u
+                                  : (g < c6) ? 16u
+                                  : (g < c7) ? 256u
+                                             : 1024u;
                 cw += wt;
                 while (b < W && cw * (uint64_t)W >= (uint64_t)b * total_w) {
                     offs[b] = g + 1;
@@ -1807,42 +2432,77 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
         sh.norm_wires = norm_wires;
         sh.gnorms = gnorms;
         sh.gn_wires = gn_wires;
+        sh.d7s = d7s;
+        sh.d7_wires = d7_wires;
+        sh.aes_d7s = aes_d7s;
+        sh.aes_d7_wires = aes_d7_wires;
+        sh.gd7s = gd7s;
+        sh.gd7_wires = gd7_wires;
         sh.offs = offs;
         sh.hashers = hashers;
         sh.scr = scr;
         sh.gstb = gstb;
         sh.gsrb = gsrb;
+        sh.gd7fk = gd7fk;
+        sh.gd7sk = gd7sk;
         sh.gstb_stride = gstb_stride;
         sh.gsrb_stride = gsrb_stride;
+        sh.gd7_stride = gd7_stride;
         sh.c0 = c0;
         sh.c1 = c1;
         sh.c2 = c2;
         sh.c3 = c3;
         sh.c4 = c4;
+        sh.c5 = c5;
+        sh.c6 = c6;
+        sh.c7 = c7;
         sh.lambda = lambda;
         sh.nb = nb;
         sh.syn_ref_mode = voleith_gf8_syndrome_ref_mode;
+        sh.zero_form = v3;
 
         int perr;
-        if (W <= 1)
-            perr = gf8v_qs_accum_range(&sh, 0, 0, n_items);
-        else
-            perr = ichor_pool_parallel_for(pool, W, gf8v_qs_accum_job, &sh);
+        if (W > 1 && n_syn > 0) {
+            /* Three-phase (opener): light groups [0, c2), then the syndrome
+             * segment [c2, c3) as a separate top-level pooled phase (its
+             * t-index loop threads internally), then [c3, n_items).  Mirror of
+             * the prover; verdict byte-identical to serial. */
+            perr = gf8v_accum_phase(&sh, pool, 0, c2, W, offs, hashers, &bctx,
+                                    chall_2, lambda, nb);
+            for (size_t e = c2; perr == 0 && e < c3; e++) {
+                const gf8_syndrome_entry_t *sy = &sh.syn[e - c2];
+                perr = sh.syn_ref_mode
+                           ? gf8v_accumulate_syndrome_ref(
+                                 &bctx, sy, sh.syn_bits, sh.bit_keys, sh.delta,
+                                 lambda, nb, sh.alpha8, tmp1, tmp2)
+                           : gf8v_accumulate_syndrome(
+                                 &bctx, sy, sh.syn_bits, sh.bit_keys, sh.delta,
+                                 lambda, nb, sh.alpha8, tmp1, tmp2, pool);
+            }
+            if (perr == 0)
+                perr = gf8v_accum_phase(&sh, pool, c3, n_items, W, offs,
+                                        hashers, &bctx, chall_2, lambda, nb);
+        } else {
+            if (W <= 1)
+                perr = gf8v_qs_accum_range(&sh, 0, 0, n_items);
+            else
+                perr = ichor_pool_parallel_for(pool, W, gf8v_qs_accum_job, &sh);
 
-        if (perr == 0) {
-            /* Fold the blocks into bctx (its h0/h1 start zero) in canonical
-             * order: H = H*s^{n_upd_b} + H_b (t-stream with t^{n_upd_b}). */
-            uint8_t spow[32], tpow[32];
-            for (size_t b = 0; b < W; b++) {
-                gf8v_zk_hash_ctx *hb = &hashers[b];
-                gf8v_gf_pow(spow, bctx.s, hb->n_upd, lambda, nb);
-                gf8v_gf_pow(tpow, bctx.t, hb->n_upd, lambda, nb);
-                gf8v_gf_mul(tmp1, bctx.h0, spow, lambda);
-                for (unsigned int k = 0; k < nb; k++)
-                    bctx.h0[k] = tmp1[k] ^ hb->h0[k];
-                gf8v_gf_mul(tmp2, bctx.h1, tpow, lambda);
-                for (unsigned int k = 0; k < nb; k++)
-                    bctx.h1[k] = tmp2[k] ^ hb->h1[k];
+            if (perr == 0) {
+                /* Fold the blocks into bctx (its h0/h1 start zero) in canonical
+                 * order: H = H*s^{n_upd_b} + H_b (t-stream with t^{n_upd_b}). */
+                uint8_t spow[32], tpow[32];
+                for (size_t b = 0; b < W; b++) {
+                    gf8v_zk_hash_ctx *hb = &hashers[b];
+                    gf8v_gf_pow(spow, bctx.s, hb->n_upd, lambda, nb);
+                    gf8v_gf_pow(tpow, bctx.t, hb->n_upd, lambda, nb);
+                    gf8v_gf_mul(tmp1, bctx.h0, spow, lambda);
+                    for (unsigned int k = 0; k < nb; k++)
+                        bctx.h0[k] = tmp1[k] ^ hb->h0[k];
+                    gf8v_gf_mul(tmp2, bctx.h1, tpow, lambda);
+                    for (unsigned int k = 0; k < nb; k++)
+                        bctx.h1[k] = tmp2[k] ^ hb->h1[k];
+                }
             }
         }
 
@@ -1851,6 +2511,10 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
          * before free. */
         if (gstb)
             voleith_secure_zero(gstb, W * gstb_stride * sizeof(*gstb));
+        if (gd7fk)
+            voleith_secure_zero(gd7fk, W * gd7_stride * sizeof(*gd7fk));
+        if (gd7sk)
+            voleith_secure_zero(gd7sk, W * gd7_stride * sizeof(*gd7sk));
         voleith_secure_zero(hashers, W * sizeof(*hashers));
         voleith_secure_zero(scr, W * sizeof(*scr));
         free(mul_ids);
@@ -1859,6 +2523,8 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
         free(scr);
         free(gstb);
         free(gsrb);
+        free(gd7fk);
+        free(gd7sk);
         if (perr != 0)
             goto oom;
     }
@@ -1868,22 +2534,32 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
      * 11, verifier side): q_star = sum_{j=0..d-1} delta^j * q_star_j, block j
      * at corr_start + j*lambda.  At d=2: q_star_0 + delta * q_star_1.
      * ------------------------------------------------------------------ */
-    /* deg (opening count) was derived from qs_degree at entry. */
+    /* open_deg (opening count) was derived from qs_degree at entry: d for v2,
+     * d-1 for v3 (the degree-d zero error is dropped). */
     uint8_t q_star[32];
     {
         uint8_t q_star_j[32], delta_pow[32], term[32];
         size_t corr_start = ell * 8;
 
-        gf8v_sum_poly_cols(q_star, tmp1, Q_T, lambda, nb, corr_start, lambda);
-        if (deg > 1)
+        /* q_star_j: v2 folds the Q correction columns of block j; v3 reads the
+         * CRT mask q-share qbar[j] (= vbar_j + ubar_j*delta) directly. */
+        if (v3)
+            memcpy(q_star, qbar, nb);
+        else
+            gf8v_sum_poly_cols(q_star, tmp1, Q_T, lambda, nb, corr_start,
+                               lambda);
+        if (open_deg > 1)
             memcpy(delta_pow, delta, nb); /* delta^1 */
-        for (unsigned int j = 1; j < deg; j++) {
-            gf8v_sum_poly_cols(q_star_j, tmp1, Q_T, lambda, nb,
-                               corr_start + (size_t)j * lambda, lambda);
+        for (unsigned int j = 1; j < open_deg; j++) {
+            if (v3)
+                memcpy(q_star_j, qbar + (size_t)j * nb, nb);
+            else
+                gf8v_sum_poly_cols(q_star_j, tmp1, Q_T, lambda, nb,
+                                   corr_start + (size_t)j * lambda, lambda);
             gf8v_gf_mul(term, delta_pow, q_star_j, lambda);
             for (unsigned int k = 0; k < nb; k++)
                 q_star[k] ^= term[k];
-            if (j + 1 < deg)
+            if (j + 1 < open_deg)
                 gf8v_gf_mul(delta_pow, delta_pow, delta, lambda);
         }
     }
@@ -1896,19 +2572,19 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
     voleith_secure_zero(&bctx, sizeof(bctx));
 
     /* ------------------------------------------------------------------
-     * Step 5: a0_tilde_out = q_tilde + sum_{i=1..d} delta^i * a_i_tilde
-     * (at d=2: + delta*a1 + delta^2*a2; a_i for i>2 arrive via serialization).
+     * Step 5: a0_tilde_out = q_tilde + sum_{i=1..open_deg} delta^i * a_i_tilde
+     * (v2 at d=2: + delta*a1 + delta^2*a2; v3 drops the degree-d term).
      * ------------------------------------------------------------------ */
     {
         uint8_t delta_pow[32], term[32];
 
         memcpy(a0_tilde_out, q_tilde, nb);
         memcpy(delta_pow, delta, nb); /* delta^1 */
-        for (unsigned int i = 1; i <= deg; i++) {
+        for (unsigned int i = 1; i <= open_deg; i++) {
             gf8v_gf_mul(term, delta_pow, a_in[i], lambda);
             for (unsigned int k = 0; k < nb; k++)
                 a0_tilde_out[k] ^= term[k];
-            if (i < deg)
+            if (i < open_deg)
                 gf8v_gf_mul(delta_pow, delta_pow, delta, lambda);
         }
     }
@@ -1923,6 +2599,40 @@ oom:
     free(bit_keys);
     free(wire_pub);
     return -1;
+}
+
+int
+voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
+                         const uint8_t *instance, unsigned int lambda,
+                         const uint8_t **Q, const uint8_t *d,
+                         const uint8_t *delta, const uint8_t *chall_2,
+                         const uint8_t *const *a_in, uint8_t *a0_tilde_out,
+                         struct ichor_pool *pool)
+{
+    return gf8_qs_verify_impl(circuit, instance, lambda, Q, d, NULL, delta,
+                              chall_2, a_in, a0_tilde_out, pool);
+}
+
+/*
+ * FAEST v3 (CRT) QuickSilver verify.  As voleith_gf8_qs_verify_ex, but q_star
+ * is sourced from the CRT mask q-shares qbar (the nmask masks from
+ * VOLEReconstruct; first d used, last 4 are the consistency-check masks)
+ * instead of the Q correction columns, and the ell*8 committed-bit bit-ness
+ * constraints are prepended.  Q carries only the ell*8 witness+mul bit-columns
+ * (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.  Serial.
+ */
+int
+voleith_gf8_qs_verify_crt(const voleith_gf8_circuit_t *circuit,
+                          const uint8_t *instance, unsigned int lambda,
+                          const uint8_t **Q, const uint8_t *d,
+                          const uint8_t *qbar, const uint8_t *delta,
+                          const uint8_t *chall_2, const uint8_t *const *a_in,
+                          uint8_t *a0_tilde_out)
+{
+    if (!qbar)
+        return -1;
+    return gf8_qs_verify_impl(circuit, instance, lambda, Q, d, qbar, delta,
+                              chall_2, a_in, a0_tilde_out, NULL);
 }
 
 /* Serial wrapper: the historical signature, pool == NULL (no threading). */

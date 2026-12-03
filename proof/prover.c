@@ -33,9 +33,16 @@
 
 #include "prover.h"
 #include "circuit.h"
+#include "circuit_highdeg.h"
+#include "circuit_syndrome.h"
+#include "keccak_roundmatch.h"
 #include "qs_degree.h"
+#include "qs_bitness.h"
+#include "qs_highdeg.h"
 #include "../core/field.h"
 #include "../core/util.h"
+
+#include <ichor/pool.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -186,6 +193,7 @@ typedef struct {
     uint8_t t[32]; /* GF(2^64) key for h1, zero-padded to lambda_bytes */
     unsigned int lambda;
     unsigned int d; /* constraint degree; streams 0..d are live */
+    size_t n_upd;   /* number of update() calls, for the threaded fold */
 } zk_hash_3_ctx;
 
 static void
@@ -195,6 +203,7 @@ zk_hash_3_init(zk_hash_3_ctx *ctx, const uint8_t *chall_2, unsigned int lambda,
     unsigned int nb = lambda / 8;
     ctx->lambda = lambda;
     ctx->d = d;
+    ctx->n_upd = 0;
     memset(ctx->h0, 0, sizeof(ctx->h0));
     memset(ctx->h1, 0, sizeof(ctx->h1));
     /* r0 = chall_2[0..nb-1]
@@ -238,6 +247,34 @@ gf_mul(uint8_t *out, const uint8_t *a, const uint8_t *b, unsigned int lambda)
 }
 
 /*
+ * out = base^exp in GF(2^lambda), by square-and-multiply.  The field one is the
+ * scalar 1 in byte 0 (the representation the whole prover uses for committed
+ * bits and constants).  exp == 0 yields that one.  Used by the threaded fold.
+ */
+static void
+gf_pow(uint8_t *out, const uint8_t *base, size_t exp, unsigned int lambda)
+{
+    unsigned int nb = lambda / 8;
+    uint8_t result[32], b[32], tmp[32];
+
+    memset(result, 0, nb);
+    result[0] = 1;
+    memcpy(b, base, nb);
+    while (exp != 0) {
+        if (exp & 1u) {
+            gf_mul(tmp, result, b, lambda);
+            memcpy(result, tmp, nb);
+        }
+        exp >>= 1;
+        if (exp != 0) {
+            gf_mul(tmp, b, b, lambda);
+            memcpy(b, tmp, nb);
+        }
+    }
+    memcpy(out, result, nb);
+}
+
+/*
  * Accumulate one constraint into the zk_hash context.  v[i] is the coefficient
  * of delta^i (v[0] = degree-0, up to v[nv-1]; the d=2 AND-gate passes its
  * v0/v1/v2 = degree-0/1/2 as nv=3).  Every stream i in 0..d is folded, with
@@ -255,6 +292,7 @@ zk_hash_3_update(zk_hash_3_ctx *ctx, const uint8_t *const *v, unsigned int nv,
     static const uint8_t zero[32] = {0};
     unsigned int nb = ctx->lambda / 8;
 
+    ctx->n_upd++;
     for (unsigned int i = 0; i <= ctx->d; i++) {
         const uint8_t *vi = (i < nv) ? v[i] : zero;
 
@@ -295,6 +333,33 @@ zk_hash_3_finalize(uint8_t *const *a_tilde, const zk_hash_3_ctx *ctx,
     }
 }
 
+/*
+ * Fold block hasher `blk` (a contiguous later sub-range of the item stream)
+ * into master `m`: per stream, m->h0[i] = m->h0[i]*s^{blk->n_upd} + blk->h0[i]
+ * (and h1 with t^{blk->n_upd}).  Applied to the blocks in stream order (b = 0,
+ * 1, ...), this reconstructs the exact serial Horner value: the earliest block
+ * ends up multiplied by s raised to the number of updates in every block after
+ * it.  An empty block (n_upd == 0) folds in as s^0 = 1, a no-op.
+ */
+static void
+zk_hash_3_fold(zk_hash_3_ctx *m, const zk_hash_3_ctx *blk)
+{
+    unsigned int nb = m->lambda / 8;
+    uint8_t spow[32], tpow[32], tmp[32];
+
+    gf_pow(spow, m->s, blk->n_upd, m->lambda);
+    gf_pow(tpow, m->t, blk->n_upd, m->lambda);
+    for (unsigned int i = 0; i <= m->d; i++) {
+        gf_mul(tmp, m->h0[i], spow, m->lambda);
+        for (unsigned int k = 0; k < nb; k++)
+            m->h0[i][k] = tmp[k] ^ blk->h0[i][k];
+        gf_mul(tmp, m->h1[i], tpow, m->lambda);
+        for (unsigned int k = 0; k < nb; k++)
+            m->h1[i][k] = tmp[k] ^ blk->h1[i][k];
+    }
+    m->n_upd += blk->n_upd;
+}
+
 /* =====================================================================
  * Main prover
  * ===================================================================== */
@@ -315,14 +380,651 @@ voleith_qs_ellhat(const voleith_circuit_t *circuit, unsigned int lambda)
     return voleith_qs_ell(circuit) + (d + 1u) * lambda + UNIVERSAL_HASH_B_BITS;
 }
 
-int
-voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
-                 const uint8_t *instance, unsigned int lambda, const uint8_t *u,
-                 const uint8_t **V, const uint8_t *chall_2, uint8_t *d_out,
-                 uint8_t *a0_tilde, uint8_t *a1_tilde, uint8_t *a2_tilde)
+size_t
+voleith_qs_ellhat_params(const voleith_circuit_t *circuit,
+                         const voleith_params_t *params)
 {
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT) {
+        /* FAEST v3 (spec Fig 6.1): nmask blocks of d0 rows each.  Zero-form
+         * QuickSilver (design doc 3c, Cor 10.27): nmask = d_zk + 3 =
+         * (d_zk - 1) response masks + 4 KOS-check masks; the degree-d_zk zero
+         * error is dropped from the opening.  The v2 VOLE-hash mask + B are
+         * folded into the CRT masks, so no + B. */
+        unsigned int nmask = voleith_circuit_qs_degree(circuit) + 3u;
+        return voleith_qs_ell(circuit) + (size_t)nmask * voleith_crt_d0(params);
+    }
+    return voleith_qs_ellhat(circuit, params->lambda);
+}
+
+/* ================================================================
+ * QC-MDPC syndrome constraint accumulator (circuit_syndrome.h), prover side.
+ *
+ * Base-GF(2) port of gf8p_accumulate_syndrome: the same degree-idx_bits
+ * QuickSilver constraint (QS_DEGREE_D_DESIGN sections 8-10) over the base per-
+ * bit line L_w(X) = tag[w] + bit[w]*X, so the gf8 byte_combine of 8 sub-bit tags
+ * collapses to a single tag + embedded bit.  The circulant Horner-collapsed
+ * form (production) folds the public matrix M into a per-column weight R_i =
+ * sum_{j:M[j,i]=1} s^j (s = hasher->s, the h0 Horner key), pushing ONE degree-
+ * idx_bits coefficient vector; the reference form pushes p per-syndrome-bit
+ * vectors and is kept as the cross-check oracle (voleith_syndrome_bit_ref_mode).
+ *
+ * As on the gf8 stack the syndrome is the top-degree relation (d = idx_bits):
+ * the pushed coefficients 0..w-1 omit the value coefficient at X^w, which the
+ * zero-form drops and the verifier reconstructs from the public s_j term.
+ * ================================================================ */
+
+/* Test-only cross-check toggle (declared in circuit_syndrome.h). */
+int voleith_syndrome_bit_ref_mode = 0;
+
+/*
+ * Demux-tree fold (QS_DEGREE_D_DESIGN section 8, lever 1), prover side.  For a
+ * fixed support element the n column polynomials E_i share MSB-first bit-prefix
+ * factors; a depth-w product tree computes all leaves in O(2^w * w) coeff-ops.
+ * facbuf holds the 2 factor lines per bit b as [b][line][coeff][32]: line 1 =
+ * {tag, embed(bit)}, line 0 = {tag, embed(1^bit)}.  At leaf i < n the column
+ * weight R_i folds into G (value coeff w kept here, omitted at push time).
+ */
+static void
+syndrome_demux_fold_p(unsigned int depth, unsigned int w, uint32_t prefix,
+                      const uint8_t *facbuf, const uint8_t node[][32],
+                      unsigned int nodedeg, const uint8_t *R, uint32_t n,
+                      unsigned int lambda, unsigned int nb, uint8_t G[][32])
+{
+    if (depth == w) {
+        if (prefix < n) {
+            const uint8_t *Ri = R + (size_t)prefix * nb;
+            uint8_t tmp[32];
+            for (unsigned int c = 0; c <= w; c++) {
+                voleith_qs_gf_mul(tmp, Ri, node[c], lambda);
+                for (unsigned int m = 0; m < nb; m++)
+                    G[c][m] ^= tmp[m];
+            }
+        }
+        return;
+    }
+    uint8_t child[VOLEITH_QS_COEFFS_MAX][32];
+    for (unsigned int bit = 0; bit < 2; bit++) {
+        const uint8_t(*line)[32] = (const uint8_t(*)[32])(
+            facbuf + ((size_t)(depth * 2u + bit)) * 2u * 32u);
+        voleith_qs_poly_mul(child, node, nodedeg, line, 1, lambda);
+        syndrome_demux_fold_p(depth + 1u, w, (prefix << 1) | bit, facbuf, child,
+                              nodedeg + 1u, R, n, lambda, nb, G);
+    }
+}
+
+/*
+ * Shared read-only inputs for the threaded syndrome t-index loop: each worker
+ * XOR-accumulates its index range into its own Gs[b] with its own facbuf, and
+ * the ranges' partial G vectors XOR-combine order-independently.
+ */
+struct syn_fold_shared_p {
+    const uint8_t *tags;
+    const uint8_t *bits;
+    const wire_id *idx;
+    const uint8_t *R;
+    const uint8_t *one;
+    unsigned int w, lambda, nb;
+    uint32_t n;
+    size_t fac_stride;
+    uint8_t *facbufs;                         /* W * fac_stride */
+    uint8_t (*Gs)[VOLEITH_QS_COEFFS_MAX][32]; /* W partial G vectors */
+    const size_t *koffs;                      /* W + 1 index boundaries */
+};
+
+/* Set up the per-index factor lines for index k into facbuf (prover form). */
+static void
+syn_setup_facbuf_p(uint8_t *facbuf, const wire_id *idx, uint32_t k,
+                   unsigned int w, const uint8_t *tags, const uint8_t *bits,
+                   const uint8_t *one, unsigned int nb)
+{
+    for (unsigned int b = 0; b < w; b++) {
+        wire_id wid = idx[(size_t)k * w + b];
+        unsigned int v = get_bit(bits, wid);
+        uint8_t *l1 = facbuf + ((size_t)(b * 2u + 1u)) * 2u * 32u;
+        uint8_t *l0 = facbuf + ((size_t)(b * 2u + 0u)) * 2u * 32u;
+
+        memcpy(l1, tags + (size_t)wid * nb, nb);
+        memcpy(l0, tags + (size_t)wid * nb, nb);
+        for (unsigned int m = 0; m < nb; m++) {
+            l1[32 + m] = v ? one[m] : 0x00;
+            l0[32 + m] = v ? 0x00 : one[m];
+        }
+    }
+}
+
+static int
+syn_fold_job_p(size_t b, void *ud)
+{
+    const struct syn_fold_shared_p *sh = ud;
+    unsigned int w = sh->w, nb = sh->nb, lambda = sh->lambda;
+    uint8_t *facbuf = sh->facbufs + b * sh->fac_stride;
+    uint8_t(*G)[32] = sh->Gs[b];
+    uint8_t node0[VOLEITH_QS_COEFFS_MAX][32];
+
+    memcpy(node0[0], sh->one, nb);
+    for (size_t k = sh->koffs[b]; k < sh->koffs[b + 1]; k++) {
+        syn_setup_facbuf_p(facbuf, sh->idx, (uint32_t)k, w, sh->tags, sh->bits,
+                           sh->one, nb);
+        syndrome_demux_fold_p(0, w, 0, facbuf, node0, 0, sh->R, sh->n, lambda,
+                              nb, G);
+    }
+    return 0;
+}
+
+/* Collapsed production accumulator: one degree-w vector per entry.  pool != NULL
+ * threads the t-index loop; the result is byte-identical to the serial fold. */
+static int
+syndrome_accumulate_p(zk_hash_3_ctx *hasher,
+                      const voleith_syndrome_entry_bit_t *sy,
+                      const wire_id *sbits, const uint8_t *tags,
+                      const uint8_t *bits, unsigned int lambda, unsigned int nb,
+                      uint8_t *tmp1, uint8_t *tmp2, struct ichor_pool *pool)
+{
+    unsigned int w = sy->idx_bits;
+    uint32_t p = sy->p;
+    uint32_t n = sy->n0 * p;
+    size_t block_bytes = ((size_t)p + 7u) / 8u;
+    const wire_id *idx = sbits + sy->idx_off;
+
+    /* Bound w before it sizes/indexes the fixed [VOLEITH_QS_COEFFS_MAX] scratch
+     * (survives -DNDEBUG; unreachable on shipped circuits, w = idx_bits <= 17). */
+    if (w > VOLEITH_QS_D_MAX - 1u)
+        return -1;
+
+    uint8_t one[32];
+    memset(one, 0, nb);
+    one[0] = 0x01;
+
+    uint8_t *pow_s = calloc((size_t)p, nb);            /* pow_s[u] = s^u   */
+    uint8_t *R = calloc((size_t)n, nb);                /* per-column R_i   */
+    uint8_t *facbuf = calloc((size_t)w * 2u * 2u, 32); /* [b][line][coeff] */
+    if (!pow_s || !R || !facbuf) {
+        free(pow_s);
+        free(R);
+        free(facbuf);
+        return -1;
+    }
+
+    /* pow_s[0] = 1, pow_s[u] = pow_s[u-1] * s (s = hasher->s). */
+    memcpy(pow_s, one, nb);
+    for (uint32_t u = 1; u < p; u++)
+        voleith_qs_gf_mul(pow_s + (size_t)u * nb, pow_s + (size_t)(u - 1) * nb,
+                          hasher->s, lambda);
+
+    /* R_i: identity last block R = s^l; non-identity block R = cyclic sum. */
+    {
+        uint8_t *Rid = R + (size_t)(sy->n0 - 1u) * p * nb;
+        for (uint32_t l = 0; l < p; l++)
+            memcpy(Rid + (size_t)l * nb, pow_s + (size_t)l * nb, nb);
+        for (uint32_t b = 0; b + 1u < sy->n0; b++) {
+            const uint8_t *mb = sy->M + (size_t)b * block_bytes;
+            uint8_t *Rb = R + (size_t)b * p * nb;
+            for (uint32_t a = 0; a < p; a++) {
+                if (!((mb[a >> 3] >> (a & 7u)) & 1u))
+                    continue;
+                for (uint32_t l = 0; l < p; l++) {
+                    uint32_t u = (l + a) % p;
+                    uint8_t *rl = Rb + (size_t)l * nb;
+                    const uint8_t *pu = pow_s + (size_t)u * nb;
+                    for (unsigned int m = 0; m < nb; m++)
+                        rl[m] ^= pu[m];
+                }
+            }
+        }
+    }
+
+    /* G = sum_k sum_i R_i * E_i^{(k)} (one degree-w vector), via demux tree. */
+    uint8_t G[VOLEITH_QS_COEFFS_MAX][32];
+    for (unsigned int c = 0; c <= w; c++)
+        memset(G[c], 0, nb);
+
+    size_t fac_stride = (size_t)w * 2u * 2u * 32u;
+    unsigned int W = (pool && sy->t > 1u) ? ichor_pool_size(pool) : 1u;
+    if ((uint32_t)W > sy->t)
+        W = (unsigned int)sy->t;
+
+    if (W <= 1u) {
+        /* Serial: one shared facbuf, accumulate every index into G. */
+        uint8_t node0[VOLEITH_QS_COEFFS_MAX][32]; /* constant-1 poly (deg 0) */
+        memcpy(node0[0], one, nb);
+        for (uint32_t k = 0; k < sy->t; k++) {
+            syn_setup_facbuf_p(facbuf, idx, k, w, tags, bits, one, nb);
+            syndrome_demux_fold_p(0, w, 0, facbuf, node0, 0, R, n, lambda, nb,
+                                  G);
+        }
+    } else {
+        /* Threaded: per-worker facbuf + zeroed partial G over an even split of
+         * the t indices; XOR-combine the W partials (order-independent). */
+        uint8_t *facbufs = calloc(W, fac_stride);
+        uint8_t(*Gs)[VOLEITH_QS_COEFFS_MAX][32] = calloc(W, sizeof(*Gs));
+        size_t *koffs = calloc((size_t)W + 1u, sizeof(*koffs));
+        struct syn_fold_shared_p sh;
+
+        if (!facbufs || !Gs || !koffs) {
+            free(facbufs);
+            free(Gs);
+            free(koffs);
+            free(pow_s);
+            free(R);
+            free(facbuf);
+            return -1;
+        }
+        for (unsigned int b = 0; b <= W; b++)
+            koffs[b] = (size_t)sy->t * b / W;
+        sh.tags = tags;
+        sh.bits = bits;
+        sh.idx = idx;
+        sh.R = R;
+        sh.one = one;
+        sh.w = w;
+        sh.lambda = lambda;
+        sh.nb = nb;
+        sh.n = n;
+        sh.fac_stride = fac_stride;
+        sh.facbufs = facbufs;
+        sh.Gs = Gs;
+        sh.koffs = koffs;
+
+        if (ichor_pool_parallel_for(pool, W, syn_fold_job_p, &sh) != 0) {
+            voleith_secure_zero(facbufs, (size_t)W * fac_stride);
+            voleith_secure_zero(Gs, (size_t)W * sizeof(*Gs));
+            free(facbufs);
+            free(Gs);
+            free(koffs);
+            free(pow_s);
+            free(R);
+            free(facbuf);
+            return -1;
+        }
+        for (unsigned int b = 0; b < W; b++)
+            for (unsigned int c = 0; c <= w; c++)
+                for (unsigned int m = 0; m < nb; m++)
+                    G[c][m] ^= Gs[b][c][m];
+
+        voleith_secure_zero(facbufs, (size_t)W * fac_stride);
+        voleith_secure_zero(Gs, (size_t)W * sizeof(*Gs));
+        free(facbufs);
+        free(Gs);
+        free(koffs);
+    }
+
+    /* Push coeffs 0..w-1 (nv = w); value coeff w omitted (zero-form). */
+    const uint8_t *vv[VOLEITH_QS_COEFFS_MAX];
+    for (unsigned int c = 0; c < w; c++)
+        vv[c] = G[c];
+    zk_hash_3_update(hasher, vv, w, tmp1, tmp2);
+
+    voleith_secure_zero(G, sizeof(G));
+    voleith_secure_zero(facbuf, fac_stride);
+    free(pow_s);
+    free(R);
+    free(facbuf);
+    return 0;
+}
+
+/*
+ * Reference accumulator (pre-collapse): one degree-w constraint per syndrome
+ * bit j, rho_j = sum_{k, i : M[j,i]=1} E_i^{(k)}, pushed p times.  The trusted
+ * oracle the collapsed form is cross-checked against; its validity rides the
+ * clear-domain check_constraints round-trip.  Returns 0, -1 on OOM.
+ */
+static int
+syndrome_accumulate_p_ref(zk_hash_3_ctx *hasher,
+                          const voleith_syndrome_entry_bit_t *sy,
+                          const wire_id *sbits, const uint8_t *tags,
+                          const uint8_t *bits, unsigned int lambda,
+                          unsigned int nb, uint8_t *tmp1, uint8_t *tmp2)
+{
+    unsigned int w = sy->idx_bits;
+    uint32_t p = sy->p;
+    uint32_t n = sy->n0 * p;
+    size_t block_bytes = ((size_t)p + 7u) / 8u;
+    const wire_id *idx = sbits + sy->idx_off;
+
+    if (w > VOLEITH_QS_D_MAX - 1u)
+        return -1;
+
+    uint8_t one[32];
+    memset(one, 0, nb);
+    one[0] = 0x01;
+
+    uint8_t *rho = calloc((size_t)p * (w + 1u), nb);
+    uint8_t *ltags = calloc((size_t)w, 32);
+    uint8_t *lvals = calloc((size_t)w, 32);
+    if (!rho || !ltags || !lvals) {
+        free(rho);
+        free(ltags);
+        free(lvals);
+        return -1;
+    }
+
+    uint8_t Ecur[VOLEITH_QS_COEFFS_MAX][32];
+    uint8_t Enext[VOLEITH_QS_COEFFS_MAX][32];
+    uint8_t fac[2][32];
+
+    for (uint32_t k = 0; k < sy->t; k++) {
+        for (unsigned int b = 0; b < w; b++) {
+            wire_id wid = idx[(size_t)k * w + b];
+            unsigned int v = get_bit(bits, wid);
+            memcpy(ltags + (size_t)b * 32, tags + (size_t)wid * nb, nb);
+            for (unsigned int m = 0; m < nb; m++)
+                lvals[(size_t)b * 32 + m] = v ? one[m] : 0x00;
+        }
+
+        for (uint32_t i = 0; i < n; i++) {
+            unsigned int bit0 = (i >> (w - 1u)) & 1u;
+            memcpy(Ecur[0], ltags + 0, nb);
+            for (unsigned int m = 0; m < nb; m++)
+                Ecur[1][m] = bit0 ? lvals[m] : (uint8_t)(one[m] ^ lvals[m]);
+            unsigned int Edeg = 1;
+            for (unsigned int b = 1; b < w; b++) {
+                unsigned int bitb = (i >> (w - 1u - b)) & 1u;
+                memcpy(fac[0], ltags + (size_t)b * 32, nb);
+                const uint8_t *vb = lvals + (size_t)b * 32;
+                for (unsigned int m = 0; m < nb; m++)
+                    fac[1][m] = bitb ? vb[m] : (uint8_t)(one[m] ^ vb[m]);
+                voleith_qs_poly_mul(Enext, Ecur, Edeg, fac, 1, lambda);
+                Edeg += 1;
+                for (unsigned int c = 0; c <= Edeg; c++)
+                    memcpy(Ecur[c], Enext[c], nb);
+            }
+            uint32_t b_col = i / p;
+            uint32_t l = i % p;
+            if (b_col == sy->n0 - 1u) {
+                uint8_t *rj = rho + (size_t)l * (w + 1u) * nb;
+                for (unsigned int c = 0; c <= w; c++)
+                    for (unsigned int m = 0; m < nb; m++)
+                        rj[(size_t)c * nb + m] ^= Ecur[c][m];
+            } else {
+                const uint8_t *mb = sy->M + (size_t)b_col * block_bytes;
+                for (uint32_t a = 0; a < p; a++) {
+                    if (!((mb[a >> 3] >> (a & 7u)) & 1u))
+                        continue;
+                    uint32_t j = (l + a) % p;
+                    uint8_t *rj = rho + (size_t)j * (w + 1u) * nb;
+                    for (unsigned int c = 0; c <= w; c++)
+                        for (unsigned int m = 0; m < nb; m++)
+                            rj[(size_t)c * nb + m] ^= Ecur[c][m];
+                }
+            }
+        }
+    }
+
+    const uint8_t *vv[VOLEITH_QS_COEFFS_MAX];
+    for (uint32_t j = 0; j < p; j++) {
+        const uint8_t *rj = rho + (size_t)j * (w + 1u) * nb;
+        for (unsigned int c = 0; c < w; c++)
+            vv[c] = rj + (size_t)c * nb;
+        zk_hash_3_update(hasher, vv, w, tmp1, tmp2);
+    }
+
+    voleith_secure_zero(rho, (size_t)p * (w + 1u) * nb);
+    voleith_secure_zero(ltags, (size_t)w * 32);
+    voleith_secure_zero(lvals, (size_t)w * 32);
+    voleith_secure_zero(Ecur, sizeof(Ecur));
+    voleith_secure_zero(Enext, sizeof(Enext));
+    free(rho);
+    free(ltags);
+    free(lvals);
+    return 0;
+}
+
+/*
+ * Read-only view of everything the QuickSilver accumulate reads, plus the
+ * unified-item-index boundaries.  The accumulate is a single deterministic
+ * Horner stream over five groups in this fixed order (the verifier mirrors it):
+ *   [0, c1)   bit-ness constraints (v3 only; c1 = ell, else 0)
+ *   [c1, c2)  AND gates            (and_wires[g-c1] = the gate's output wire)
+ *   [c2, c3)  assert_zero          (zero_wa[g-c2]  = the constrained wire)
+ *   [c3, c4)  high-degree entries  (hd[g-c3])
+ *   [c4, c5)  syndrome entries     (sy[g-c4])
+ * accum_range runs a contiguous sub-range into one hasher; a block's items may
+ * each emit several zk_hash_3_update calls, but the hasher tracks its own n_upd,
+ * so any contiguous partition folds back to the serial result (zk_hash_3_fold).
+ */
+typedef struct {
+    const wire_entry_t *wires;
+    const uint8_t *tags;
+    const uint8_t *bits;
+    const uint8_t *V_T;
+    unsigned int lambda, nb, d;
+    int v3;
+    const wire_id *and_wires;
+    const wire_id *zero_wa;
+    const voleith_highdeg_entry_t *hd;
+    const wire_id *hdw;
+    const voleith_syndrome_entry_bit_t *sy;
+    const wire_id *sbits;
+    int syn_ref_mode;
+    size_t c1, c2, c3, c4, c5;
+} accum_ctx;
+
+/* Accumulate the unified item range [g0, g1) into h.  Returns 0, or -1 on an
+ * allocation failure in the Keccak/syndrome groups. */
+static int
+accum_range(zk_hash_3_ctx *h, const accum_ctx *A, size_t g0, size_t g1)
+{
+    unsigned int nb = A->nb;
+    unsigned int d = A->d;
+    unsigned int lambda = A->lambda;
+    const uint8_t *tags = A->tags;
+    const uint8_t *bits = A->bits;
+    uint8_t tmp1[32], tmp2[32];
+    int rc = -1;
+
+    for (size_t g = g0; g < g1; g++) {
+        if (g < A->c1) {
+            /* bit-ness <w[j]>*(1-<w[j]>)=0, tag = V_T column j (v3). */
+            uint8_t zc[VOLEITH_QS_COEFFS_MAX * 32];
+            const uint8_t *zcp[VOLEITH_QS_COEFFS_MAX];
+            size_t j = g;
+
+            for (unsigned int i = 0; i <= d; i++)
+                zcp[i] = zc + (size_t)i * nb;
+            voleith_qs_bitness_prove(zc, A->V_T + j * nb, d, lambda);
+            zk_hash_3_update(h, zcp, d + 1u, tmp1, tmp2);
+            voleith_secure_zero(zc, sizeof(zc));
+        } else if (g < A->c2) {
+            /* AND gate (a AND b = c). */
+            uint8_t v0[32], v1[32], v2[32], prod[32];
+            wire_id w = A->and_wires[g - A->c1];
+            const wire_entry_t *e = &A->wires[w];
+            wire_id wa = e->a, wb = e->b, wc = w;
+            const uint8_t *ta = tags + (size_t)wa * nb;
+            const uint8_t *tb = tags + (size_t)wb * nb;
+            const uint8_t *tc = tags + (size_t)wc * nb;
+            unsigned int ba = get_bit(bits, wa);
+            unsigned int bb = get_bit(bits, wb);
+            unsigned int bc = get_bit(bits, wc);
+            const uint8_t *vv[3] = {v0, v1, v2};
+
+            gf_mul(prod, ta, tb, lambda);
+            memset(v1, 0, nb);
+            if (bb)
+                for (unsigned int k = 0; k < nb; k++)
+                    v1[k] ^= ta[k];
+            if (ba)
+                for (unsigned int k = 0; k < nb; k++)
+                    v1[k] ^= tb[k];
+            memset(v2, 0, nb);
+
+            if (A->v3) {
+                for (unsigned int k = 0; k < nb; k++)
+                    v0[k] = prod[k];
+                for (unsigned int k = 0; k < nb; k++)
+                    v1[k] ^= tc[k];
+                v2[0] = (uint8_t)((ba & bb) ^ bc);
+            } else {
+                for (unsigned int k = 0; k < nb; k++)
+                    v0[k] = prod[k] ^ tc[k];
+                v1[0] ^= (uint8_t)bc;
+                v2[0] = (uint8_t)(ba & bb);
+            }
+            zk_hash_3_update(h, vv, 3, tmp1, tmp2);
+            voleith_secure_zero(v0, sizeof(v0));
+            voleith_secure_zero(v1, sizeof(v1));
+            voleith_secure_zero(v2, sizeof(v2));
+            voleith_secure_zero(prod, sizeof(prod));
+        } else if (g < A->c3) {
+            /* assert_zero(w): degree-0 constraint, stream 0 = tag[w]. */
+            wire_id wa = A->zero_wa[g - A->c2];
+            const uint8_t *vv[1] = {tags + (size_t)wa * nb};
+
+            zk_hash_3_update(h, vv, 1, tmp1, tmp2);
+        } else if (g < A->c4) {
+            /* high-degree constraint (circuit_highdeg.h). */
+            const voleith_highdeg_entry_t *en = &A->hd[g - A->c3];
+            const wire_id *ws = A->hdw + en->wires_off;
+            unsigned int deg = en->degree;
+            unsigned int accdeg;
+            uint8_t P[VOLEITH_QS_COEFFS_MAX][32];
+            uint8_t acc[VOLEITH_QS_COEFFS_MAX][32];
+            uint8_t prodp[VOLEITH_QS_COEFFS_MAX][32];
+            uint8_t line[2][32];
+            const uint8_t *Pp[VOLEITH_QS_COEFFS_MAX];
+
+            for (unsigned int i = 0; i < VOLEITH_QS_COEFFS_MAX; i++)
+                Pp[i] = P[i];
+
+            if (en->relation == VOLEITH_HIGHDEG_KECCAK_ROUNDMATCH) {
+                size_t half = en->n_wires / 2u;
+                uint8_t(*al)[KECCAK_RM_COEFFS][KECCAK_RM_ROW] =
+                    calloc(half, sizeof(*al));
+                uint8_t(*bl)[KECCAK_RM_COEFFS][KECCAK_RM_ROW] =
+                    calloc(half, sizeof(*bl));
+                uint8_t(*cc)[KECCAK_RM_COEFFS][KECCAK_RM_ROW] =
+                    calloc(half, sizeof(*cc));
+
+                if (!al || !bl || !cc) {
+                    free(al);
+                    free(bl);
+                    free(cc);
+                    goto done;
+                }
+                for (size_t pp = 0; pp < half; pp++) {
+                    wire_id wa = ws[pp], wb = ws[half + pp];
+                    memset(al[pp], 0, sizeof(al[pp]));
+                    memset(bl[pp], 0, sizeof(bl[pp]));
+                    memcpy(al[pp][0], tags + (size_t)wa * nb, nb);
+                    memcpy(bl[pp][0], tags + (size_t)wb * nb, nb);
+                    al[pp][1][0] = (uint8_t)get_bit(bits, wa);
+                    bl[pp][1][0] = (uint8_t)get_bit(bits, wb);
+                }
+                voleith_keccak_rm_segment_poly(al, bl, en->aux, cc, lambda);
+                for (size_t pp = 0; pp < half; pp++) {
+                    const uint8_t *cp[KECCAK_RM_COEFFS];
+                    for (unsigned int k = 0; k < KECCAK_RM_COEFFS; k++)
+                        cp[k] = cc[pp][k];
+                    zk_hash_3_update(h, cp, KECCAK_RM_COEFFS, tmp1, tmp2);
+                }
+                voleith_secure_zero(al, half * sizeof(*al));
+                voleith_secure_zero(bl, half * sizeof(*bl));
+                voleith_secure_zero(cc, half * sizeof(*cc));
+                free(al);
+                free(bl);
+                free(cc);
+                continue;
+            }
+
+            voleith_qs_poly_line(acc, tags + (size_t)ws[0] * nb,
+                                 get_bit(bits, ws[0]), lambda);
+            accdeg = 1;
+            for (uint32_t w = 1; w < en->n_wires; w++) {
+                voleith_qs_poly_line(line, tags + (size_t)ws[w] * nb,
+                                     get_bit(bits, ws[w]), lambda);
+                voleith_qs_poly_mul(prodp, acc, accdeg, line, 1, lambda);
+                accdeg += 1;
+                for (unsigned int k = 0; k <= accdeg; k++)
+                    memcpy(acc[k], prodp[k], nb);
+            }
+            for (unsigned int i = 0; i <= d; i++)
+                memset(P[i], 0, nb);
+            for (unsigned int k = 0; k <= accdeg; k++)
+                memcpy(P[(d - deg) + k], acc[k], nb);
+            zk_hash_3_update(h, Pp, d + 1u, tmp1, tmp2);
+            voleith_secure_zero(P, sizeof(P));
+            voleith_secure_zero(acc, sizeof(acc));
+            voleith_secure_zero(prodp, sizeof(prodp));
+            voleith_secure_zero(line, sizeof(line));
+        } else {
+            /* QC-MDPC syndrome entry. */
+            const voleith_syndrome_entry_bit_t *sy = &A->sy[g - A->c4];
+            /* No pool here: accum_range runs inside an item-partition worker
+             * (serial path only, since qs_prove_impl handles syndrome entries
+             * as a separate pooled phase), so the t-loop stays serial. */
+            int r = A->syn_ref_mode
+                        ? syndrome_accumulate_p_ref(h, sy, A->sbits, tags, bits,
+                                                    lambda, nb, tmp1, tmp2)
+                        : syndrome_accumulate_p(h, sy, A->sbits, tags, bits,
+                                                lambda, nb, tmp1, tmp2, NULL);
+            if (r != 0)
+                goto done;
+        }
+    }
+    rc = 0;
+done:
+    voleith_secure_zero(tmp1, sizeof(tmp1));
+    voleith_secure_zero(tmp2, sizeof(tmp2));
+    return rc;
+}
+
+/*
+ * Rough relative cost of item g, for balancing the contiguous partition only
+ * (correctness is independent of the weights).  Light uniform items (bit-ness,
+ * AND, assert) weigh 1; a high-degree entry scales with its wire count (a Keccak
+ * round-match segment is the heavy one); a syndrome entry scales with p.
+ */
+static uint64_t
+item_weight(const accum_ctx *A, size_t g)
+{
+    if (g < A->c3)
+        return 1u;
+    if (g < A->c4) {
+        const voleith_highdeg_entry_t *en = &A->hd[g - A->c3];
+        if (en->relation == VOLEITH_HIGHDEG_KECCAK_ROUNDMATCH)
+            return (uint64_t)(en->n_wires / 2u) * 32u;
+        return (uint64_t)en->n_wires;
+    }
+    return (uint64_t)A->sy[g - A->c4].p;
+}
+
+/* Per-block accumulate job: block b folds its item range into hashers[b]. */
+struct qs_block_shared {
+    const accum_ctx *A;
+    zk_hash_3_ctx *hashers;
+    const size_t *offs;
+    int err;
+};
+
+static int
+qs_block_job(size_t b, void *ud)
+{
+    struct qs_block_shared *sh = ud;
+
+    if (accum_range(&sh->hashers[b], sh->A, sh->offs[b], sh->offs[b + 1]) != 0)
+        sh->err = 1; /* benign race: every failing worker writes the same 1 */
+    return 0;
+}
+
+static int
+qs_prove_impl(const voleith_circuit_t *circuit, const uint8_t *witness,
+              const uint8_t *instance, unsigned int lambda, const uint8_t *u,
+              const uint8_t **V, const uint8_t *ubar, const uint8_t *vbar,
+              const uint8_t *chall_2, uint8_t *d_out, uint8_t *const *a_out,
+              struct ichor_pool *pool)
+{
+    /* v3 (FAEST CRT): ubar/vbar are the nmask CRT mask field elements from
+     * VOLECommit; non-NULL selects the v3 path (bit-ness constraints + the
+     * staircase sourced from the CRT masks instead of the VOLE correction
+     * columns).  v2 passes NULL and is byte-identical to before.
+     *
+     * a_out is the degree-generic opening vector: a_out[0..d] receive the
+     * coefficients a_0..a_d (d+1 slots).  v2 opens all d+1; v3 (zero-form)
+     * leaves a_out[d] = 0 (the dropped zero error). */
+    const int v3 = (ubar != NULL);
+
     if (!circuit || !witness || !instance || !u || !V || !chall_2 || !d_out ||
-        !a0_tilde || !a1_tilde || !a2_tilde)
+        !a_out)
         return -1;
     if (lambda != 128 && lambda != 192 && lambda != 256)
         return -1;
@@ -334,6 +1036,17 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
     size_t ell = n_witness + n_and;
     size_t ell_bytes = (ell + 7) / 8;
 
+    /* Constraint degree in force.  Sourced from the circuit (2 today: the
+     * AND-gate/assert baseline) so the a_out[] opening, the staircase, and the
+     * v2 correction region all scale with the degree when a higher-degree sink
+     * is added (e.g. Keccak d=16); no behavior change while qs_degree is 2. */
+    unsigned int d = voleith_circuit_qs_degree(circuit);
+    if (d > VOLEITH_QS_D_MAX)
+        return -1;
+    for (unsigned int i = 0; i <= d; i++)
+        if (!a_out[i])
+            return -1;
+
     const wire_entry_t *wires = voleith_circuit_wires(circuit);
     const constraint_entry_t *constraints =
         voleith_circuit_constraints(circuit);
@@ -343,6 +1056,8 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
     uint8_t *bits_heap = NULL;
     uint8_t *tags = NULL;
     uint8_t *V_T = NULL;
+    wire_id *and_wires = NULL; /* n_and AND-gate output wire ids (item index) */
+    wire_id *zero_wa = NULL;   /* n_zero assert_zero constrained wire ids */
 
     /* Allocate per-wire bit values (stack for small circuits, heap otherwise) */
     size_t wire_bytes = (n_wires + 7) / 8;
@@ -362,11 +1077,23 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
     if (!tags)
         goto oom;
 
-    /* Transpose V to column-major so each column is a contiguous nb-byte block */
-    size_t vt_cols = ell + 2 * (size_t)lambda;
-    V_T = transpose_matrix(V, lambda, nb, vt_cols);
-    if (!V_T)
-        goto oom;
+    /* V_T column c = lambda-bit tag of committed bit c.  v2 receives V as
+     * lambda VOLE rows and transposes (ell + 2*lambda columns incl. the
+     * correction region).  v3 sources masks from ubar/vbar, so V carries only
+     * the ell witness+and bit-columns already in the V_T-column orientation
+     * (CRT-lifted tags); gather them instead of transposing. */
+    size_t vt_cols = v3 ? ell : (ell + (size_t)d * lambda);
+    if (v3) {
+        V_T = calloc(vt_cols * nb, 1);
+        if (!V_T)
+            goto oom;
+        for (size_t cc = 0; cc < vt_cols; cc++)
+            memcpy(V_T + cc * nb, V[cc], nb);
+    } else {
+        V_T = transpose_matrix(V, lambda, nb, vt_cols);
+        if (!V_T)
+            goto oom;
+    }
 
     /* Working buffers - fixed max size (lambda/8 ≤ 32 bytes for all parameter sets) */
     uint8_t tmp1[32] = {0};
@@ -473,8 +1200,8 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
             if (is_slotted) {
                 unsigned int bit_w = get_bit(bits, w);
                 unsigned int bit_u = get_bit(u, slot);
-                unsigned int d = bit_w ^ bit_u;
-                if (d)
+                unsigned int diff_bit = bit_w ^ bit_u;
+                if (diff_bit)
                     d_out[slot / 8] |= (uint8_t)(1u << (slot % 8));
             }
         }
@@ -488,85 +1215,161 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
      *   v1 = tag[a]*bit[b] + tag[b]*bit[a] + bit[c]  (degree-1)
      *   v2 = bit[a]*bit[b]  (degree-2)
      * ------------------------------------------------------------------ */
-    /* Constraint degree in force.  d=2 is the AND-gate/assert baseline (three
-     * opened coefficients a0/a1/a2); the machinery below is degree-parameterized
-     * (QS_DEGREE_D_DESIGN) but the bit-level QuickSilver here is fixed at 2. */
-    const unsigned int d = 2;
+    /*
+     * Precompute the item-index arrays so the accumulate is addressable by a
+     * contiguous item range (threaded below): AND items are the AND-gate output
+     * wires in wire order; assert_zero items are the CONSTRAINT_ZERO constrained
+     * wires in constraint order - the exact serial order the verifier mirrors.
+     */
+    size_t n_hd = voleith_circuit_highdeg_count(circuit);
+    size_t n_sy = voleith_circuit_syndrome_bit_count(circuit);
+    size_t n_zero = 0;
+    for (size_t ci = 0; ci < n_constraints; ci++)
+        if (constraints[ci].kind == CONSTRAINT_ZERO)
+            n_zero++;
+    if (n_and) {
+        and_wires = calloc(n_and, sizeof(*and_wires));
+        if (!and_wires)
+            goto oom;
+    }
+    if (n_zero) {
+        zero_wa = calloc(n_zero, sizeof(*zero_wa));
+        if (!zero_wa)
+            goto oom;
+    }
+    {
+        size_t ai = 0, zi = 0;
+        for (size_t w = 0; w < n_wires; w++)
+            if (wires[w].kind == WIRE_KIND_AND)
+                and_wires[ai++] = (wire_id)w;
+        for (size_t ci = 0; ci < n_constraints; ci++)
+            if (constraints[ci].kind == CONSTRAINT_ZERO)
+                zero_wa[zi++] = constraints[ci].a;
+    }
+
     zk_hash_3_ctx hasher;
     zk_hash_3_init(&hasher, chall_2, lambda, d);
 
+    accum_ctx A;
+    A.wires = wires;
+    A.tags = tags;
+    A.bits = bits;
+    A.V_T = V_T;
+    A.lambda = lambda;
+    A.nb = nb;
+    A.d = d;
+    A.v3 = v3;
+    A.and_wires = and_wires;
+    A.zero_wa = zero_wa;
+    A.hd = voleith_circuit_highdeg_entries(circuit);
+    A.hdw = voleith_circuit_highdeg_wires(circuit);
+    A.sy = voleith_circuit_syndrome_bit_constraints(circuit);
+    A.sbits = voleith_circuit_syndrome_bit_wires(circuit);
+    A.syn_ref_mode = voleith_syndrome_bit_ref_mode;
+    A.c1 = v3 ? ell : 0;
+    A.c2 = A.c1 + n_and;
+    A.c3 = A.c2 + n_zero;
+    A.c4 = A.c3 + n_hd;
+    A.c5 = A.c4 + n_sy;
+
+    /*
+     * Accumulate the item stream [bit-ness | AND | assert | high-degree |
+     * syndrome].  With a pool of W > 1 workers, split it into W contiguous
+     * weighted blocks, accumulate each into its own hasher concurrently, then
+     * fold them back in stream order (zk_hash_3_fold) for a result byte-
+     * identical to the serial Horner.  W <= 1 (no pool / single worker) runs
+     * the serial accumulate directly.
+     */
     {
-        uint8_t v0[32], v1[32], v2[32], prod[32], zero[32];
-        memset(zero, 0, nb);
+        unsigned int W = (pool && A.c5 > 1u) ? ichor_pool_size(pool) : 1u;
 
-        for (size_t w = 0; w < n_wires; w++) {
-            const wire_entry_t *e = &wires[w];
-            if (e->kind != WIRE_KIND_AND)
-                continue;
+        if (W <= 1u) {
+            if (accum_range(&hasher, &A, 0, A.c5) != 0)
+                goto oom;
+        } else {
+            zk_hash_3_ctx *hashers = calloc(W, sizeof(*hashers));
+            size_t *offs = calloc((size_t)W + 1u, sizeof(*offs));
+            struct qs_block_shared sh;
+            uint64_t total = 0, cw = 0;
+            unsigned int bb = 1;
 
-            wire_id wa = e->a, wb = e->b, wc = (wire_id)w;
-            const uint8_t *ta = tags + wa * nb;
-            const uint8_t *tb = tags + wb * nb;
-            const uint8_t *tc = tags + wc * nb;
-            unsigned int ba = get_bit(bits, wa);
-            unsigned int bb = get_bit(bits, wb);
-            unsigned int bc = get_bit(bits, wc);
-
-            /* v0 = tag[a]*tag[b] + tag[c] */
-            gf_mul(prod, ta, tb, lambda);
-            for (unsigned int k = 0; k < nb; k++)
-                v0[k] = prod[k] ^ tc[k];
-
-            /* v1 = tag[a]*bit[b] + tag[b]*bit[a] + bit[c] */
-            /* tag[a]*bit[b]: if bit[b]=0 → 0, else tag[a] */
-            memset(v1, 0, nb);
-            if (bb)
-                for (unsigned int k = 0; k < nb; k++)
-                    v1[k] ^= ta[k];
-            if (ba)
-                for (unsigned int k = 0; k < nb; k++)
-                    v1[k] ^= tb[k];
-            /* + bit[c]: if bit[c]=1 → XOR with 1 (= XOR byte 0 bit 0) */
-            v1[0] ^= (uint8_t)bc;
-
-            /* v2 = bit[a]*bit[b] */
-            memset(v2, 0, nb);
-            v2[0] = (uint8_t)(ba & bb);
-
-            /* v[i] = coeff of delta^i: v0/v1/v2 = degree-0/1/2. */
-            const uint8_t *vv[3] = {v0, v1, v2};
-            zk_hash_3_update(&hasher, vv, 3, tmp1, tmp2);
-        }
-
-        /* P-3: zero per-gate working buffers at end of scope.
-         * v0/v1/v2 carry secret QuickSilver coefficients; prod is the
-         * tag·tag product. */
-        voleith_secure_zero(v0, sizeof(v0));
-        voleith_secure_zero(v1, sizeof(v1));
-        voleith_secure_zero(v2, sizeof(v2));
-        voleith_secure_zero(prod, sizeof(prod));
-        voleith_secure_zero(zero, sizeof(zero));
-    }
-
-    /* ------------------------------------------------------------------
-     * Step 5: Accumulate assert_zero constraints.
-     *
-     * For assert_zero(w): prover adds (tag[w], 0, 0).
-     * For assert_equal(a, b): encoded as assert_zero(a XOR b), so the
-     * underlying XOR wire (whose tag = tag[a]+tag[b]) gets the check.
-     * ------------------------------------------------------------------ */
-    {
-        for (size_t ci = 0; ci < n_constraints; ci++) {
-            const constraint_entry_t *c = &constraints[ci];
-            if (c->kind == CONSTRAINT_ZERO) {
-                /* assert_zero(w): degree-0 constraint, only stream 0 = tag[w];
-                 * higher streams zero-pad. */
-                const uint8_t *vv[1] = {tags + c->a * nb};
-                zk_hash_3_update(&hasher, vv, 1, tmp1, tmp2);
+            if (!hashers || !offs) {
+                free(hashers);
+                free(offs);
+                goto oom;
             }
-            /* CONSTRAINT_EQUAL is expressed as assert_zero(a XOR b)
-             * which creates a XOR gate output as the constrained wire.
-             * The circuit builder handles this, so we only see ZERO here. */
+
+            /*
+             * Build the Keccak round-match theta^{-1} table now, on this serial
+             * thread, so the lazy build inside the high-degree workers never
+             * runs concurrently (the pool dispatch below is a happens-before
+             * edge, so the workers only read the table).  No-op if unused.
+             */
+            voleith_keccak_rm_init();
+
+            /*
+             * Partition the light groups [0, c4) = [bit-ness|AND|assert|high-
+             * degree] across the blocks; the syndrome group [c4, c5) is handled
+             * as a separate pooled phase below (each syndrome item is one huge
+             * indivisible update whose t-index loop threads internally, so it
+             * must not share the item-partition's workers - that would nest
+             * ichor_pool_parallel_for).  Weighted contiguous partition.
+             */
+            offs[0] = 0;
+            offs[W] = A.c4;
+            for (size_t g = 0; g < A.c4; g++)
+                total += item_weight(&A, g);
+            for (size_t g = 0; g < A.c4 && bb < W; g++) {
+                cw += item_weight(&A, g);
+                while (bb < W && cw * (uint64_t)W >= (uint64_t)bb * total) {
+                    offs[bb] = g + 1u;
+                    bb++;
+                }
+            }
+            while (bb < W) {
+                offs[bb] = A.c4;
+                bb++;
+            }
+
+            for (unsigned int b = 0; b < W; b++)
+                zk_hash_3_init(&hashers[b], chall_2, lambda, d);
+
+            sh.A = &A;
+            sh.hashers = hashers;
+            sh.offs = offs;
+            sh.err = 0;
+
+            if (ichor_pool_parallel_for(pool, W, qs_block_job, &sh) != 0 ||
+                sh.err != 0) {
+                voleith_secure_zero(hashers, (size_t)W * sizeof(*hashers));
+                free(hashers);
+                free(offs);
+                goto oom;
+            }
+
+            /* Fold blocks in stream order into the (zeroed) master hasher. */
+            for (unsigned int b = 0; b < W; b++)
+                zk_hash_3_fold(&hasher, &hashers[b]);
+
+            voleith_secure_zero(hashers, (size_t)W * sizeof(*hashers));
+            free(hashers);
+            free(offs);
+
+            /* Syndrome phase: each entry updates the master hasher in stream
+             * order (after the high-degree group), its t-index loop threaded
+             * across the pool.  Top-level, so no nested parallel_for. */
+            for (size_t e = A.c4; e < A.c5; e++) {
+                const voleith_syndrome_entry_bit_t *sy = &A.sy[e - A.c4];
+                int r = A.syn_ref_mode
+                            ? syndrome_accumulate_p_ref(&hasher, sy, A.sbits,
+                                                        A.tags, A.bits, lambda,
+                                                        nb, tmp1, tmp2)
+                            : syndrome_accumulate_p(&hasher, sy, A.sbits,
+                                                    A.tags, A.bits, lambda, nb,
+                                                    tmp1, tmp2, pool);
+                if (r != 0)
+                    goto oom;
+            }
         }
     }
 
@@ -581,9 +1384,20 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
      * ------------------------------------------------------------------ */
     uint8_t x1[VOLEITH_QS_COEFFS_MAX][32];
     {
+        /* v3 (zero-form, dzk+3) drops the degree-d zero error, so only d-1
+         * response mask pairs ride the staircase (x1[d] stays 0); v2 uses d. */
+        unsigned int npairs = (v3 && d > 0) ? d - 1u : d;
         for (unsigned int i = 0; i <= d; i++)
             memset(x1[i], 0, nb);
-        for (unsigned int j = 0; j < d; j++) {
+        for (unsigned int j = 0; j < npairs; j++) {
+            if (v3) {
+                /* v3: v*_j = vbar[j], u*_j = ubar[j] (first d-1 of nmask). */
+                for (unsigned int k = 0; k < nb; k++) {
+                    x1[j][k] ^= vbar[(size_t)j * nb + k];
+                    x1[j + 1][k] ^= ubar[(size_t)j * nb + k];
+                }
+                continue;
+            }
             size_t off = ell + (size_t)j * lambda;
 
             /* v*_j -> x1[j] */
@@ -602,7 +1416,6 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
      * Step 7: Finalize the zk_hash to get a0_tilde..ad_tilde (d+1 outputs).
      * ------------------------------------------------------------------ */
     {
-        uint8_t *a_out[3] = {a0_tilde, a1_tilde, a2_tilde};
         const uint8_t *x1p[VOLEITH_QS_COEFFS_MAX];
 
         for (unsigned int i = 0; i <= d; i++)
@@ -642,6 +1455,8 @@ voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
         free(V_T);
         free(bits_heap);
         free(tags);
+        free(and_wires);
+        free(zero_wa);
     }
     return 0;
 
@@ -672,7 +1487,72 @@ err:
     free(V_T);
     free(bits_heap);
     free(tags);
+    free(and_wires);
+    free(zero_wa);
     return -1;
+}
+
+int
+voleith_qs_prove(const voleith_circuit_t *circuit, const uint8_t *witness,
+                 const uint8_t *instance, unsigned int lambda, const uint8_t *u,
+                 const uint8_t **V, const uint8_t *chall_2, uint8_t *d_out,
+                 uint8_t *a0_tilde, uint8_t *a1_tilde, uint8_t *a2_tilde)
+{
+    /* v2 degree-2 public API preserved: adapt the three outputs to the
+     * degree-generic a_out[] the impl now takes. */
+    uint8_t *a_out[3] = {a0_tilde, a1_tilde, a2_tilde};
+    return qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL, NULL,
+                         chall_2, d_out, a_out, NULL);
+}
+
+int
+voleith_qs_prove_ex(const voleith_circuit_t *circuit, const uint8_t *witness,
+                    const uint8_t *instance, unsigned int lambda,
+                    const uint8_t *u, const uint8_t **V, const uint8_t *chall_2,
+                    uint8_t *d_out, uint8_t *a0_tilde, uint8_t *a1_tilde,
+                    uint8_t *a2_tilde, struct ichor_pool *pool)
+{
+    uint8_t *a_out[3] = {a0_tilde, a1_tilde, a2_tilde};
+    return qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL, NULL,
+                         chall_2, d_out, a_out, pool);
+}
+
+/*
+ * FAEST v3 (CRT) QuickSilver prove (base GF(2)).  As voleith_qs_prove, but the
+ * response masks come from the CRT mask field elements ubar/vbar (the nmask
+ * masks from VOLECommit; the first d-1 are the zero-form response masks, the
+ * last 4 are the consistency-check masks) rather than the VOLE correction
+ * columns, and the ell committed-bit bit-ness constraints are prepended (spec
+ * Figs 7.18/7.19).  V carries only the ell witness+and bit-columns (CRT-lifted
+ * tags).  ubar/vbar are nmask*(lambda/8) bytes.  a_out is the degree-generic
+ * opening vector (a_out[0..d]); the degree-d zero error a_out[d] is 0.
+ */
+int
+voleith_qs_prove_crt(const voleith_circuit_t *circuit, const uint8_t *witness,
+                     const uint8_t *instance, unsigned int lambda,
+                     const uint8_t *u, const uint8_t **V, const uint8_t *ubar,
+                     const uint8_t *vbar, const uint8_t *chall_2,
+                     uint8_t *d_out, uint8_t *const *a_out)
+{
+    if (!ubar || !vbar)
+        return -1;
+    return qs_prove_impl(circuit, witness, instance, lambda, u, V, ubar, vbar,
+                         chall_2, d_out, a_out, NULL);
+}
+
+int
+voleith_qs_prove_crt_ex(const voleith_circuit_t *circuit,
+                        const uint8_t *witness, const uint8_t *instance,
+                        unsigned int lambda, const uint8_t *u,
+                        const uint8_t **V, const uint8_t *ubar,
+                        const uint8_t *vbar, const uint8_t *chall_2,
+                        uint8_t *d_out, uint8_t *const *a_out,
+                        struct ichor_pool *pool)
+{
+    if (!ubar || !vbar)
+        return -1;
+    return qs_prove_impl(circuit, witness, instance, lambda, u, V, ubar, vbar,
+                         chall_2, d_out, a_out, pool);
 }
 
 int

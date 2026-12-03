@@ -5,6 +5,80 @@ All notable changes to libtalos_voleith are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0] [2026-12-03]
+
+FAEST v3: CRT masks + KOS 4-output check + degree-7 AES/Grøstl + degree-16
+Keccak (FIPS 202). Strictly additive and opt-in via a `vole_kind` byte in the
+48-byte proof header; v2 proofs and fingerprints are byte-identical. v3 is
+selected by the `em_*_v3` parameter sets.
+
+### Added
+
+- FAEST v3 prover/verifier (CRT masks + KOS check), opt-in via the `em_*_v3`
+  param globals (`voleith_params_em_{128,192,256}{s,f}_v3`) and dispatched on
+  `params->vole_kind`; the v2 path is byte-identical and unchanged. Clean-room
+  CRT table engine (`crt/`) generated at build time by `tools/crt_emit`,
+  self-verified and byte-exact against the reference.
+- Degree-generic QuickSilver high-degree constraint plumbing, degrees up to
+  `VOLEITH_QS_D_MAX`.
+- Degree-7 (`_d7`, meet-in-the-middle) S-box circuits `aes{128,256}_d7_gf8` and
+  `grostl{256,512}_d7`: smallest witness of the frozen/norm/d7 family; under v3
+  the smaller witness yields a smaller proof.
+- Keccak-f[1600] GF(2) degree-16 permutation circuit and the FIPS 202 sponge
+  (SHAKE128/256, SHA3-224/256/384/512) as GF(2) circuits.
+- `_d7` node-hash vt twins of the AES and Grøstl node hashes (9 vts): byte-
+  identical node output, smaller witness, drop-in for any `merkle_vt` /
+  `indexed_merkle_vt`.
+- Base-GF(2) SHAKE/SHA-3 Merkle tree set: a `node_hash_bit_vt` type and FIPS 202
+  node hashes (SHAKE128-256b, SHAKE256-512b, SHA3-256, SHA3-512) on the Keccak
+  sponge; a width-generic membership walk (public and secret direction) and
+  indexed non-membership circuit; leaf/inode hash mixing (e.g. a SHA3-512 leaf
+  under a single-permutation SHAKE256 inode). Standalone (does not compose into
+  the GF(2^8) ring signature). New example `example_membership_bit_vt_fips202`.
+- Base-GF(2) designated-opener ring signature (V5): a SHAKE-XOF DEM making the
+  QC-MDPC designated opener native to the base-GF(2) stack (no AES gates). The
+  signer seals its identity as `tag = prim_id || s || ct` with `s = M·eᵀ` and
+  `ct = id XOR SHAKE_λ(ds_iv || pack(support(e)))`, proven in circuit beside the
+  base-GF(2) syndrome gadget; one XOF squeeze is both KDF and stream cipher. New
+  `prim_id` rows 0x05 (SHAKE128, λ128) and 0x06 (SHAKE256, λ192/256), domain-
+  separated from the AES-family rows at the same (λ, n0). `prim_id` is not a
+  signed field: it is fixed by the opener set and bound by the proof (Fiat-Shamir
+  absorbs opener_set, opener_pk, s and ct), so tampering it without redoing the
+  proof fails verify. Opened by libtalos_syndrome ≥ 1.2.0; the cross-library
+  round-trip is covered at λ128/256 by `tests/test_rs_opener_oracle_bit`. New
+  example `example_rs_bit_opener_fips202`.
+- GF(2^8) designated-opener (V5) OTP/KDF hash is degree-form selectable via
+  `voleith_rs_config_t.opener_otp_d7`: 0 (default) keeps the frozen
+  AES-DM/Grøstl-256 twin, byte-identical; 1 emits the `_d7` twin (smaller OTP
+  inv_in) which under v3 cuts the opener proof a further ~16% (λ128) / ~20%
+  (λ256). The selector joins the cfg-fingerprint only when set.
+- Ring-signature sign/verify take a `voleith_threading_opts_t` worker pool via
+  `_ex` entry points on both stacks (`voleith_rs_sign_ex` / `voleith_rs_verify_ex`,
+  `voleith_rs_bit_sign_ex` / `voleith_rs_bit_verify_ex`); output and verdict are
+  independent of worker count, and the non-`_ex` entry points stay single-threaded.
+- Base-GF(2) v3 (CRT) prover and verifier are threaded across a pool (BAVC
+  commit/reconstruct, ConvertToVOLE, and the QuickSilver accumulate, folded back
+  in stream order, byte-identical to serial at any worker count) via `_ex` entry
+  points `voleith_verify_ex` / `voleith_verify_v2_ex`, `voleith_qs_{prove,verify}_ex`
+  / `_crt_ex`, and `voleith_vole_{commit,reconstruct}_crt_ex`. Determinism pinned
+  by `tests/test_bit_qs_thread_determinism`.
+- Examples showing the frozen/norm/d7 comparison: `example_aes_norm_d7_gf8`,
+  `example_membership_vt_norm_d7_gf8`.
+
+### Changed
+
+- The GF(2^8) ring-signature family (RSv1-v6, incl. the V5 opener) proves under
+  v3 when passed `em_*_v3` params, no code change needed. Measured with d7 node
+  hashes the RSv5 opener proof is ~8% smaller at λ128 and ~15% at λ256 vs the
+  v2/norm baseline.
+
+### Security
+
+- The value-form `norm` S-box family is rejected under v3 params (not converted
+  to v3 zero-form opening); the public API returns an error rather than produce
+  an unverifiable proof. Use `_d7` under v3; `norm` stays v2-only.
+  (`tests/test_gf8_norm_v3_reject.c`)
+
 ## [1.12.0] [2026-11-14]
 
 FAEST norm S-box circuit family, the Shipshape crypto-v3 registry, and

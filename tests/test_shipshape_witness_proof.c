@@ -47,6 +47,12 @@ check(const char *name, int cond)
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"
 
+/* crypto-v4 header: required to call introduced_version-4 entries (d7). */
+#define HDR4                                                                   \
+    ".shipshape 1\n"                                                           \
+    "field GF(2^8) irreducible 0x11B\n"                                        \
+    "stdlib crypto-v4\n"
+
 static const uint8_t FS_SEED[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
                                     0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC,
                                     0xDD, 0xEE, 0xFF, 0x01};
@@ -124,6 +130,11 @@ test_roundtrips(void)
     uint8_t a = 0x53;
     uint8_t x = 0x9C;
     uint8_t wit_a = 0x07, inst_b = 0x2B;
+    /* 16-byte key || 16-byte plaintext for the AES-d7 registry entry. */
+    static const uint8_t keypt[32] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+        0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55,
+        0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
 
     /* INV gadget: external %a, internal inverse filled by the generator. */
     roundtrip("inv",
@@ -136,6 +147,15 @@ test_roundtrips(void)
               HDR "WITNESS -> %x : byte\n"
                   "stdlib/crypto/aes/sbox(%x) -> %y\n",
               &x, 1, NULL, 0);
+
+    /* The degree-7 AES registry entry end to end: the witness generator must
+     * solve the meet-in-the-middle committed states (aes_d7_gf8_solve_pair) in
+     * addition to the frozen key-schedule inverses. */
+    roundtrip("encrypt_128_d7",
+              HDR4 "WITNESS -> %key : byte[16]\n"
+                   "WITNESS -> %pt : byte[16]\n"
+                   "stdlib/crypto/aes/encrypt_128_d7(%key, %pt) -> %ct\n",
+              keypt, 32, NULL, 0);
 
     /* A circuit with an INSTANCE wire and a product constraint binding it. */
     roundtrip("instance_product",

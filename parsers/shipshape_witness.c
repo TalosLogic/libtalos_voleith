@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "aes_norm_gf8_circuit.h"
+#include "aes_d7_gf8_circuit.h"
 #include "field.h"
 #include "gf8_circuit.h"
 #include "grostl_norm_gf8_circuit.h"
@@ -110,7 +111,7 @@ self_check(const voleith_gf8_circuit_t *circuit, const voleith_gf8_t *value)
  * ================================================================ */
 
 typedef struct {
-    int kind;                    /* 0 = AES, 1 = Grostl */
+    int kind;                    /* 0 = AES norm, 1 = Grostl norm, 2 = AES d7 */
     unsigned int nst;            /* state bytes (16 AES; 64/128 Grostl) */
     const gf8_wire_id *state_in; /* nst pool ids */
     const gf8_wire_id *k0;       /* 16 pool ids (AES only) */
@@ -180,12 +181,16 @@ build_norm_map(const voleith_gf8_circuit_t *circuit,
 {
     size_t n_aes = voleith_gf8_circuit_norm_count(circuit);
     size_t n_gro = voleith_gf8_circuit_grostl_norm_count(circuit);
+    size_t n_d7 = voleith_gf8_circuit_aes_d7_count(circuit);
     const gf8_norm_entry_t *ae = voleith_gf8_circuit_norm_constraints(circuit);
     const gf8_wire_id *ap = voleith_gf8_circuit_norm_wires(circuit);
     const gf8_grostl_norm_entry_t *ge =
         voleith_gf8_circuit_grostl_norm_constraints(circuit);
     const gf8_wire_id *gp = voleith_gf8_circuit_grostl_norm_wires(circuit);
-    size_t total = n_aes + n_gro;
+    const gf8_aes_d7_entry_t *de =
+        voleith_gf8_circuit_aes_d7_constraints(circuit);
+    const gf8_wire_id *dp = voleith_gf8_circuit_aes_d7_wires(circuit);
+    size_t total = n_aes + n_gro + n_d7;
     size_t e, i;
 
     memset(m, 0, sizeof(*m));
@@ -240,6 +245,28 @@ build_norm_map(const voleith_gf8_circuit_t *circuit,
         s->s_tilde = &gp[off + 2u * nst];
         map_norm_entry(m, wires, n_aes + e, gp, off, nst);
     }
+    for (e = 0; e < n_d7; e++) {
+        norm_solve_entry_t *s = &m->ents[n_aes + n_gro + e];
+        size_t off = de[e].wires_off;
+        unsigned int nst = de[e].nst;
+
+        if (nst != 16u) {
+            free_norm_map(m);
+            return -1;
+        }
+        s->kind = 2;
+        s->nst = nst;
+        s->state_in = &dp[off + 0u * nst]; /* slot 0: state_in */
+        s->s_tilde = &dp[off + 1u * nst];  /* slot 1: committed s_tilde */
+        s->k0 = &dp[off + 2u * nst];       /* slot 2: k_odd */
+        /* Only the s_tilde states are committed witnesses (role 2). */
+        for (i = 0; i < nst; i++) {
+            gf8_wire_id st = dp[off + 1u * nst + i];
+            m->role[st] = 2;
+            m->ent_of[st] = (int)(n_aes + n_gro + e);
+            m->idx_of[st] = (uint16_t)i;
+        }
+    }
     return 0;
 }
 
@@ -261,14 +288,22 @@ norm_fill_wire(norm_map_t *m, gf8_wire_id wid, size_t wp,
 
         for (q = 0; q < s->nst; q++)
             st_in[q] = value[s->state_in[q]];
-        if (s->kind == 0) {
+        switch (s->kind) {
+        case 0:
             for (q = 0; q < 16; q++)
                 k0[q] = value[s->k0[q]];
             aes_norm_gf8_solve_pair(st_in, k0, s->packed_val, s->stilde_val);
-        } else {
+            break;
+        case 2:
+            for (q = 0; q < 16; q++)
+                k0[q] = value[s->k0[q]];
+            aes_d7_gf8_solve_pair(st_in, k0, s->stilde_val);
+            break;
+        default:
             grostl_norm_gf8_solve_pair(st_in, s->nst, s->cols, s->shift,
                                        s->is_q, s->odd_round, s->packed_val,
                                        s->stilde_val);
+            break;
         }
         s->solved = 1;
     }
