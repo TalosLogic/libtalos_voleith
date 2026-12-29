@@ -37,9 +37,9 @@
  * against a PARAMETRIC registry entry is sufficient.  The per-length body
  * hash is advisory, not a gate.
  *
- * REG_HASH_PARAM (crypto-v2 hash-parametric) construction entries dispatch by
+ * REG_HASH_PARAM (hash-parametric) construction entries dispatch by
  * STRUCTURAL bracketed-name keying (W8.5a): the region carries the bracketed
- * name "fqn[type]" plus the resolved construction parameters (cv2_valid set),
+ * name "fqn[type]" plus the resolved construction parameters (hash_valid set),
  * and a construction backend registered under the exact bracketed name serves
  * it.  Authentication is implicit in the binary, the same model as PARAMETRIC.
  * With no construction backend registered (the production default), these fall
@@ -83,6 +83,18 @@
  * Returns 0 on success.  A nonzero return aborts witness generation: a
  * registered backend that cannot run is a build error, not a silent
  * fallthrough (the witness-generation design §7.3).
+ *
+ * What a backend is trusted with.  `ext` holds the region's inputs in the
+ * clear, which for the entries of the standard library are secrets: an AES
+ * or CMAC key, the leaf and directions of a Merkle path, the key and path
+ * of a ring signature.  `full` is the base of the whole witness array, not
+ * the region's span alone, so a backend can read and write every witness
+ * byte produced so far.  A backend is therefore code of the prover's own
+ * trust level: register only functions built into the same binary, and
+ * hold them to the rules of the library's witness builders (no branch,
+ * loop count or address chosen by a value in `ext`; wipe what they copy).
+ * The table is process-global: a backend registered by one part of a
+ * program serves every witness generation in it.
  */
 typedef int (*voleith_shipshape_witgen_backend_fn)(
     const voleith_shipshape_region_t *region, const uint8_t *ext,
@@ -97,6 +109,11 @@ typedef int (*voleith_shipshape_witgen_backend_fn)(
  *
  * Returns 0 on success.  Returns a negative value if any argument is NULL,
  * if fn is NULL, or if the registry is full.
+ *
+ * Threads.  The three register functions append to one process-global
+ * table with no lock.  Register every backend from one thread before any
+ * other thread parses or generates a witness; lookups after that only read
+ * the table and may run concurrently.
  *
  * NOTE: the spec doc (the witness-generation design §7.3) uses the constant name
  * VOLEITH_SHIPSHAPE_BODY_HASH_BYTES; the real symbol in the codebase is
@@ -124,7 +141,7 @@ int voleith_shipshape_witgen_register(
  *
  * Returns 0 on success.  Returns a negative value if any argument is NULL,
  * if the registry is full, or if `fqn` does not name a PARAMETRIC entry in
- * the frozen crypto-v1 registry (absent, or a different kind).  The
+ * the frozen standalone registry (absent, or a different kind).  The
  * PARAMETRIC-kind requirement is checked against
  * voleith_shipshape_registry[].kind so a FIXED or hash-parametric name can
  * never be registered through this structural-keying path.
@@ -133,7 +150,7 @@ int voleith_shipshape_witgen_register_parametric(
     const char *fqn, voleith_shipshape_witgen_backend_fn fn);
 
 /*
- * Register a Tier 2a witness backend for a crypto-v2 hash-parametric
+ * Register a Tier 2a witness backend for a hash-parametric
  * CONSTRUCTION entry named by its bracketed form `fqn` (W8.5a), for example
  * "stdlib/crypto/ring_sig/v1[aes_dm]".
  *
@@ -143,7 +160,7 @@ int voleith_shipshape_witgen_register_parametric(
  * therefore by the exact bracketed name only, authenticated implicitly by the
  * compiled-in frozen registry (the backend and the registry table link
  * together).  The matched region carries the resolved construction parameters
- * (cv2_valid, cv2_type_id, cv2_params) the backend uses to drive the walk.
+ * (hash_valid, hash_type_id, hash_params) the backend uses to drive the walk.
  *
  * `fqn` must have static lifetime; the registry stores the pointer, not a copy.
  * `fn` is the backend.
@@ -156,7 +173,7 @@ int voleith_shipshape_witgen_register_parametric(
  *
  * Returns 0 on success.  Returns a negative value if any argument is NULL, if
  * the registry is full, or if `fqn` is not a well-formed known bracketed
- * crypto-v2 construction name.
+ * construction name.
  */
 int voleith_shipshape_witgen_register_construction(
     const char *fqn, voleith_shipshape_witgen_backend_fn fn);
@@ -171,11 +188,11 @@ void voleith_shipshape_witgen_reset(void);
  * Look up the registered backend for one region (W8.4 interleaved skip).
  *
  * Resolution mirrors the dispatch decision: the region name is resolved in the
- * frozen crypto-v1 registry.  A FIXED entry matches a by-hash table entry whose
+ * frozen standalone registry.  A FIXED entry matches a by-hash table entry whose
  * name and frozen body hash both agree (constant-time hash compare); a
- * PARAMETRIC entry matches a by-name table entry on name alone.  A crypto-v2
- * construction region (region->cv2_valid set, a bracketed "fqn[type]" name not
- * in the crypto-v1 registry) matches a by-name construction table entry whose
+ * PARAMETRIC entry matches a by-name table entry on name alone.  A
+ * construction region (region->hash_valid set, a bracketed "fqn[type]" name not
+ * in the standalone registry) matches a by-name construction table entry whose
  * fqn equals the bracketed name.  An unrecognised non-construction name never
  * matches.
  *

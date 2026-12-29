@@ -137,7 +137,7 @@ main(void)
         vcrt_bilin_t alg;
 
         snprintf(name, sizeof(name), "full n=%u builds", n);
-        if (vcrt_bilin_full(n, &alg) != 0) {
+        if (voleith_vcrt_bilin_full(n, &alg) != 0) {
             check(name, 0);
         } else {
             check(name, 1);
@@ -152,7 +152,7 @@ main(void)
         }
 
         snprintf(name, sizeof(name), "short n=%u builds", n);
-        if (vcrt_bilin_short(n, &alg) != 0) {
+        if (voleith_vcrt_bilin_short(n, &alg) != 0) {
             check(name, 0);
         } else {
             check(name, 1);
@@ -173,7 +173,7 @@ main(void)
         vcrt_bilin_t alg;
 
         snprintf(name, sizeof(name), "full n=%u builds", n);
-        if (vcrt_bilin_full(n, &alg) != 0) {
+        if (voleith_vcrt_bilin_full(n, &alg) != 0) {
             check(name, 0);
             continue;
         }
@@ -191,7 +191,7 @@ main(void)
         vcrt_bilin_t alg;
 
         snprintf(name, sizeof(name), "f4 deg6 q=0x%x builds", q6[t]);
-        if (vcrt_bilin_residue_f4(q6[t], 6, &alg) != 0) {
+        if (voleith_vcrt_bilin_residue_f4(q6[t], 6, &alg) != 0) {
             check(name, 0);
         } else {
             check(name, 1);
@@ -205,7 +205,7 @@ main(void)
         }
 
         snprintf(name, sizeof(name), "f4 deg8 q=0x%x builds", q8[t]);
-        if (vcrt_bilin_residue_f4(q8[t], 8, &alg) != 0) {
+        if (voleith_vcrt_bilin_residue_f4(q8[t], 8, &alg) != 0) {
             check(name, 0);
         } else {
             check(name, 1);

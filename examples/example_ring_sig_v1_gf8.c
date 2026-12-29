@@ -11,11 +11,12 @@
  * vt / depth selection: edit the cfg struct at the top of main().  All
  * buffer sizes downstream are derived from `cfg.tree_hash->node_bytes`
  * and `cfg.depth_m`; swapping in any wrapped voleith_node_hash_vt
- * (`voleith_node_hash_aes_dm`, `voleith_node_hash_hirose`,
- * `voleith_node_hash_grostl256`, ...) and any depth in
- * [1, VOLEITH_RS_MEMBERSHIP_MAX_DEPTH] should "just work".  For
- * fixed-leaf vts (currently only hirose_fixed32) set cfg.sk_bytes ==
- * vt->fixed_leaf_bytes; variable-leaf vts accept any sk_bytes >= 1.
+ * (`voleith_node_hash_aes_dm_norm`, `voleith_node_hash_hirose_norm`,
+ * `voleith_node_hash_grostl256_fixed_norm`, ...) and any depth in
+ * [1, VOLEITH_RS_MEMBERSHIP_MAX_DEPTH] should "just work".  Use a _norm
+ * vt with a v2 parameter set and the _d7 vt of the same hash with a v3
+ * set.  For fixed-leaf vts set cfg.sk_bytes == vt->fixed_leaf_bytes;
+ * variable-leaf vts accept any sk_bytes >= 1.
  *
  * Demonstration outline:
  *   1. Enroll N members with deterministic test sks; build the
@@ -33,8 +34,7 @@
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
 
-#include "node_hash_vt.h"
-#include "ring_sig_v1_gf8.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +56,7 @@ main(void)
      * signing member.  Everything downstream derives from these.
      */
     voleith_rs_membership_config_t cfg = {
-        .tree_hash = &voleith_node_hash_hirose_fixed32,
+        .tree_hash = &voleith_node_hash_hirose_fixed32_norm,
         .owf_hash = NULL,
         .sk_bytes = 32, /* matches hirose_fixed32 node_bytes */
         .depth_m = 5,
@@ -94,7 +94,7 @@ main(void)
     /* 1. Enroll members                                                    */
     /* ------------------------------------------------------------------ */
     uint8_t *sks = calloc(n_members, sk_bytes);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_membership_path_t *paths = calloc(n_members, sizeof(*paths));
     uint8_t *sib_storage = calloc(n_members, depth_m * W);
     if (sks == NULL || paths == NULL || sib_storage == NULL) {
@@ -125,8 +125,9 @@ main(void)
     struct timespec t0, t1;
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int rc = voleith_rsv1_sign(&sig, &cfg, &params, sks + signer * sk_bytes,
-                               root, &paths[signer], NULL, NULL, m, m_len);
+    int rc =
+        voleith_rsv1_sign(&sig, &cfg, &params, sks + signer * sk_bytes, root,
+                          &paths[signer], NULL, NULL, m, m_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign failed\n");
@@ -163,7 +164,8 @@ main(void)
     /* 4. Verify the unpacked signature                                     */
     /* ------------------------------------------------------------------ */
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    rc = voleith_rsv1_verify(&unpacked, &cfg, &params, root, NULL, m, m_len);
+    rc = voleith_rsv1_verify(&unpacked, &cfg, &params, root, NULL, m, m_len,
+                             NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     printf("Verify:  %s in %.2f ms\n", rc == 0 ? "PASS" : "FAIL",
            elapsed_ms(t0, t1));
@@ -183,8 +185,8 @@ main(void)
     uint8_t bad_m[sizeof(m)];
     memcpy(bad_m, m, m_len);
     bad_m[0] ^= 0x01;
-    rc =
-        voleith_rsv1_verify(&unpacked, &cfg, &params, root, NULL, bad_m, m_len);
+    rc = voleith_rsv1_verify(&unpacked, &cfg, &params, root, NULL, bad_m, m_len,
+                             NULL);
     printf("Tamper:  verify on flipped m -> %s (expected REJECT)\n",
            rc == -1 ? "REJECT" : "ACCEPT?!");
     int tamper_ok = (rc == -1);

@@ -29,12 +29,7 @@
  *
  * Returns 0 on full success; nonzero on any unexpected failure.
  */
-
-#include "rs.h"
-#include "rs_chunk_cert_proof.h"
-#include "rs_consistency.h"
-#include "rs_membership.h"
-#include "rs_wire.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,7 +53,7 @@ main(void)
 {
     const voleith_rs_cr_profile_t cr = VOLEITH_RS_CR_128;
     voleith_params_t params = voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr);
+    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr, &params);
     const size_t n = N_CHUNKS, k = K_CHUNKS, cb = CHUNK_BYTES;
     const size_t digb = voleith_rs_cr_digest_bytes(cr);
     const size_t W = vt->node_bytes;
@@ -147,8 +142,8 @@ main(void)
 
     /* ---- Owner: issue the membership certificate for chunk SHOW_INDEX. ---- */
     if (voleith_rs_chunk_cert_prove(&cert, &params, cr, NULL, n, idx, fwk,
-                                    digests + idx * digb, root, siblings,
-                                    &meta) != 0) {
+                                    digests + idx * digb, root, siblings, &meta,
+                                    NULL, NULL) != 0) {
         fail("cert_prove");
         goto cleanup;
     }
@@ -287,8 +282,8 @@ main(void)
             cert_view.len = cert_len;
 
             if (voleith_rs_chunk_cert_verify(&cert_view, &params, cr, NULL, n,
-                                             idx, cdigest, root_p, &pmeta, R,
-                                             W) != 0) {
+                                             idx, cdigest, root_p, &pmeta, R, W,
+                                             NULL) != 0) {
                 fail("certificate did not verify from the wire bytes");
                 goto cleanup;
             }

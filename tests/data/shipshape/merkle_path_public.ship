@@ -1,42 +1,44 @@
-# Merkle path verification with statically-resolved PUBLIC directions.
-# The bundled structural stdlib is empty in v1 (ISA 4), so the node
-# compression is composed in user space: H(L,R) = AES_L(R), a keyed
-# compression returning the 16-byte ciphertext.  The direction at each
-# level is known at circuit-build time, so the (left,right) order is fixed
-# in the call: level 0 dir=0 (leaf is left), level 1 dir=1 (subtree is right).
-.shipshape 1
+# Merkle path verification with statically-resolved PUBLIC directions,
+# composed from the two node-hash entries: node_hash/leaf hashes the leaf
+# data into a node and node_hash/inode compresses two child nodes into their
+# parent.  The direction at each level is known at circuit-build time, so the
+# (left, right) order is fixed in the call: level 0 dir=0 (the current node is
+# the left child), level 1 dir=1 (the current node is the right child).  That
+# is leaf index 2 of a 4-leaf tree.
+#
+# The bracket selects the node hash.  aes_dm_norm has 16-byte nodes and takes
+# leaf data of any length; it is the norm S-box form, for the v2 parameter
+# sets (aes_dm_d7 is the same hash for the v3 sets).  A path whose directions
+# are secret is merkle/path_secret[H] or merkle/path_from_leaf[H].
+.shipshape 2
 field GF(2^8) irreducible 0x11B
 stdlib crypto-v1
-
-# Keyed compression H(left, right) = AES_left(right).
-subcircuit user/compress (%left : byte[16], %right : byte[16]) -> (%out : byte[16]) {
-stdlib/crypto/aes/encrypt_128(%left, %right) -> %out
-}
 
 WITNESS -> %leaf : byte[16]
 WITNESS -> %sib0 : byte[16]
 WITNESS -> %sib1 : byte[16]
 INSTANCE -> %root : byte[16]
 
-# level 0 (dir = 0): leaf is the left input
-user/compress(%leaf, %sib0) -> %n0
+stdlib/crypto/node_hash/leaf[aes_dm_norm](%leaf) -> %n0
+# level 0 (dir = 0): the leaf node is the left input
+stdlib/crypto/node_hash/inode[aes_dm_norm](%n0, %sib0) -> %n1
 # level 1 (dir = 1): the level-0 node is the right input
-user/compress(%sib1, %n0) -> %n1
+stdlib/crypto/node_hash/inode[aes_dm_norm](%sib1, %n1) -> %n2
 
 # the computed root must equal the public root
-ASSERT_EQUAL %n1[0] %root[0]
-ASSERT_EQUAL %n1[1] %root[1]
-ASSERT_EQUAL %n1[2] %root[2]
-ASSERT_EQUAL %n1[3] %root[3]
-ASSERT_EQUAL %n1[4] %root[4]
-ASSERT_EQUAL %n1[5] %root[5]
-ASSERT_EQUAL %n1[6] %root[6]
-ASSERT_EQUAL %n1[7] %root[7]
-ASSERT_EQUAL %n1[8] %root[8]
-ASSERT_EQUAL %n1[9] %root[9]
-ASSERT_EQUAL %n1[10] %root[10]
-ASSERT_EQUAL %n1[11] %root[11]
-ASSERT_EQUAL %n1[12] %root[12]
-ASSERT_EQUAL %n1[13] %root[13]
-ASSERT_EQUAL %n1[14] %root[14]
-ASSERT_EQUAL %n1[15] %root[15]
+ASSERT_EQUAL %n2[0] %root[0]
+ASSERT_EQUAL %n2[1] %root[1]
+ASSERT_EQUAL %n2[2] %root[2]
+ASSERT_EQUAL %n2[3] %root[3]
+ASSERT_EQUAL %n2[4] %root[4]
+ASSERT_EQUAL %n2[5] %root[5]
+ASSERT_EQUAL %n2[6] %root[6]
+ASSERT_EQUAL %n2[7] %root[7]
+ASSERT_EQUAL %n2[8] %root[8]
+ASSERT_EQUAL %n2[9] %root[9]
+ASSERT_EQUAL %n2[10] %root[10]
+ASSERT_EQUAL %n2[11] %root[11]
+ASSERT_EQUAL %n2[12] %root[12]
+ASSERT_EQUAL %n2[13] %root[13]
+ASSERT_EQUAL %n2[14] %root[14]
+ASSERT_EQUAL %n2[15] %root[15]

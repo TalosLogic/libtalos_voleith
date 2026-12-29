@@ -63,6 +63,12 @@
  * (voleith_shipshape_registry_inline, Goal 2 rule iii structural identity),
  * the exact wire count is re-checked against the budget, and one region
  * marker named by the FQN is recorded.
+ *
+ * General opcodes of format major 2 (SPEC 4.3.3 - 4.3.5, 4.6, 5.6 - 5.9):
+ * ASSERT_PRODUCT3, ASSERT_LT, MUX_INSTANCE, NIBBLE, BIT, ASSERT_LT_BYTES
+ * and ASSERT_IN_RANGE, and the vector operand (a whole vector or a `++`
+ * chain) on ADD, ASSERT_ZERO, ASSERT_EQUAL and the three comparisons.
+ * Major 1 had none of them.  They are in major 2 at minor 0.
  */
 
 #include <stdint.h>
@@ -74,6 +80,10 @@
 #include "shipshape_internal.h"
 #include "shipshape_node_hash_types.h"
 #include "shipshape_registry.h"
+
+#include "circuit_public.h"
+#include "indexed_merkle_vt_gf8_circuit.h"
+#include "range_gf8_circuit.h"
 #include "util.h"
 
 /* ================================================================
@@ -84,19 +94,22 @@
  * / CONST_BIT declarations (is_decl 1, which become the public declaration
  * table) and the internal outputs of gates, assertions, and ASSERT_BIT
  * rebindings (is_decl 0).  Lookups resolve operands for define-before-use
- * (S2) and carry the flow-sensitive `bit` refinement (S5).  On success the
- * circuit is handed to the caller and the public decl table is built from
- * the is_decl entries; on any failure ctx_free releases everything.
+ * (S2) and carry the flow-sensitive `bit` refinement (S5); they go through
+ * a name index (ss_names_t), as do the lookups of definitions.  On success
+ * the circuit is handed to the caller and the public decl table is built
+ * from the is_decl entries; on any failure ctx_free releases everything.
  * ================================================================ */
 
 typedef struct {
-    char *name;             /* declared name without the '%' sigil; owned */
-    gf8_wire_id first_wire; /* element 0 (invalid for a zero-length vector) */
-    gf8_wire_id *elems;     /* explicit element wires, or NULL if contiguous */
-    size_t length;          /* element count: vector N (>= 0); scalar 1 */
-    int is_vector;          /* 1 if declared with a [N] type */
-    int is_bit;             /* current refinement type: 1 bit, 0 byte (S5) */
-    int is_decl; /* 1 for a top-level WITNESS/INSTANCE/CONST/CONST_BIT */
+    char *name; /* declared name without the '%' sigil; owned */
+    voleith_gf8_wire_id
+        first_wire; /* element 0 (invalid for a zero-length vector) */
+    voleith_gf8_wire_id
+        *elems;    /* explicit element wires, or NULL if contiguous */
+    size_t length; /* element count: vector N (>= 0); scalar 1 */
+    int is_vector; /* 1 if declared with a [N] type */
+    int is_bit;    /* current refinement type: 1 bit, 0 byte (S5) */
+    int is_decl;   /* 1 for a top-level WITNESS/INSTANCE/CONST/CONST_BIT */
     voleith_shipshape_decl_kind_t decl_kind; /* valid iff is_decl */
 } ss_sym_t;
 
@@ -124,31 +137,78 @@ typedef struct {
     const char *body_end;
 } ss_subckt_t;
 
+/*
+ * Name index of one table (the symbols of a scope, or the definitions): an
+ * AVL tree ordered by (length, bytes).  A lookup costs at most about
+ * 1.44 * log2(n) comparisons whatever names the file uses; the file chooses
+ * its names, so a hash table without a secret key would not give that.
+ * Node i belongs to table entry i.  A link is a node index plus one and 0
+ * is "none", so a zeroed index is an empty one.
+ */
+typedef struct {
+    const char *name; /* borrowed from the table entry, which owns it */
+    size_t len;
+    uint32_t left, right;
+    int height; /* of the subtree rooted here; a leaf is 1 */
+} ss_nnode_t;
+
+typedef struct {
+    ss_nnode_t *nodes;
+    size_t n;
+    size_t cap;
+    uint32_t root;
+} ss_names_t;
+
 typedef struct {
     voleith_gf8_circuit_t *circuit;
     ss_sym_t *syms; /* the current scope: top level, or an inlined body */
     size_t n_syms;
     size_t cap_syms;
-    ss_subckt_t *defs; /* top-level subcircuit definitions, file order */
+    ss_names_t sym_names; /* index of syms[].name, same scope */
+    ss_subckt_t *defs;    /* top-level subcircuit definitions, file order */
     size_t n_defs;
     size_t cap_defs;
+    ss_names_t def_names;                /* index of defs[].name */
     voleith_shipshape_region_t *regions; /* inlining-order call sites */
     size_t n_regions;
     size_t cap_regions;
     size_t inline_depth; /* current call-inlining recursion depth */
-    const char *buf;     /* input buffer, for body re-lexing */
+    /*
+     * Constraint budget (budget_constraints): the weight of the side-table
+     * entries counted so far, and how many entries of each side table that
+     * covers.
+     */
+    size_t side_weight;
+    size_t seen_lt, seen_norm, seen_grostl_norm, seen_d7;
+    size_t seen_aes_d7, seen_grostl_d7, seen_syndrome;
+    uint64_t call_cost; /* MAX_CALL_COST spent so far (parse_call) */
+    /* MAX_SYNDROME_WORK spent so far (assert_syndrome_g) */
+    uint64_t syndrome_work;
+    /* Which circuit wires are public (proof/circuit_public.h), bit i for
+     * wire i, marked for the first pub_seen wires.  Extended on demand by
+     * the first ASSERT_SYNDROME and each later one; NULL until then. */
+    uint8_t *pub_bits;
+    size_t pub_seen;
+    const char *buf; /* input buffer, for body re-lexing */
     size_t buf_len;
     const voleith_shipshape_limits_t *eff;
-    int stdlib_version; /* 1=crypto-v1 2=crypto-v2 3=crypto-v3 4=crypto-v4 */
-    int format_minor;   /* declared `.shipshape` minor (major is fixed at 1) */
+    int stdlib_version; /* 1 = crypto-v1 */
+    int format_minor;   /* declared `.shipshape` minor (major is fixed at 2) */
 } ss_parse_ctx_t;
 
-/* A growable list of wire ids: call arguments (`++` chains and whole-vector
- * operands) flatten to a wire list before binding to parameters. */
+/*
+ * A growable list of wire ids: call arguments and vector operands (`++`
+ * chains and whole-vector operands) flatten to a wire list.  resolve_arg
+ * also records the argument's type and form: is_bit is 1 iff every operand
+ * of the chain is `bit` typed, and is_scalar is 1 iff the argument is one
+ * scalar operand (no whole vector, no `++`).
+ */
 typedef struct {
-    gf8_wire_id *w;
+    voleith_gf8_wire_id *w;
     size_t n;
     size_t cap;
+    int is_bit;
+    int is_scalar;
 } ss_wlist_t;
 
 /*
@@ -183,9 +243,19 @@ static int parse_header(ss_lexer_t *, int *, int *);
 /* Symbol table and declarations (W3.4). */
 static int tok_word_is(const ss_token_t *, const char *);
 static char *dup_name(const char *, size_t);
+static int names_cmp(const char *, size_t, const ss_nnode_t *);
+static int names_height(const ss_names_t *, uint32_t);
+static void names_fix_height(ss_names_t *, uint32_t);
+static uint32_t names_rot_left(ss_names_t *, uint32_t);
+static uint32_t names_rot_right(ss_names_t *, uint32_t);
+static uint32_t names_link(ss_names_t *, uint32_t, uint32_t);
+static int names_find(const ss_names_t *, const char *, size_t);
+static int names_add(ss_names_t *, const char *, size_t);
+static void names_free(ss_names_t *);
 static int ctx_lookup(const ss_parse_ctx_t *, const char *, size_t);
 static int ctx_add_sym(ss_parse_ctx_t *, const char *, size_t);
 static int budget_wires(const ss_parse_ctx_t *, size_t);
+static int budget_constraints(ss_parse_ctx_t *);
 static int expect_tok(ss_lexer_t *, ss_tok_kind_t, ss_token_t *);
 static int parse_type(ss_lexer_t *, ss_token_t *, int *, int *, size_t *);
 static int lower_input_decl(ss_parse_ctx_t *, voleith_shipshape_decl_kind_t,
@@ -199,27 +269,38 @@ static void gp_init(ss_gp_t *, ss_lexer_t *);
 static void gp_advance(ss_gp_t *);
 static int gp_eat(ss_gp_t *, ss_tok_kind_t, ss_token_t *);
 static int gp_end(ss_gp_t *);
-static int gp_operand(ss_gp_t *, ss_parse_ctx_t *, gf8_wire_id *, int *);
-static int gp_bind(ss_gp_t *, ss_parse_ctx_t *, gf8_wire_id, int);
+static int gp_operand(ss_gp_t *, ss_parse_ctx_t *, voleith_gf8_wire_id *,
+                      int *);
+static int gp_bind(ss_gp_t *, ss_parse_ctx_t *, voleith_gf8_wire_id, int);
+static int gp_bind_vec(ss_gp_t *, ss_parse_ctx_t *, const voleith_gf8_wire_id *,
+                       size_t, int);
 static int gate_add(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_add_const(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_linear_map(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_square(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_mul(ss_parse_ctx_t *, ss_gp_t *);
+static int gate_scale_instance(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_mux(ss_parse_ctx_t *, ss_gp_t *);
+static int gate_mux_instance(ss_parse_ctx_t *, ss_gp_t *);
+static int gate_nibble(ss_parse_ctx_t *, ss_gp_t *);
+static int gate_bit(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_inv(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_sum(ss_parse_ctx_t *, ss_gp_t *);
 static int gate_frobenius(ss_parse_ctx_t *, ss_gp_t *);
 static int assert_zero_g(ss_parse_ctx_t *, ss_gp_t *);
 static int assert_equal_g(ss_parse_ctx_t *, ss_gp_t *);
 static int assert_product_g(ss_parse_ctx_t *, ss_gp_t *);
+static int assert_product3_g(ss_parse_ctx_t *, ss_gp_t *);
+static int assert_lt_g(ss_parse_ctx_t *, ss_gp_t *);
+static int assert_lt_bytes_g(ss_parse_ctx_t *, ss_gp_t *);
+static int assert_in_range_g(ss_parse_ctx_t *, ss_gp_t *);
 static int assert_bit_g(ss_parse_ctx_t *, ss_gp_t *);
 static int assert_const_g(ss_parse_ctx_t *, ss_gp_t *);
 static int parse_gate_line(ss_parse_ctx_t *, ss_lexer_t *, const ss_token_t *);
 
 /* Subcircuits, inlining, regions (W3.6). */
-static gf8_wire_id sym_elem(const ss_sym_t *, size_t);
-static int wlist_push(ss_wlist_t *, gf8_wire_id);
+static voleith_gf8_wire_id sym_elem(const ss_sym_t *, size_t);
+static int wlist_push(ss_wlist_t *, voleith_gf8_wire_id);
 static void wlist_free(ss_wlist_t *);
 static int gp_type(ss_gp_t *, int *, int *, size_t *);
 static int starts_with(const ss_token_t *, const char *);
@@ -228,17 +309,19 @@ static const ss_subckt_t *find_def(const ss_parse_ctx_t *, const char *,
 static int parse_param_list(ss_gp_t *, ss_param_t **, size_t *);
 static void free_params(ss_param_t *, size_t);
 static int parse_subckt_def(ss_parse_ctx_t *, ss_lexer_t *);
-static int resolve_operand_wires(ss_gp_t *, ss_parse_ctx_t *, ss_wlist_t *);
+static int resolve_operand_wires(ss_gp_t *, ss_parse_ctx_t *, ss_wlist_t *,
+                                 int *, int *);
 static int resolve_arg(ss_gp_t *, ss_parse_ctx_t *, ss_wlist_t *);
 static int region_reserve(ss_parse_ctx_t *, const char *, size_t *, size_t *);
 static int inline_call(ss_parse_ctx_t *, const ss_subckt_t *, ss_wlist_t *,
                        size_t, ss_token_t *, size_t);
 static int parse_call(ss_parse_ctx_t *, ss_lexer_t *, const ss_token_t *);
 
-/* Tier 2a registry calls (W3.7) and crypto-v2 hash-parametric calls. */
+/* Tier 2a registry calls (W3.7) and hash-parametric calls. */
 static int registry_lookup(const char *, size_t);
-static int registry_call(ss_parse_ctx_t *, size_t, ss_wlist_t *, size_t,
-                         ss_token_t *, size_t);
+static int registry_call(ss_parse_ctx_t *, size_t,
+                         const voleith_ss_sel_value_t *, size_t, ss_wlist_t *,
+                         size_t, ss_token_t *, size_t);
 static int registry_lookup_hash(const char *, size_t);
 static int registry_call_hash(ss_parse_ctx_t *, size_t,
                               const voleith_node_hash_vt *, ss_wlist_t *,
@@ -279,7 +362,7 @@ static void
 resolve_limits(const voleith_shipshape_limits_t *req,
                voleith_shipshape_limits_t *eff)
 {
-    voleith_shipshape_limits_t zero = {0, 0, 0, 0};
+    voleith_shipshape_limits_t zero = {0, 0, 0, 0, 0, 0, 0, 0};
 
     if (req == NULL)
         req = &zero;
@@ -289,6 +372,18 @@ resolve_limits(const voleith_shipshape_limits_t *req,
         clamp_limit(req->max_file_bytes, VOLEITH_SHIPSHAPE_MAX_FILE_BYTES);
     eff->max_line_bytes =
         clamp_limit(req->max_line_bytes, VOLEITH_SHIPSHAPE_MAX_LINE_BYTES);
+    eff->max_constraints =
+        clamp_limit(req->max_constraints, VOLEITH_SHIPSHAPE_MAX_CONSTRAINTS);
+    eff->max_regions =
+        clamp_limit(req->max_regions, VOLEITH_SHIPSHAPE_MAX_REGIONS);
+    eff->max_call_cost = req->max_call_cost;
+    if (eff->max_call_cost == 0 ||
+        eff->max_call_cost > VOLEITH_SHIPSHAPE_MAX_CALL_COST)
+        eff->max_call_cost = VOLEITH_SHIPSHAPE_MAX_CALL_COST;
+    eff->max_syndrome_work = req->max_syndrome_work;
+    if (eff->max_syndrome_work == 0 ||
+        eff->max_syndrome_work > VOLEITH_SHIPSHAPE_MAX_SYNDROME_WORK)
+        eff->max_syndrome_work = VOLEITH_SHIPSHAPE_MAX_SYNDROME_WORK;
 }
 
 /* ================================================================
@@ -448,19 +543,29 @@ voleith_shipshape_lex_next_token(ss_lexer_t *lx, ss_token_t *out)
         out->kind = is_path ? SS_TOK_PATH : SS_TOK_WORD;
     } else if (is_dec_digit(c)) {
         if (c == '0' && i + 1 < len && s[i + 1] == 'x') {
-            /* Byte literal: "0x" 2hex, lowercase x only (FORMAT 2.4). */
-            int hi, lo;
+            /*
+             * Byte literal "0x" 2hex, or byte string "0x" and four or more
+             * hex digits, an even number; lowercase x only (FORMAT 2.4).
+             */
+            size_t hstart;
 
             i += 2;
-            if (i + 1 >= len || (hi = hex_val((unsigned char)s[i])) < 0 ||
-                (lo = hex_val((unsigned char)s[i + 1])) < 0)
+            hstart = i;
+            while (i < len && hex_val((unsigned char)s[i]) >= 0)
+                i++;
+            if (i - hstart < 2 || ((i - hstart) & 1u) != 0)
                 return VOLEITH_SHIPSHAPE_ERR_LITERAL;
-            i += 2;
-            /* Exactly two hex digits: no third hex/id-char may glue on. */
+            /* No id-char may glue on after the hex digits. */
             if (i < len && is_id_char((unsigned char)s[i]))
                 return VOLEITH_SHIPSHAPE_ERR_LITERAL;
-            out->kind = SS_TOK_BYTE_LIT;
-            out->byte_val = (uint8_t)((hi << 4) | lo);
+            if (i - hstart == 2) {
+                out->kind = SS_TOK_BYTE_LIT;
+                out->byte_val =
+                    (uint8_t)((hex_val((unsigned char)s[hstart]) << 4) |
+                              hex_val((unsigned char)s[hstart + 1]));
+            } else {
+                out->kind = SS_TOK_BYTES_LIT;
+            }
         } else {
             /* Integer literal: "0" / %x31-39 *DIGIT, no leading zero. */
             size_t dstart = i;
@@ -566,18 +671,17 @@ lex_next_word(ss_lexer_t *lx, const char **word, size_t *wlen)
  * ================================================================ */
 
 /*
- * Format-version support (docs/private/SHIPSHAPE_FORMAT_VERSIONING.md).  The
- * format axis is semver MAJOR.MINOR.  This parser dispatches solely to the
- * major-1 opcode table and accepts declared minors up to SS_FORMAT_MAX_MINOR.
- * A new Tier 1 opcode is an additive MINOR bump; SCALE_INSTANCE is the first
- * minor-1 opcode (see SS_MINOR_SCALE_INSTANCE and parse_gate_line).
+ * Format-version support.  The format axis is semver MAJOR.MINOR.  This
+ * parser reads format major 2 only and accepts declared minors up to
+ * SS_FORMAT_MAX_MINOR; a `.shipshape 1` file is rejected at the header
+ * (ERR_HEADER).  Every opcode of major 1, SCALE_INSTANCE (1.1) included, is
+ * in major 2 at minor 0, and so are the opcodes major 2 adds.  A new Tier 1
+ * opcode after the first release of major 2 is an additive MINOR bump: it
+ * is gated in parse_gate_line on ctx->format_minor and a file that declares
+ * a lower minor gets ERR_OPCODE_VERSION.  No opcode is gated at 2.0.
  */
-#define SS_FORMAT_MAJOR 1
-#define SS_FORMAT_MAX_MINOR 1
-
-/* introduced_minor column of the major-1 opcode table: every spec 4-5 opcode
- * is 0; SCALE_INSTANCE is the first minor-1 addition. */
-#define SS_MINOR_SCALE_INSTANCE 1
+#define SS_FORMAT_MAJOR 2
+#define SS_FORMAT_MAX_MINOR 0
 
 /*
  * Parse a single non-negative decimal component of the version token from the
@@ -703,66 +807,27 @@ match_header_line(ss_lexer_t *lx, const char *const *expect)
 }
 
 /*
- * Parse the three mandatory header lines in order (FORMAT 3.1).  Accepts
- * `stdlib crypto-v1`, `crypto-v2`, `crypto-v3`, or `crypto-v4` on the third line and
- * reports which was found via *version (set to 1, 2, or 3).  Returns 0 on
- * success or a negative voleith_shipshape_error_t.
+ * Parse the three mandatory header lines in order (FORMAT 3.1).  The third
+ * line is `stdlib crypto-v1`: format major 2 has one stdlib version.  The
+ * version found is reported via *version (1); a later stdlib version adds
+ * its keyword here and its entries carry a higher introduced_version.
+ * Returns 0 on success or a negative voleith_shipshape_error_t.
  */
 static int
 parse_header(ss_lexer_t *lx, int *version, int *format_minor)
 {
     static const char *const field_line[] = {"field", "GF(2^8)", "irreducible",
                                              "0x11B", NULL};
-    static const char kw_stdlib[] = "stdlib";
-    static const char kw_v1[] = "crypto-v1";
-    static const char kw_v2[] = "crypto-v2";
-    static const char kw_v3[] = "crypto-v3";
-    static const char kw_v4[] = "crypto-v4";
-    const char *w;
-    size_t wl;
+    static const char *const stdlib_line[] = {"stdlib", "crypto-v1", NULL};
     int r;
 
     if ((r = parse_version_line(lx, format_minor)) != 0)
         return r;
     if ((r = match_header_line(lx, field_line)) != 0)
         return r;
-
-    /*
-     * Third line: skip blank/comment lines, then match "stdlib" followed by
-     * "crypto-v1", "crypto-v2", "crypto-v3", or "crypto-v4" (FORMAT 3.1).
-     */
-    for (;;) {
-        r = voleith_shipshape_lex_read_line(lx);
-        if (r == 1)
-            return VOLEITH_SHIPSHAPE_ERR_HEADER;
-        if (r < 0)
-            return r;
-        lex_next_word(lx, &w, &wl);
-        if (wl != 0)
-            break;
-    }
-    if (wl != sizeof(kw_stdlib) - 1 ||
-        voleith_const_memcmp(w, kw_stdlib, wl) != 0)
-        return VOLEITH_SHIPSHAPE_ERR_HEADER;
-    lex_next_word(lx, &w, &wl);
-    if (wl == sizeof(kw_v4) - 1 && voleith_const_memcmp(w, kw_v4, wl) == 0) {
-        *version = 4;
-    } else if (wl == sizeof(kw_v3) - 1 &&
-               voleith_const_memcmp(w, kw_v3, wl) == 0) {
-        *version = 3;
-    } else if (wl == sizeof(kw_v2) - 1 &&
-               voleith_const_memcmp(w, kw_v2, wl) == 0) {
-        *version = 2;
-    } else if (wl == sizeof(kw_v1) - 1 &&
-               voleith_const_memcmp(w, kw_v1, wl) == 0) {
-        *version = 1;
-    } else {
-        return VOLEITH_SHIPSHAPE_ERR_HEADER;
-    }
-    /* No trailing tokens. */
-    lex_next_word(lx, &w, &wl);
-    if (wl != 0)
-        return VOLEITH_SHIPSHAPE_ERR_HEADER;
+    if ((r = match_header_line(lx, stdlib_line)) != 0)
+        return r;
+    *version = 1;
     return 0;
 }
 
@@ -794,21 +859,174 @@ dup_name(const char *s, size_t n)
 }
 
 /*
+ * Order the slice [name, name+len) against a node's name: shorter first,
+ * then by bytes.  Names are public text of the circuit file, and an order
+ * is needed, so this is memcmp and not voleith_const_memcmp.
+ */
+static int
+names_cmp(const char *name, size_t len, const ss_nnode_t *nd)
+{
+    if (len != nd->len)
+        return len < nd->len ? -1 : 1;
+    return len == 0 ? 0 : memcmp(name, nd->name, len);
+}
+
+static int
+names_height(const ss_names_t *t, uint32_t at)
+{
+    return at == 0 ? 0 : t->nodes[at - 1].height;
+}
+
+static void
+names_fix_height(ss_names_t *t, uint32_t at)
+{
+    ss_nnode_t *nd = &t->nodes[at - 1];
+    int hl = names_height(t, nd->left);
+    int hr = names_height(t, nd->right);
+
+    nd->height = (hl > hr ? hl : hr) + 1;
+}
+
+/* Rotate the subtree at `at` to the left; returns its new root. */
+static uint32_t
+names_rot_left(ss_names_t *t, uint32_t at)
+{
+    uint32_t r = t->nodes[at - 1].right;
+
+    t->nodes[at - 1].right = t->nodes[r - 1].left;
+    t->nodes[r - 1].left = at;
+    names_fix_height(t, at);
+    names_fix_height(t, r);
+    return r;
+}
+
+/* Rotate the subtree at `at` to the right; returns its new root. */
+static uint32_t
+names_rot_right(ss_names_t *t, uint32_t at)
+{
+    uint32_t l = t->nodes[at - 1].left;
+
+    t->nodes[at - 1].left = t->nodes[l - 1].right;
+    t->nodes[l - 1].right = at;
+    names_fix_height(t, at);
+    names_fix_height(t, l);
+    return l;
+}
+
+/*
+ * Link node `nw` into the subtree at `at` and rebalance; returns the
+ * subtree's new root.  If the name is already there the tree is left as it
+ * is, so a lookup keeps returning the first entry of that name.  The
+ * recursion is as deep as the tree is high: under 48 levels for any count
+ * names_add accepts.
+ */
+static uint32_t
+names_link(ss_names_t *t, uint32_t at, uint32_t nw)
+{
+    ss_nnode_t *nd;
+    int c, bal;
+
+    if (at == 0)
+        return nw;
+    nd = &t->nodes[at - 1];
+    c = names_cmp(t->nodes[nw - 1].name, t->nodes[nw - 1].len, nd);
+    if (c == 0)
+        return at;
+    if (c < 0)
+        nd->left = names_link(t, nd->left, nw);
+    else
+        nd->right = names_link(t, nd->right, nw);
+    names_fix_height(t, at);
+
+    bal = names_height(t, nd->left) - names_height(t, nd->right);
+    if (bal > 1) {
+        const ss_nnode_t *l = &t->nodes[nd->left - 1];
+
+        if (names_height(t, l->left) < names_height(t, l->right))
+            nd->left = names_rot_left(t, nd->left);
+        return names_rot_right(t, at);
+    }
+    if (bal < -1) {
+        const ss_nnode_t *r = &t->nodes[nd->right - 1];
+
+        if (names_height(t, r->right) < names_height(t, r->left))
+            nd->right = names_rot_right(t, nd->right);
+        return names_rot_left(t, at);
+    }
+    return at;
+}
+
+/* Find the slice [name, name+len); returns its entry index, or -1. */
+static int
+names_find(const ss_names_t *t, const char *name, size_t len)
+{
+    uint32_t at = t->root;
+
+    while (at != 0) {
+        const ss_nnode_t *nd = &t->nodes[at - 1];
+        int c = names_cmp(name, len, nd);
+
+        if (c == 0)
+            return (int)(at - 1);
+        at = c < 0 ? nd->left : nd->right;
+    }
+    return -1;
+}
+
+/*
+ * Append the node of the next table entry, whose owned name is `name` (it
+ * must stay allocated until names_free).  Returns 0, or
+ * VOLEITH_SHIPSHAPE_ERR_ALLOC with the index unchanged.  The caller appends
+ * the table entry itself, so node and entry indexes stay equal.
+ */
+static int
+names_add(ss_names_t *t, const char *name, size_t len)
+{
+    ss_nnode_t *nd;
+
+    /* An entry index is returned as an int and linked as index + 1. */
+    if (t->n >= (size_t)INT32_MAX)
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    if (t->n == t->cap) {
+        size_t nc = t->cap == 0 ? 16 : t->cap * 2;
+        ss_nnode_t *p;
+
+        if (nc > SIZE_MAX / sizeof(*p))
+            return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+        p = realloc(t->nodes, nc * sizeof(*p));
+        if (p == NULL)
+            return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+        t->nodes = p;
+        t->cap = nc;
+    }
+
+    nd = &t->nodes[t->n];
+    nd->name = name;
+    nd->len = len;
+    nd->left = 0;
+    nd->right = 0;
+    nd->height = 1;
+    t->n++;
+    t->root = names_link(t, t->root, (uint32_t)t->n);
+    return 0;
+}
+
+/* Release an index (not the names, which the table owns). */
+static void
+names_free(ss_names_t *t)
+{
+    free(t->nodes);
+    memset(t, 0, sizeof(*t));
+}
+
+/*
  * Look up a name (the slice [name, name+len), without the '%' sigil) in the
  * context's symbol table.  Returns the entry index, or -1 if not defined.
- * Linear scan: this is construction-time code, not a hot path (ISA 5.2
- * lowering happens once).
  */
 static int
 ctx_lookup(const ss_parse_ctx_t *ctx, const char *name, size_t len)
 {
-    for (size_t i = 0; i < ctx->n_syms; i++) {
-        const char *d = ctx->syms[i].name;
-
-        if (strlen(d) == len && voleith_const_memcmp(d, name, len) == 0)
-            return (int)i;
-    }
-    return -1;
+    return names_find(&ctx->sym_names, name, len);
 }
 
 /*
@@ -841,6 +1059,10 @@ ctx_add_sym(ss_parse_ctx_t *ctx, const char *name, size_t namelen)
     copy = dup_name(name, namelen);
     if (copy == NULL)
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    if (names_add(&ctx->sym_names, copy, namelen) != 0) {
+        free(copy);
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    }
 
     s = &ctx->syms[ctx->n_syms];
     memset(s, 0, sizeof(*s));
@@ -883,6 +1105,98 @@ budget_gates(const ss_parse_ctx_t *ctx, size_t add)
 }
 
 /*
+ * MAX_CONSTRAINTS (SPEC 3.7, S8).  The constraint count is the number of
+ * constraint-table entries plus, for each side-table entry, the number of
+ * wire ids it holds, plus the matrix bytes of a syndrome entry: what the
+ * tables cost to hold.  Called after every statement.  The side-table
+ * entries added since the last call are weighed once (ctx->seen_*), so the
+ * total cost is linear in the tables, and nothing depends on which code
+ * added an entry: a statement here or a C builder behind a registry call.
+ *
+ * The check follows the statement, so the tables can pass the limit by what
+ * one statement adds.  That is bounded: a vector operand has at most
+ * MAX_VECTOR_LEN wires, a syndrome matrix is inside one line, and a
+ * registry body is under the wire budget.
+ *
+ * Returns 0 or VOLEITH_SHIPSHAPE_ERR_LIMIT.
+ */
+static int
+budget_constraints(ss_parse_ctx_t *ctx)
+{
+    const voleith_gf8_circuit_t *c = ctx->circuit;
+    size_t w = ctx->side_weight;
+    size_t n;
+
+    n = voleith_gf8_circuit_lt_count(c);
+    if (n > ctx->seen_lt) {
+        const voleith_gf8_lt_entry_t *e = voleith_gf8_circuit_lt_constraints(c);
+
+        for (size_t i = ctx->seen_lt; i < n; i++)
+            w += (size_t)2 * e[i].width;
+        ctx->seen_lt = n;
+    }
+    n = voleith_gf8_circuit_norm_count(c);
+    if (n > ctx->seen_norm) {
+        const voleith_gf8_norm_entry_t *e =
+            voleith_gf8_circuit_norm_constraints(c);
+
+        for (size_t i = ctx->seen_norm; i < n; i++)
+            w += (size_t)4 * e[i].nst;
+        ctx->seen_norm = n;
+    }
+    n = voleith_gf8_circuit_grostl_norm_count(c);
+    if (n > ctx->seen_grostl_norm) {
+        const voleith_gf8_grostl_norm_entry_t *e =
+            voleith_gf8_circuit_grostl_norm_constraints(c);
+
+        for (size_t i = ctx->seen_grostl_norm; i < n; i++)
+            w += (size_t)3 * e[i].nst;
+        ctx->seen_grostl_norm = n;
+    }
+    n = voleith_gf8_circuit_d7_count(c);
+    if (n > ctx->seen_d7) {
+        const voleith_gf8_d7_entry_t *e = voleith_gf8_circuit_d7_constraints(c);
+
+        for (size_t i = ctx->seen_d7; i < n; i++)
+            w += (size_t)2 * e[i].nst;
+        ctx->seen_d7 = n;
+    }
+    n = voleith_gf8_circuit_aes_d7_count(c);
+    if (n > ctx->seen_aes_d7) {
+        const voleith_gf8_aes_d7_entry_t *e =
+            voleith_gf8_circuit_aes_d7_constraints(c);
+
+        for (size_t i = ctx->seen_aes_d7; i < n; i++)
+            w += (size_t)3 * e[i].nst;
+        ctx->seen_aes_d7 = n;
+    }
+    n = voleith_gf8_circuit_grostl_d7_count(c);
+    if (n > ctx->seen_grostl_d7) {
+        const voleith_gf8_grostl_d7_entry_t *e =
+            voleith_gf8_circuit_grostl_d7_constraints(c);
+
+        for (size_t i = ctx->seen_grostl_d7; i < n; i++)
+            w += (size_t)2 * e[i].nst;
+        ctx->seen_grostl_d7 = n;
+    }
+    n = voleith_gf8_circuit_syndrome_count(c);
+    if (n > ctx->seen_syndrome) {
+        const voleith_gf8_syndrome_entry_t *e =
+            voleith_gf8_circuit_syndrome_constraints(c);
+
+        for (size_t i = ctx->seen_syndrome; i < n; i++)
+            w += (size_t)e[i].t * e[i].idx_bits + e[i].p + e[i].m_bytes;
+        ctx->seen_syndrome = n;
+    }
+    ctx->side_weight = w;
+
+    if (w > ctx->eff->max_constraints ||
+        voleith_gf8_circuit_constraint_count(c) > ctx->eff->max_constraints - w)
+        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
+    return 0;
+}
+
+/*
  * Read the next body token and require it to be of kind `want`, storing it
  * in *out.  Returns 0 on a match, VOLEITH_SHIPSHAPE_ERR_DECL on a wrong or
  * missing token (EOL where a token was required), or a negative lexer error
@@ -895,6 +1209,10 @@ expect_tok(ss_lexer_t *lx, ss_tok_kind_t want, ss_token_t *out)
 
     if (r < 0)
         return r;
+    /* A byte string where one byte is required is a malformed literal, as
+     * it was before the byte-string token existed. */
+    if (want == SS_TOK_BYTE_LIT && out->kind == SS_TOK_BYTES_LIT)
+        return VOLEITH_SHIPSHAPE_ERR_LITERAL;
     if (out->kind != want)
         return VOLEITH_SHIPSHAPE_ERR_DECL;
     return 0;
@@ -967,7 +1285,7 @@ lower_input_decl(ss_parse_ctx_t *ctx, voleith_shipshape_decl_kind_t kind,
                  const char *name, size_t namelen, int is_bit, int is_vector,
                  size_t length)
 {
-    gf8_wire_id first = GF8_WIRE_ID_INVALID;
+    voleith_gf8_wire_id first = VOLEITH_GF8_WIRE_ID_INVALID;
     ss_sym_t *s;
     int si;
 
@@ -977,13 +1295,13 @@ lower_input_decl(ss_parse_ctx_t *ctx, voleith_shipshape_decl_kind_t kind,
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
 
     for (size_t i = 0; i < length; i++) {
-        gf8_wire_id w;
+        voleith_gf8_wire_id w;
 
         if (kind == VOLEITH_SHIPSHAPE_DECL_INSTANCE)
             w = voleith_gf8_add_instance(ctx->circuit);
         else
             w = voleith_gf8_add_witness(ctx->circuit);
-        if (w == GF8_WIRE_ID_INVALID)
+        if (w == VOLEITH_GF8_WIRE_ID_INVALID)
             return VOLEITH_SHIPSHAPE_ERR_ALLOC;
         if (i == 0)
             first = w;
@@ -1067,7 +1385,7 @@ parse_const_decl(ss_parse_ctx_t *ctx, ss_lexer_t *lx, int is_bit)
     const char *name;
     size_t namelen;
     uint8_t byte;
-    gf8_wire_id w;
+    voleith_gf8_wire_id w;
     ss_sym_t *s;
     int si, r;
 
@@ -1100,7 +1418,8 @@ parse_const_decl(ss_parse_ctx_t *ctx, ss_lexer_t *lx, int is_bit)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
 
     w = voleith_gf8_add_const(ctx->circuit, byte);
-    if (w == GF8_WIRE_ID_INVALID || !voleith_gf8_circuit_ok(ctx->circuit))
+    if (w == VOLEITH_GF8_WIRE_ID_INVALID ||
+        !voleith_gf8_circuit_ok(ctx->circuit))
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
 
     si = ctx_add_sym(ctx, name, namelen);
@@ -1162,6 +1481,11 @@ gp_eat(ss_gp_t *gp, ss_tok_kind_t kind, ss_token_t *out)
 {
     if (gp->err != 0)
         return gp->err;
+    /* A byte string where one byte is required: see expect_tok. */
+    if (kind == SS_TOK_BYTE_LIT && gp->cur.kind == SS_TOK_BYTES_LIT) {
+        gp->err = VOLEITH_SHIPSHAPE_ERR_LITERAL;
+        return gp->err;
+    }
     if (gp->cur.kind != kind) {
         gp->err = VOLEITH_SHIPSHAPE_ERR_GATE;
         return gp->err;
@@ -1170,6 +1494,27 @@ gp_eat(ss_gp_t *gp, ss_tok_kind_t kind, ss_token_t *out)
         *out = gp->cur;
     gp_advance(gp);
     return gp->err;
+}
+
+/*
+ * Decode the bytes of a byte literal or byte string token into a malloc'd
+ * buffer the caller frees: *out and its length *n (n >= 1).  Returns 0 or
+ * VOLEITH_SHIPSHAPE_ERR_ALLOC.
+ */
+static int
+tok_bytes_dup(const ss_token_t *t, uint8_t **out, size_t *n)
+{
+    size_t len = (t->len - 2) / 2;
+    uint8_t *b = malloc(len);
+
+    if (b == NULL)
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    for (size_t k = 0; k < len; k++)
+        b[k] = (uint8_t)((hex_val((unsigned char)t->lex[2 + 2 * k]) << 4) |
+                         hex_val((unsigned char)t->lex[3 + 2 * k]));
+    *out = b;
+    *n = len;
+    return 0;
 }
 
 /* Require the statement to end here (cur is EOL). */
@@ -1192,7 +1537,8 @@ gp_end(ss_gp_t *gp)
  * type.  Returns the sticky error (0 on success).
  */
 static int
-gp_operand(ss_gp_t *gp, ss_parse_ctx_t *ctx, gf8_wire_id *wire, int *is_bit)
+gp_operand(ss_gp_t *gp, ss_parse_ctx_t *ctx, voleith_gf8_wire_id *wire,
+           int *is_bit)
 {
     ss_token_t w, idx;
     const ss_sym_t *s;
@@ -1232,7 +1578,7 @@ gp_operand(ss_gp_t *gp, ss_parse_ctx_t *ctx, gf8_wire_id *wire, int *is_bit)
  * the sticky error (0 on success).
  */
 static int
-gp_bind(ss_gp_t *gp, ss_parse_ctx_t *ctx, gf8_wire_id wire, int is_bit)
+gp_bind(ss_gp_t *gp, ss_parse_ctx_t *ctx, voleith_gf8_wire_id wire, int is_bit)
 {
     ss_token_t w;
     ss_sym_t *s;
@@ -1256,21 +1602,112 @@ gp_bind(ss_gp_t *gp, ss_parse_ctx_t *ctx, gf8_wire_id wire, int is_bit)
     return 0;
 }
 
-/* ADD a b -> c (ISA 2.4). */
+/*
+ * Parse a `-> %name` output clause, require end-of-statement, and bind the
+ * fresh vector name to the `n` wires of `w` (n = 0 legal) with refinement
+ * `is_bit` (S1 SSA).  The wires are copied.  Returns the sticky error (0 on
+ * success).
+ */
+static int
+gp_bind_vec(ss_gp_t *gp, ss_parse_ctx_t *ctx, const voleith_gf8_wire_id *w,
+            size_t n, int is_bit)
+{
+    voleith_gf8_wire_id *elems;
+    ss_token_t t;
+    ss_sym_t *s;
+    int si;
+
+    if (gp_eat(gp, SS_TOK_ARROW, NULL) != 0)
+        return gp->err;
+    if (gp_eat(gp, SS_TOK_WIRE, &t) != 0)
+        return gp->err;
+    if (gp_end(gp) != 0)
+        return gp->err;
+    if (ctx_lookup(ctx, t.lex + 1, t.len - 1) >= 0)
+        return (gp->err = VOLEITH_SHIPSHAPE_ERR_REDEF);
+    elems = calloc(n ? n : 1, sizeof(*elems));
+    if (elems == NULL)
+        return (gp->err = VOLEITH_SHIPSHAPE_ERR_ALLOC);
+    for (size_t i = 0; i < n; i++)
+        elems[i] = w[i];
+    si = ctx_add_sym(ctx, t.lex + 1, t.len - 1);
+    if (si < 0) {
+        free(elems);
+        return (gp->err = si);
+    }
+    s = &ctx->syms[si];
+    s->first_wire = n ? w[0] : VOLEITH_GF8_WIRE_ID_INVALID;
+    s->elems = elems;
+    s->length = n;
+    s->is_vector = 1;
+    s->is_bit = is_bit;
+    return 0;
+}
+
+/*
+ * ADD a b -> c (ISA 2.4).  Each operand is a vector operand: the `arg`
+ * production of a call (one scalar, a whole vector, or a `++` chain),
+ * resolved by resolve_arg.  Two scalar operands give one XOR wire and a
+ * scalar output.  Otherwise it is the vector form: both operands must have
+ * the same length N (a scalar counts as 1) and the statement lowers to N
+ * XOR wires in element order, bound as byte[N].
+ */
 static int
 gate_add(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id a, b, c;
+    voleith_gf8_wire_id *out = NULL;
+    voleith_gf8_wire_id c;
+    ss_wlist_t a, b;
+    int r;
 
-    if (gp_operand(gp, ctx, &a, NULL) != 0 ||
-        gp_operand(gp, ctx, &b, NULL) != 0)
-        return gp->err;
-    if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
-        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
-    c = voleith_gf8_add_xor(ctx->circuit, a, b);
-    if (c == GF8_WIRE_ID_INVALID)
-        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
-    return gp_bind(gp, ctx, c, 0);
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    if (resolve_arg(gp, ctx, &a) != 0 || resolve_arg(gp, ctx, &b) != 0) {
+        r = gp->err;
+        goto done;
+    }
+
+    if (a.is_scalar && b.is_scalar) {
+        if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0) {
+            r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+            goto done;
+        }
+        c = voleith_gf8_add_xor(ctx->circuit, a.w[0], b.w[0]);
+        if (c == VOLEITH_GF8_WIRE_ID_INVALID) {
+            r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
+            goto done;
+        }
+        r = gp_bind(gp, ctx, c, 0);
+        goto done;
+    }
+
+    if (a.n != b.n) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* length mismatch (S6) */
+        goto done;
+    }
+    if (budget_wires(ctx, a.n) != 0 || budget_gates(ctx, a.n) != 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+        goto done;
+    }
+    out = calloc(a.n ? a.n : 1, sizeof(*out));
+    if (out == NULL) {
+        r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
+        goto done;
+    }
+    for (size_t i = 0; i < a.n; i++) {
+        out[i] = voleith_gf8_add_xor(ctx->circuit, a.w[i], b.w[i]);
+        if (out[i] == VOLEITH_GF8_WIRE_ID_INVALID) {
+            r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
+            goto done;
+        }
+    }
+    r = gp_bind_vec(gp, ctx, out, a.n, 0);
+
+done:
+    free(out);
+    wlist_free(&a);
+    wlist_free(&b);
+    return r;
 }
 
 /* ADD_CONST a <byte> -> c (ISA 2.4). */
@@ -1278,7 +1715,7 @@ static int
 gate_add_const(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
     ss_token_t k;
-    gf8_wire_id a, c;
+    voleith_gf8_wire_id a, c;
 
     if (gp_operand(gp, ctx, &a, NULL) != 0)
         return gp->err;
@@ -1287,7 +1724,7 @@ gate_add_const(ss_parse_ctx_t *ctx, ss_gp_t *gp)
     if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
     c = voleith_gf8_add_xor_const(ctx->circuit, a, k.byte_val);
-    if (c == GF8_WIRE_ID_INVALID)
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID)
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     return gp_bind(gp, ctx, c, 0);
 }
@@ -1302,7 +1739,7 @@ gate_linear_map(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
     uint8_t M[8];
     ss_token_t b;
-    gf8_wire_id a, c;
+    voleith_gf8_wire_id a, c;
 
     if (gp_eat(gp, SS_TOK_LBRACKET, NULL) != 0)
         return gp->err;
@@ -1321,7 +1758,7 @@ gate_linear_map(ss_parse_ctx_t *ctx, ss_gp_t *gp)
         c = voleith_gf8_add_square(ctx->circuit, a);
     else
         c = voleith_gf8_add_linear_map(ctx->circuit, a, M);
-    if (c == GF8_WIRE_ID_INVALID)
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID)
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     return gp_bind(gp, ctx, c, 0);
 }
@@ -1330,14 +1767,14 @@ gate_linear_map(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 static int
 gate_square(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id a, c;
+    voleith_gf8_wire_id a, c;
 
     if (gp_operand(gp, ctx, &a, NULL) != 0)
         return gp->err;
     if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
     c = voleith_gf8_add_square(ctx->circuit, a);
-    if (c == GF8_WIRE_ID_INVALID)
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID)
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     return gp_bind(gp, ctx, c, 0);
 }
@@ -1346,7 +1783,7 @@ gate_square(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 static int
 gate_mul(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id a, b, c;
+    voleith_gf8_wire_id a, b, c;
 
     if (gp_operand(gp, ctx, &a, NULL) != 0 ||
         gp_operand(gp, ctx, &b, NULL) != 0)
@@ -1354,7 +1791,8 @@ gate_mul(ss_parse_ctx_t *ctx, ss_gp_t *gp)
     if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
     c = voleith_gf8_add_mul(ctx->circuit, a, b);
-    if (c == GF8_WIRE_ID_INVALID || !voleith_gf8_circuit_ok(ctx->circuit))
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID ||
+        !voleith_gf8_circuit_ok(ctx->circuit))
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     return gp_bind(gp, ctx, c, 0);
 }
@@ -1362,26 +1800,28 @@ gate_mul(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 /*
  * SCALE_INSTANCE a b -> c: c = a * b in GF(2^8), where b MUST be an instance
  * (public) wire.  Free (no VOLE slot), since a public multiplier is a
- * per-proof GF(2)-linear map on a.  A minor-1 opcode (format-versioning
- * record); the declared-minor gate is in parse_gate_line.  The instance-kind
- * requirement is enforced here for a precise ERR_TYPE and again in the builder
+ * per-proof GF(2)-linear map on a.  In format major 2 from minor 0 (it was
+ * the minor-1 opcode of major 1).  The instance-kind requirement is enforced
+ * here for a precise ERR_TYPE and again in the builder
  * / circuit_validate.
  */
 static int
 gate_scale_instance(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id a, b, c;
+    voleith_gf8_wire_id a, b, c;
 
     if (gp_operand(gp, ctx, &a, NULL) != 0 ||
         gp_operand(gp, ctx, &b, NULL) != 0)
         return gp->err;
     if ((size_t)b >= voleith_gf8_circuit_wire_count(ctx->circuit) ||
-        voleith_gf8_circuit_wires(ctx->circuit)[b].kind != GF8_WIRE_INSTANCE)
+        voleith_gf8_circuit_wires(ctx->circuit)[b].kind !=
+            VOLEITH_GF8_WIRE_INSTANCE)
         return VOLEITH_SHIPSHAPE_ERR_TYPE; /* multiplier must be public */
     if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
     c = voleith_gf8_add_scale_instance(ctx->circuit, a, b);
-    if (c == GF8_WIRE_ID_INVALID || !voleith_gf8_circuit_ok(ctx->circuit))
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID ||
+        !voleith_gf8_circuit_ok(ctx->circuit))
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     return gp_bind(gp, ctx, c, 0);
 }
@@ -1395,7 +1835,7 @@ gate_scale_instance(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 static int
 gate_mux(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id sel, a, b, c;
+    voleith_gf8_wire_id sel, a, b, c;
     int sel_bit;
 
     if (gp_operand(gp, ctx, &sel, &sel_bit) != 0)
@@ -1408,7 +1848,120 @@ gate_mux(ss_parse_ctx_t *ctx, ss_gp_t *gp)
     if (budget_wires(ctx, 3) != 0 || budget_gates(ctx, 3) != 0)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
     c = voleith_gf8_add_mux(ctx->circuit, a, b, sel);
-    if (c == GF8_WIRE_ID_INVALID || !voleith_gf8_circuit_ok(ctx->circuit))
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID ||
+        !voleith_gf8_circuit_ok(ctx->circuit))
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    return gp_bind(gp, ctx, c, 0);
+}
+
+/*
+ * MUX_INSTANCE sel a b -> c (surface order sel, a, b as MUX).
+ * c = a when the selector is 0x00 and b when it is 0x01; in general
+ * c = a + sel * (b + a).  The selector MUST be an INSTANCE (public) wire,
+ * which makes the gate free: it lowers via voleith_gf8_add_mux_instance to
+ * diff = ADD(b, a), prod = SCALE_INSTANCE(diff, sel), c = ADD(a, prod).
+ *
+ * No `bit` type is required of the selector.  An INSTANCE wire cannot carry
+ * it (ISA 2.3), and the rule MUX needs does not apply here: the selector is
+ * a public value the verifier supplies, so nothing about it is hidden from
+ * the party that checks the proof.  For a selector outside {0, 1} the
+ * statement proved is the algebraic one above.
+ */
+static int
+gate_mux_instance(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    voleith_gf8_wire_id sel, a, b, c;
+
+    if (gp_operand(gp, ctx, &sel, NULL) != 0 ||
+        gp_operand(gp, ctx, &a, NULL) != 0 ||
+        gp_operand(gp, ctx, &b, NULL) != 0)
+        return gp->err;
+    if ((size_t)sel >= voleith_gf8_circuit_wire_count(ctx->circuit) ||
+        voleith_gf8_circuit_wires(ctx->circuit)[sel].kind !=
+            VOLEITH_GF8_WIRE_INSTANCE)
+        return VOLEITH_SHIPSHAPE_ERR_TYPE; /* selector must be public */
+    if (budget_wires(ctx, 3) != 0 || budget_gates(ctx, 3) != 0)
+        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
+    c = voleith_gf8_add_mux_instance(ctx->circuit, a, b, sel);
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID ||
+        !voleith_gf8_circuit_ok(ctx->circuit))
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    return gp_bind(gp, ctx, c, 0);
+}
+
+/*
+ * NIBBLE <0|1> a -> c: the low (0) or high (1) four bits of a,
+ * as a byte whose top four bits are zero.  Lowers via voleith_gf8_add_nibble
+ * to one LINEAR_MAP wire; a LINEAR_MAP statement carrying the same matrix
+ * gives the same wire.
+ */
+static int
+gate_nibble(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_token_t which;
+    voleith_gf8_wire_id a, c;
+
+    if (gp_eat(gp, SS_TOK_INT_LIT, &which) != 0)
+        return gp->err;
+    if (which.int_val > 1)
+        return VOLEITH_SHIPSHAPE_ERR_GATE; /* 0 = low, 1 = high */
+    if (gp_operand(gp, ctx, &a, NULL) != 0)
+        return gp->err;
+    if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
+        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
+    c = voleith_gf8_add_nibble(ctx->circuit, a, (unsigned int)which.int_val);
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID)
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    return gp_bind(gp, ctx, c, 0);
+}
+
+/*
+ * BIT <i> a -> c: bit i of a (0 = least significant, 7 = most),
+ * as a byte equal to 0x00 or 0x01.  Lowers to one LINEAR_MAP wire whose
+ * matrix has row 0 = 1 << i and every other row zero, the extraction the C
+ * comparators use.  The output is in {0, 1} for every input, so it is typed
+ * `bit` with no constraint.
+ */
+static int
+gate_bit(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    uint8_t M[8] = {0};
+    ss_token_t idx;
+    voleith_gf8_wire_id a, c;
+
+    if (gp_eat(gp, SS_TOK_INT_LIT, &idx) != 0)
+        return gp->err;
+    if (idx.int_val > 7)
+        return VOLEITH_SHIPSHAPE_ERR_GATE; /* a byte has bits 0..7 */
+    if (gp_operand(gp, ctx, &a, NULL) != 0)
+        return gp->err;
+    if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
+        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
+    M[0] = (uint8_t)(1u << idx.int_val);
+    c = voleith_gf8_add_linear_map(ctx->circuit, a, M);
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID)
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    return gp_bind(gp, ctx, c, 1);
+}
+
+/*
+ * NORM_EMBED a -> c: the byte whose coordinates in the GF(2^4) norm basis
+ * {0x01, 0x50, 0xb0, 0x0c} are the low four bits of a (the top four are
+ * ignored).  Lowers via voleith_gf8_add_norm_embed to one LINEAR_MAP wire
+ * with matrix {0x01, 0x00, 0x08, 0x08, 0x06, 0x04, 0x02, 0x04}; a
+ * LINEAR_MAP statement carrying that matrix gives the same wire.
+ */
+static int
+gate_norm_embed(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    voleith_gf8_wire_id a, c;
+
+    if (gp_operand(gp, ctx, &a, NULL) != 0)
+        return gp->err;
+    if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
+        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
+    c = voleith_gf8_add_norm_embed(ctx->circuit, a);
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID)
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     return gp_bind(gp, ctx, c, 0);
 }
@@ -1424,7 +1977,7 @@ static int
 gate_inv(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
     ss_token_t w;
-    gf8_wire_id a, c, a2, c2;
+    voleith_gf8_wire_id a, c, a2, c2;
     ss_sym_t *s;
     int si;
 
@@ -1447,8 +2000,9 @@ gate_inv(ss_parse_ctx_t *ctx, ss_gp_t *gp)
     voleith_gf8_assert_product(ctx->circuit, a2, c, a);
     c2 = voleith_gf8_add_square(ctx->circuit, c);
     voleith_gf8_assert_product(ctx->circuit, a, c2, c);
-    if (c == GF8_WIRE_ID_INVALID || a2 == GF8_WIRE_ID_INVALID ||
-        c2 == GF8_WIRE_ID_INVALID || !voleith_gf8_circuit_ok(ctx->circuit))
+    if (c == VOLEITH_GF8_WIRE_ID_INVALID || a2 == VOLEITH_GF8_WIRE_ID_INVALID ||
+        c2 == VOLEITH_GF8_WIRE_ID_INVALID ||
+        !voleith_gf8_circuit_ok(ctx->circuit))
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
 
     si = ctx_add_sym(ctx, w.lex + 1, w.len - 1);
@@ -1464,7 +2018,7 @@ gate_inv(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 static int
 gate_sum(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id acc, next;
+    voleith_gf8_wire_id acc, next;
     size_t count;
 
     if (gp_operand(gp, ctx, &acc, NULL) != 0)
@@ -1476,7 +2030,7 @@ gate_sum(ss_parse_ctx_t *ctx, ss_gp_t *gp)
         if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
             return VOLEITH_SHIPSHAPE_ERR_LIMIT;
         acc = voleith_gf8_add_xor(ctx->circuit, acc, next);
-        if (acc == GF8_WIRE_ID_INVALID)
+        if (acc == VOLEITH_GF8_WIRE_ID_INVALID)
             return VOLEITH_SHIPSHAPE_ERR_ALLOC;
         count++;
     }
@@ -1490,7 +2044,7 @@ static int
 gate_frobenius(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
     ss_token_t kt;
-    gf8_wire_id a, c;
+    voleith_gf8_wire_id a, c;
     size_t k;
 
     if (gp_eat(gp, SS_TOK_INT_LIT, &kt) != 0)
@@ -1505,50 +2059,74 @@ gate_frobenius(ss_parse_ctx_t *ctx, ss_gp_t *gp)
     c = a;
     for (size_t i = 0; i < k; i++) {
         c = voleith_gf8_add_square(ctx->circuit, c);
-        if (c == GF8_WIRE_ID_INVALID)
+        if (c == VOLEITH_GF8_WIRE_ID_INVALID)
             return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     }
     return gp_bind(gp, ctx, c, 0);
 }
 
-/* ASSERT_ZERO a (ISA 2.7). */
+/*
+ * ASSERT_ZERO a (ISA 2.7).  The operand is a vector operand: a whole vector
+ * or a `++` chain lowers to one ZERO constraint per element, in element
+ * order.
+ */
 static int
 assert_zero_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id a;
+    ss_wlist_t a;
+    int r;
 
-    if (gp_operand(gp, ctx, &a, NULL) != 0)
-        return gp->err;
-    if (gp_end(gp) != 0)
-        return gp->err;
-    voleith_gf8_assert_zero(ctx->circuit, a);
-    if (!voleith_gf8_circuit_ok(ctx->circuit))
-        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
-    return 0;
+    memset(&a, 0, sizeof(a));
+    if (resolve_arg(gp, ctx, &a) != 0 || gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    for (size_t i = 0; i < a.n; i++)
+        voleith_gf8_assert_zero(ctx->circuit, a.w[i]);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&a);
+    return r;
 }
 
-/* ASSERT_EQUAL a b (ISA 2.7). */
+/*
+ * ASSERT_EQUAL a b (ISA 2.7).  The operands are vector operands: they must
+ * have the same length (a scalar counts as 1) and the statement lowers to
+ * one EQUAL constraint per element, in element order.
+ */
 static int
 assert_equal_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id a, b;
+    ss_wlist_t a, b;
+    int r;
 
-    if (gp_operand(gp, ctx, &a, NULL) != 0 ||
-        gp_operand(gp, ctx, &b, NULL) != 0)
-        return gp->err;
-    if (gp_end(gp) != 0)
-        return gp->err;
-    voleith_gf8_assert_equal(ctx->circuit, a, b);
-    if (!voleith_gf8_circuit_ok(ctx->circuit))
-        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
-    return 0;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    if (resolve_arg(gp, ctx, &a) != 0 || resolve_arg(gp, ctx, &b) != 0 ||
+        gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (a.n != b.n) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* length mismatch (S6) */
+        goto done;
+    }
+    for (size_t i = 0; i < a.n; i++)
+        voleith_gf8_assert_equal(ctx->circuit, a.w[i], b.w[i]);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&a);
+    wlist_free(&b);
+    return r;
 }
 
 /* ASSERT_PRODUCT a b c (ISA 2.7). */
 static int
 assert_product_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
-    gf8_wire_id a, b, c;
+    voleith_gf8_wire_id a, b, c;
 
     if (gp_operand(gp, ctx, &a, NULL) != 0 ||
         gp_operand(gp, ctx, &b, NULL) != 0 ||
@@ -1563,6 +2141,161 @@ assert_product_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 }
 
 /*
+ * ASSERT_PRODUCT3 a b c d: a * b * c == d on four scalar wires.
+ * Lowers to one PRODUCT3 constraint (voleith_gf8_assert_product3).  The
+ * opening degree stays 2 (proof/gf8_circuit.h).  The constraint is proved
+ * on v2 parameter sets only: prove and verify refuse it on a v3 set
+ * (proof/gf8_proof.c), which the parser cannot know and does not check.
+ */
+static int
+assert_product3_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    voleith_gf8_wire_id a, b, c, d;
+
+    if (gp_operand(gp, ctx, &a, NULL) != 0 ||
+        gp_operand(gp, ctx, &b, NULL) != 0 ||
+        gp_operand(gp, ctx, &c, NULL) != 0 ||
+        gp_operand(gp, ctx, &d, NULL) != 0)
+        return gp->err;
+    if (gp_end(gp) != 0)
+        return gp->err;
+    voleith_gf8_assert_product3(ctx->circuit, a, b, c, d);
+    if (!voleith_gf8_circuit_ok(ctx->circuit))
+        return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    return 0;
+}
+
+/*
+ * ASSERT_LT a b: value(a) < value(b) for two unsigned integers
+ * given as bit vectors of the same width, most significant bit first.
+ * Lowers to one entry of the less-than table (voleith_gf8_assert_lt): no
+ * wire, no VOLE slot, and an opening degree of width + 1, which a v2
+ * parameter set does not prove.
+ *
+ * The builder does not check that its operands carry 0 or 1, so the opcode
+ * does: every operand of both chains must be `bit` typed (ERR_TYPE
+ * otherwise).  The width is 1 .. VOLEITH_SHIPSHAPE_MAX_LT_WIDTH.
+ */
+static int
+assert_lt_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t a, b;
+    int r;
+
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    if (resolve_arg(gp, ctx, &a) != 0 || resolve_arg(gp, ctx, &b) != 0 ||
+        gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (!a.is_bit || !b.is_bit) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* operands must be bits (S12) */
+        goto done;
+    }
+    if (a.n != b.n || a.n == 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* equal, non-zero width */
+        goto done;
+    }
+    if (a.n > VOLEITH_SHIPSHAPE_MAX_LT_WIDTH) {
+        r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+        goto done;
+    }
+    voleith_gf8_assert_lt(ctx->circuit, a.w, b.w, (unsigned int)a.n);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&a);
+    wlist_free(&b);
+    return r;
+}
+
+/* Wires and gates one gate-built comparison of n bytes adds, without its
+ * closing wire: 2 CONST wires, then 9 wires per bit (3 of them MUL). */
+#define SS_LT_BYTES_WIRES(n) ((size_t)2 + (size_t)72 * (n))
+#define SS_LT_BYTES_GATES(n) ((size_t)72 * (n))
+
+/*
+ * ASSERT_LT_BYTES a b: a < b for two unsigned integers given as
+ * byte vectors of the same length n >= 1, byte 0 least significant.  Built
+ * from gates, so the opening degree stays 2 and the circuit proves on a v2
+ * set, where ASSERT_LT does not.  The body is the gate sequence of
+ * voleith_indexed_merkle_gf8_assert_lt (SPEC 5.8): 24 n MUL wires, one ZERO
+ * constraint.
+ */
+static int
+assert_lt_bytes_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t a, b;
+    int r;
+
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    if (resolve_arg(gp, ctx, &a) != 0 || resolve_arg(gp, ctx, &b) != 0 ||
+        gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (a.n != b.n || a.n == 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* equal, non-zero length */
+        goto done;
+    }
+    /* The comparison, then the closing XOR_CONST wire. */
+    if (budget_wires(ctx, SS_LT_BYTES_WIRES(a.n) + 1) != 0 ||
+        budget_gates(ctx, SS_LT_BYTES_GATES(a.n) + 1) != 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+        goto done;
+    }
+    voleith_indexed_merkle_gf8_assert_lt(ctx->circuit, a.w, b.w, a.n);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&a);
+    wlist_free(&b);
+    return r;
+}
+
+/*
+ * ASSERT_IN_RANGE value low high: low <= value <= high, both
+ * ends included, for three unsigned integers given as byte vectors of the
+ * same length n >= 1, byte 0 least significant.  Built from gates (opening
+ * degree 2).  The body is the gate sequence of voleith_assert_in_range_gf8
+ * (SPEC 5.9): two comparisons, 48 n MUL wires, two ZERO constraints.
+ */
+static int
+assert_in_range_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t v, lo, hi;
+    int r;
+
+    memset(&v, 0, sizeof(v));
+    memset(&lo, 0, sizeof(lo));
+    memset(&hi, 0, sizeof(hi));
+    if (resolve_arg(gp, ctx, &v) != 0 || resolve_arg(gp, ctx, &lo) != 0 ||
+        resolve_arg(gp, ctx, &hi) != 0 || gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (v.n != lo.n || v.n != hi.n || v.n == 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* equal, non-zero length */
+        goto done;
+    }
+    if (budget_wires(ctx, 2 * SS_LT_BYTES_WIRES(v.n)) != 0 ||
+        budget_gates(ctx, 2 * SS_LT_BYTES_GATES(v.n)) != 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+        goto done;
+    }
+    voleith_assert_in_range_gf8(ctx->circuit, v.w, lo.w, hi.w, v.n);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&v);
+    wlist_free(&lo);
+    wlist_free(&hi);
+    return r;
+}
+
+/*
  * ASSERT_BIT a -> a' : bit (ISA 2.7).  Sugar for ASSERT_PRODUCT(a, a, a)
  * (Step 2); the produced name a' aliases the SAME wire as a, narrowed to
  * bit.  No fresh wire is introduced.  The `: bit` annotation is required.
@@ -1571,7 +2304,7 @@ static int
 assert_bit_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
     ss_token_t w;
-    gf8_wire_id a;
+    voleith_gf8_wire_id a;
     ss_sym_t *s;
     int si;
 
@@ -1614,7 +2347,7 @@ static int
 assert_const_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
 {
     ss_token_t k;
-    gf8_wire_id a, t;
+    voleith_gf8_wire_id a, t;
 
     if (gp_operand(gp, ctx, &a, NULL) != 0)
         return gp->err;
@@ -1625,12 +2358,441 @@ assert_const_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
     if (budget_wires(ctx, 1) != 0 || budget_gates(ctx, 1) != 0)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
     t = voleith_gf8_add_xor_const(ctx->circuit, a, k.byte_val);
-    if (t == GF8_WIRE_ID_INVALID)
+    if (t == VOLEITH_GF8_WIRE_ID_INVALID)
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     voleith_gf8_assert_zero(ctx->circuit, t);
     if (!voleith_gf8_circuit_ok(ctx->circuit))
         return VOLEITH_SHIPSHAPE_ERR_ALLOC;
     return 0;
+}
+
+/* ----------------------------------------------------------------
+ * Raw-circuit assertions (SPEC 5.10 - 5.15).  Each adds one entry to a
+ * constraint side table of proof/gf8_circuit.h and no wire.  With them a
+ * file can write every table the C builders write.
+ * ---------------------------------------------------------------- */
+
+/* State bytes of an AES round-pair assertion. */
+#define SS_AES_STATE_BYTES ((size_t)16)
+
+/* Read a flag: the integer literal 0 or 1 (GATE for any other value). */
+static int
+gp_flag(ss_gp_t *gp, int *out)
+{
+    ss_token_t t;
+
+    if (gp_eat(gp, SS_TOK_INT_LIT, &t) != 0)
+        return gp->err;
+    if (t.int_val > 1)
+        return (gp->err = VOLEITH_SHIPSHAPE_ERR_GATE);
+    *out = (int)t.int_val;
+    return 0;
+}
+
+/*
+ * Read the parameters the two Grostl round-pair assertions share:
+ * `<q> <round> [s0 s1 s2 s3 s4 s5 s6 s7]`.  q is 0 for the P permutation
+ * and 1 for Q; round is the number of the pair's odd round, 0 .. 255; the
+ * bracket holds the eight ShiftBytes row shifts, each 0 .. 255 (the
+ * constraint takes a shift modulo the column count).  The table entry
+ * stores each of the ten in one byte, hence the ranges.
+ */
+static int
+gp_grostl_params(ss_gp_t *gp, int *is_q, unsigned int *round, uint8_t shift[8])
+{
+    ss_token_t t;
+
+    if (gp_flag(gp, is_q) != 0)
+        return gp->err;
+    if (gp_eat(gp, SS_TOK_INT_LIT, &t) != 0)
+        return gp->err;
+    if (t.int_val > 255)
+        return (gp->err = VOLEITH_SHIPSHAPE_ERR_GATE);
+    *round = (unsigned int)t.int_val;
+    if (gp_eat(gp, SS_TOK_LBRACKET, NULL) != 0)
+        return gp->err;
+    for (int i = 0; i < 8; i++) {
+        if (gp_eat(gp, SS_TOK_INT_LIT, &t) != 0)
+            return gp->err;
+        if (t.int_val > 255)
+            return (gp->err = VOLEITH_SHIPSHAPE_ERR_GATE);
+        shift[i] = (uint8_t)t.int_val;
+    }
+    return gp_eat(gp, SS_TOK_RBRACKET, NULL);
+}
+
+/*
+ * Column count of a Grostl state of n bytes: 8 for 64 (Grostl-256) and 16
+ * for 128 (Grostl-512).  Returns 0 for any other length: the C builder
+ * takes every multiple of 8 up to 128, the opcode takes the two states
+ * Grostl has.
+ */
+static unsigned int
+grostl_state_cols(size_t n)
+{
+    if (n == 64)
+        return 8;
+    if (n == 128)
+        return 16;
+    return 0;
+}
+
+/*
+ * ASSERT_D7_SBOX in out: out[i] = Sbox(in[i]), the AES S-box, for two
+ * vector operands of the same length n >= 1.  Lowers to one entry of the
+ * degree-7 S-box table (voleith_gf8_assert_d7_sbox): no wire, no VOLE slot,
+ * opening degree 7.
+ */
+static int
+assert_d7_sbox_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t in, out;
+    int r;
+
+    memset(&in, 0, sizeof(in));
+    memset(&out, 0, sizeof(out));
+    if (resolve_arg(gp, ctx, &in) != 0 || resolve_arg(gp, ctx, &out) != 0 ||
+        gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (in.n != out.n || in.n == 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* equal, non-zero length */
+        goto done;
+    }
+    voleith_gf8_assert_d7_sbox(ctx->circuit, in.w, out.w, (unsigned int)in.n);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&in);
+    wlist_free(&out);
+    return r;
+}
+
+/*
+ * ASSERT_AES_NORM_ROUNDPAIR <last> state norm s_tilde k0: one AES norm
+ * round pair over four vector operands of 16 bytes each, in the argument
+ * order of voleith_gf8_assert_aes_norm_roundpair.  <last> is 1 when the
+ * pair's second round is the final round, else 0.  Lowers to one entry of
+ * the AES norm table: no wire, no VOLE slot, opening degree 2.  The
+ * per-byte relation norm * a^2 * a^16 = a is not part of the entry; a file
+ * writes it with ASSERT_PRODUCT3.
+ */
+static int
+assert_aes_norm_roundpair_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t st, nm, sx, k0;
+    int last = 0, r;
+
+    memset(&st, 0, sizeof(st));
+    memset(&nm, 0, sizeof(nm));
+    memset(&sx, 0, sizeof(sx));
+    memset(&k0, 0, sizeof(k0));
+    if (gp_flag(gp, &last) != 0 || resolve_arg(gp, ctx, &st) != 0 ||
+        resolve_arg(gp, ctx, &nm) != 0 || resolve_arg(gp, ctx, &sx) != 0 ||
+        resolve_arg(gp, ctx, &k0) != 0 || gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (st.n != SS_AES_STATE_BYTES || nm.n != SS_AES_STATE_BYTES ||
+        sx.n != SS_AES_STATE_BYTES || k0.n != SS_AES_STATE_BYTES) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* an AES state is 16 bytes */
+        goto done;
+    }
+    voleith_gf8_assert_aes_norm_roundpair(ctx->circuit, st.w, nm.w, sx.w, k0.w,
+                                          (unsigned int)SS_AES_STATE_BYTES,
+                                          last);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&st);
+    wlist_free(&nm);
+    wlist_free(&sx);
+    wlist_free(&k0);
+    return r;
+}
+
+/*
+ * ASSERT_AES_D7_ROUNDPAIR state s_tilde k_odd: one AES degree-7 round pair
+ * over three vector operands of 16 bytes each, in the argument order of
+ * voleith_gf8_assert_aes_d7_roundpair.  Lowers to one entry of the AES
+ * degree-7 table: no wire, no VOLE slot, opening degree 7.
+ */
+static int
+assert_aes_d7_roundpair_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t st, sx, ko;
+    int r;
+
+    memset(&st, 0, sizeof(st));
+    memset(&sx, 0, sizeof(sx));
+    memset(&ko, 0, sizeof(ko));
+    if (resolve_arg(gp, ctx, &st) != 0 || resolve_arg(gp, ctx, &sx) != 0 ||
+        resolve_arg(gp, ctx, &ko) != 0 || gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (st.n != SS_AES_STATE_BYTES || sx.n != SS_AES_STATE_BYTES ||
+        ko.n != SS_AES_STATE_BYTES) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* an AES state is 16 bytes */
+        goto done;
+    }
+    voleith_gf8_assert_aes_d7_roundpair(ctx->circuit, st.w, sx.w, ko.w,
+                                        (unsigned int)SS_AES_STATE_BYTES);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&st);
+    wlist_free(&sx);
+    wlist_free(&ko);
+    return r;
+}
+
+/*
+ * ASSERT_GROSTL_NORM_ROUNDPAIR <q> <round> [s0 .. s7] state norm s_tilde:
+ * one Grostl norm round pair over three vector operands of 64 bytes
+ * (Grostl-256, 8 columns) or 128 bytes (Grostl-512, 16 columns) each.  The
+ * column count is the operand length over 8.  Lowers to one entry of the
+ * Grostl norm table (voleith_gf8_assert_grostl_norm_roundpair): no wire, no
+ * VOLE slot, opening degree 2.
+ */
+static int
+assert_grostl_norm_roundpair_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t st, nm, sx;
+    uint8_t shift[8];
+    unsigned int round = 0, cols;
+    int is_q = 0, r;
+
+    memset(&st, 0, sizeof(st));
+    memset(&nm, 0, sizeof(nm));
+    memset(&sx, 0, sizeof(sx));
+    if (gp_grostl_params(gp, &is_q, &round, shift) != 0 ||
+        resolve_arg(gp, ctx, &st) != 0 || resolve_arg(gp, ctx, &nm) != 0 ||
+        resolve_arg(gp, ctx, &sx) != 0 || gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    cols = grostl_state_cols(st.n);
+    if (cols == 0 || nm.n != st.n || sx.n != st.n) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* a Grostl state: 64 or 128 bytes */
+        goto done;
+    }
+    voleith_gf8_assert_grostl_norm_roundpair(ctx->circuit, st.w, nm.w, sx.w,
+                                             (unsigned int)st.n, cols, shift,
+                                             is_q, round);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&st);
+    wlist_free(&nm);
+    wlist_free(&sx);
+    return r;
+}
+
+/*
+ * ASSERT_GROSTL_D7_ROUNDPAIR <q> <round> [s0 .. s7] state s_tilde: one
+ * Grostl degree-7 round pair over two vector operands of 64 or 128 bytes
+ * each; parameters as ASSERT_GROSTL_NORM_ROUNDPAIR.  Lowers to one entry of
+ * the Grostl degree-7 table (voleith_gf8_assert_grostl_d7_roundpair): no
+ * wire, no VOLE slot, opening degree 7.
+ */
+static int
+assert_grostl_d7_roundpair_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t st, sx;
+    uint8_t shift[8];
+    unsigned int round = 0, cols;
+    int is_q = 0, r;
+
+    memset(&st, 0, sizeof(st));
+    memset(&sx, 0, sizeof(sx));
+    if (gp_grostl_params(gp, &is_q, &round, shift) != 0 ||
+        resolve_arg(gp, ctx, &st) != 0 || resolve_arg(gp, ctx, &sx) != 0 ||
+        gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    cols = grostl_state_cols(st.n);
+    if (cols == 0 || sx.n != st.n) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* a Grostl state: 64 or 128 bytes */
+        goto done;
+    }
+    voleith_gf8_assert_grostl_d7_roundpair(
+        ctx->circuit, st.w, sx.w, (unsigned int)st.n, cols, shift, is_q, round);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    wlist_free(&st);
+    wlist_free(&sx);
+    return r;
+}
+
+/*
+ * Syndrome work of one ASSERT_SYNDROME (SPEC 3.7):
+ *
+ *     t * 2^idx_bits + ones * p
+ *
+ * ones is the number of set bits among the (n0 - 1) * p bits of the matrix
+ * m: the first p bits of each block of block_bytes bytes, bit a of a block
+ * being bit a mod 8 of its byte a / 8.  The unused high bits of a block's
+ * last byte are not read by the check and are not counted.
+ *
+ * The two terms are the work of the prover and the verifier on the entry
+ * that the constraint count does not see (proof/gf8_prover.c,
+ * proof/gf8_verifier.c): the fold over the index tree visits all
+ * 2^idx_bits leaves for each index, and the column weights take one pass
+ * over p field elements for each set bit.
+ *
+ * No overflow: t <= MAX_VECTOR_LEN = 2^20 and idx_bits <= 31 give at most
+ * 2^51; ones <= 8 * MAX_LINE_BYTES = 2^19 and p <= MAX_VECTOR_LEN give at
+ * most 2^39.
+ */
+static uint64_t
+syndrome_work(size_t t, uint32_t idx_bits, const uint8_t *m, size_t n_blocks,
+              size_t block_bytes, size_t p)
+{
+    uint64_t ones = 0;
+
+    for (size_t b = 0; b < n_blocks; b++) {
+        const uint8_t *mb = m + b * block_bytes;
+
+        for (size_t a = 0; a < p; a++)
+            ones += (mb[a >> 3] >> (a & 7u)) & 1u;
+    }
+    return ((uint64_t)t << idx_bits) + ones * (uint64_t)p;
+}
+
+/*
+ * Bring ctx->pub_bits up to the circuit's current wire count.  The map is
+ * derived from the wire table, so it needs no bookkeeping in the gate
+ * handlers, and each wire is marked once: the cost over a whole parse is
+ * linear in the wire count.  Returns 0 or VOLEITH_SHIPSHAPE_ERR_ALLOC.
+ */
+static int
+public_map_update(ss_parse_ctx_t *ctx)
+{
+    size_t n = voleith_gf8_circuit_wire_count(ctx->circuit);
+    size_t have = (ctx->pub_seen + 7u) / 8u, need = (n + 7u) / 8u;
+
+    if (need > have || ctx->pub_bits == NULL) {
+        uint8_t *nb = realloc(ctx->pub_bits, need ? need : 1u);
+
+        if (nb == NULL)
+            return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+        if (need > have)
+            memset(nb + have, 0, need - have);
+        ctx->pub_bits = nb;
+    }
+    voleith_gf8_circuit_mark_public(ctx->circuit, ctx->pub_bits, ctx->pub_seen,
+                                    n);
+    ctx->pub_seen = n;
+    return 0;
+}
+
+/*
+ * ASSERT_SYNDROME <idx_bits> <n0> [<matrix>] idx s: the QC-MDPC syndrome
+ * relation s = M * e^T of voleith_gf8_assert_syndrome.
+ *
+ *   idx      t * idx_bits index bits, index k most significant bit first
+ *            at idx[k * idx_bits ..]; t = len(idx) / idx_bits.  Every wire
+ *            MUST be `bit` typed: the builder does not check that its
+ *            operands carry 0 or 1, so the opcode does (as ASSERT_LT).
+ *   s        the p syndrome wires, p = len(s).  Any type: an INSTANCE wire
+ *            cannot be `bit` typed, and the relation fixes each to 0 or 1.
+ *            Every wire MUST be public (S14): an INSTANCE wire, a constant,
+ *            or a gate with no VOLE slot over public wires.  The prover and
+ *            the verifier take s as known values; a proof over a committed
+ *            s does not verify.
+ *   matrix   the n0 - 1 circulant first rows, ceil(p / 8) bytes each, as
+ *            one byte string (a byte literal is a string of one byte).
+ *            Present iff n0 >= 2; its length MUST be (n0 - 1) * ceil(p / 8).
+ *
+ * Lowers to one entry of the syndrome table: no wire, no VOLE slot, opening
+ * degree idx_bits.  The relation alone does not bound an index below
+ * n0 * p and does not make the indexes distinct; the C opener circuit adds
+ * a chain of ASSERT_LT for that (circuits/rs_opener_gf8_circuit.c).
+ *
+ * The statement is charged its syndrome work (syndrome_work above) against
+ * MAX_SYNDROME_WORK before the entry is added (S8).
+ */
+static int
+assert_syndrome_g(ss_parse_ctx_t *ctx, ss_gp_t *gp)
+{
+    ss_wlist_t idx, s;
+    ss_token_t t;
+    uint8_t *m = NULL;
+    size_t m_len = 0, block_bytes, p;
+    uint64_t work;
+    uint32_t idx_bits, n0;
+    int r;
+
+    memset(&idx, 0, sizeof(idx));
+    memset(&s, 0, sizeof(s));
+    if (gp_eat(gp, SS_TOK_INT_LIT, &t) != 0)
+        return gp->err;
+    idx_bits = t.int_val;
+    if (gp_eat(gp, SS_TOK_INT_LIT, &t) != 0)
+        return gp->err;
+    n0 = t.int_val;
+    if (idx_bits == 0 || n0 == 0)
+        return VOLEITH_SHIPSHAPE_ERR_GATE;
+    if (idx_bits > VOLEITH_SHIPSHAPE_MAX_SYNDROME_INDEX_BITS)
+        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
+    if (gp->cur.kind == SS_TOK_BYTES_LIT || gp->cur.kind == SS_TOK_BYTE_LIT) {
+        if ((r = tok_bytes_dup(&gp->cur, &m, &m_len)) != 0)
+            return r;
+        gp_advance(gp);
+    }
+    if (resolve_arg(gp, ctx, &idx) != 0 || resolve_arg(gp, ctx, &s) != 0 ||
+        gp_end(gp) != 0) {
+        r = gp->err;
+        goto done;
+    }
+    if (!idx.is_bit) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* index wires must be bits (S14) */
+        goto done;
+    }
+    if (idx.n == 0 || idx.n % idx_bits != 0 || s.n == 0) {
+        r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* whole indexes, p >= 1 */
+        goto done;
+    }
+    if ((r = public_map_update(ctx)) != 0)
+        goto done;
+    for (size_t j = 0; j < s.n; j++)
+        if (!((ctx->pub_bits[s.w[j] >> 3] >> (s.w[j] & 7u)) & 1u)) {
+            r = VOLEITH_SHIPSHAPE_ERR_TYPE; /* s must be public (S14) */
+            goto done;
+        }
+    p = s.n;
+    if (n0 > VOLEITH_SHIPSHAPE_MAX_SYNDROME_COLUMNS / p) {
+        r = VOLEITH_SHIPSHAPE_ERR_LIMIT; /* n0 * p columns */
+        goto done;
+    }
+    /* No overflow: (n0 - 1) * p is below MAX_SYNDROME_COLUMNS. */
+    block_bytes = (p + 7) / 8;
+    if (m_len != (size_t)(n0 - 1) * block_bytes) {
+        r = VOLEITH_SHIPSHAPE_ERR_GATE; /* matrix length */
+        goto done;
+    }
+    /* MAX_SYNDROME_WORK (S8), before the entry is added. */
+    work = syndrome_work(idx.n / idx_bits, idx_bits, m, (size_t)(n0 - 1),
+                         block_bytes, p);
+    if (work > ctx->eff->max_syndrome_work - ctx->syndrome_work) {
+        r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+        goto done;
+    }
+    ctx->syndrome_work += work;
+    voleith_gf8_assert_syndrome(ctx->circuit, idx.w, s.w,
+                                (uint32_t)(idx.n / idx_bits), idx_bits,
+                                (uint32_t)p, n0, m);
+    r = voleith_gf8_circuit_ok(ctx->circuit) ? 0 : VOLEITH_SHIPSHAPE_ERR_ALLOC;
+
+done:
+    free(m);
+    wlist_free(&idx);
+    wlist_free(&s);
+    return r;
 }
 
 /*
@@ -1658,13 +2820,17 @@ parse_gate_line(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
     else if (tok_word_is(head, "MUL"))
         r = gate_mul(ctx, &gp);
     else if (tok_word_is(head, "SCALE_INSTANCE"))
-        /* minor-1 opcode: gate on the file's declared .shipshape minor before
-         * building (format-versioning record). */
-        r = ctx->format_minor < SS_MINOR_SCALE_INSTANCE
-                ? VOLEITH_SHIPSHAPE_ERR_OPCODE_VERSION
-                : gate_scale_instance(ctx, &gp);
+        r = gate_scale_instance(ctx, &gp);
     else if (tok_word_is(head, "MUX"))
         r = gate_mux(ctx, &gp);
+    else if (tok_word_is(head, "MUX_INSTANCE"))
+        r = gate_mux_instance(ctx, &gp);
+    else if (tok_word_is(head, "NIBBLE"))
+        r = gate_nibble(ctx, &gp);
+    else if (tok_word_is(head, "BIT"))
+        r = gate_bit(ctx, &gp);
+    else if (tok_word_is(head, "NORM_EMBED"))
+        r = gate_norm_embed(ctx, &gp);
     else if (tok_word_is(head, "INV"))
         r = gate_inv(ctx, &gp);
     else if (tok_word_is(head, "SUM"))
@@ -1677,10 +2843,30 @@ parse_gate_line(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
         r = assert_equal_g(ctx, &gp);
     else if (tok_word_is(head, "ASSERT_PRODUCT"))
         r = assert_product_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_PRODUCT3"))
+        r = assert_product3_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_LT"))
+        r = assert_lt_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_LT_BYTES"))
+        r = assert_lt_bytes_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_IN_RANGE"))
+        r = assert_in_range_g(ctx, &gp);
     else if (tok_word_is(head, "ASSERT_BIT"))
         r = assert_bit_g(ctx, &gp);
     else if (tok_word_is(head, "ASSERT_CONST"))
         r = assert_const_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_D7_SBOX"))
+        r = assert_d7_sbox_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_AES_NORM_ROUNDPAIR"))
+        r = assert_aes_norm_roundpair_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_AES_D7_ROUNDPAIR"))
+        r = assert_aes_d7_roundpair_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_GROSTL_NORM_ROUNDPAIR"))
+        r = assert_grostl_norm_roundpair_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_GROSTL_D7_ROUNDPAIR"))
+        r = assert_grostl_d7_roundpair_g(ctx, &gp);
+    else if (tok_word_is(head, "ASSERT_SYNDROME"))
+        r = assert_syndrome_g(ctx, &gp);
     else
         r = VOLEITH_SHIPSHAPE_ERR_GATE; /* unknown opcode */
 
@@ -1692,21 +2878,21 @@ parse_gate_line(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
  * ================================================================ */
 
 /* Resolve element `idx` of a vector (or scalar) symbol to its wire. */
-static gf8_wire_id
+static voleith_gf8_wire_id
 sym_elem(const ss_sym_t *s, size_t idx)
 {
     if (s->elems != NULL)
         return s->elems[idx];
-    return s->first_wire + (gf8_wire_id)idx;
+    return s->first_wire + (voleith_gf8_wire_id)idx;
 }
 
 /* Append a wire to a wire list; returns 0 or VOLEITH_SHIPSHAPE_ERR_ALLOC. */
 static int
-wlist_push(ss_wlist_t *l, gf8_wire_id v)
+wlist_push(ss_wlist_t *l, voleith_gf8_wire_id v)
 {
     if (l->n == l->cap) {
         size_t nc = l->cap == 0 ? 8 : l->cap * 2;
-        gf8_wire_id *p;
+        voleith_gf8_wire_id *p;
 
         if (nc > SIZE_MAX / sizeof(*p)) /* L-N4 */
             return VOLEITH_SHIPSHAPE_ERR_ALLOC;
@@ -1727,6 +2913,8 @@ wlist_free(ss_wlist_t *l)
     l->w = NULL;
     l->n = 0;
     l->cap = 0;
+    l->is_bit = 0;
+    l->is_scalar = 0;
 }
 
 /*
@@ -1778,13 +2966,9 @@ starts_with(const ss_token_t *t, const char *pre)
 static const ss_subckt_t *
 find_def(const ss_parse_ctx_t *ctx, const char *name, size_t len)
 {
-    for (size_t i = 0; i < ctx->n_defs; i++) {
-        const char *d = ctx->defs[i].name;
+    int i = names_find(&ctx->def_names, name, len);
 
-        if (strlen(d) == len && voleith_const_memcmp(d, name, len) == 0)
-            return &ctx->defs[i];
-    }
-    return NULL;
+    return i < 0 ? NULL : &ctx->defs[i];
 }
 
 /* Free a parameter / output list and its owned names. */
@@ -1799,13 +2983,18 @@ free_params(ss_param_t *p, size_t n)
 /*
  * Parse a parenthesized signature parameter list off `gp`, starting at the
  * token after '(' and ending with gp->cur == ')'.  An empty list is legal.
- * Allocates *out (NULL when empty) and sets *n_out.  Returns 0 or a negative
+ * A name may appear once in a list (S1): a second parameter of a name could
+ * not be named by the body, and its argument would be bound to nothing.
+ * The parameter list and the output list are checked each on its own, so an
+ * output may carry the name of a parameter.  Allocates *out (NULL when
+ * empty) and sets *n_out.  Returns 0 or a negative
  * voleith_shipshape_error_t; on failure *out is freed and left NULL.
  */
 static int
 parse_param_list(ss_gp_t *gp, ss_param_t **out, size_t *n_out)
 {
     ss_param_t *params = NULL;
+    ss_names_t seen; /* the names of the list so far */
     size_t n = 0, cap = 0;
     int r = 0;
 
@@ -1814,6 +3003,7 @@ parse_param_list(ss_gp_t *gp, ss_param_t **out, size_t *n_out)
     if (gp->cur.kind == SS_TOK_RPAREN)
         return 0; /* zero parameters */
 
+    memset(&seen, 0, sizeof(seen));
     for (;;) {
         ss_token_t wire;
         int is_bit, is_vector;
@@ -1821,6 +3011,10 @@ parse_param_list(ss_gp_t *gp, ss_param_t **out, size_t *n_out)
 
         if (gp_eat(gp, SS_TOK_WIRE, &wire) != 0) {
             r = gp->err;
+            goto fail;
+        }
+        if (names_find(&seen, wire.lex + 1, wire.len - 1) >= 0) {
+            r = VOLEITH_SHIPSHAPE_ERR_REDEF;
             goto fail;
         }
         if (gp_eat(gp, SS_TOK_COLON, NULL) != 0) {
@@ -1861,6 +3055,9 @@ parse_param_list(ss_gp_t *gp, ss_param_t **out, size_t *n_out)
         params[n].is_vector = is_vector;
         params[n].length = is_vector ? length : 1;
         n++;
+        r = names_add(&seen, params[n - 1].name, strlen(params[n - 1].name));
+        if (r != 0)
+            goto fail;
 
         if (gp->cur.kind == SS_TOK_COMMA) {
             gp_advance(gp);
@@ -1868,11 +3065,13 @@ parse_param_list(ss_gp_t *gp, ss_param_t **out, size_t *n_out)
         }
         break;
     }
+    names_free(&seen);
     *out = params;
     *n_out = n;
     return 0;
 
 fail:
+    names_free(&seen);
     free_params(params, n);
     return r;
 }
@@ -1993,6 +3192,8 @@ parse_subckt_def(ss_parse_ctx_t *ctx, ss_lexer_t *lx)
         ctx->defs = p;
         ctx->cap_defs = nc;
     }
+    if ((r = names_add(&ctx->def_names, name, path.len)) != 0)
+        goto fail;
     def = &ctx->defs[ctx->n_defs];
     def->name = name;
     def->params = params;
@@ -2014,13 +3215,17 @@ fail:
 /*
  * Resolve one operand (a wire name, optionally indexed) into the wire list
  * `out`, appending its wire(s): one for a scalar or `%v[i]`, all N for a
- * whole vector `%v`.  Enforces define-before-use (S2) and index range (S6).
+ * whole vector `%v`.  Enforces define-before-use (S2), index range (S6) and
+ * MAX_VECTOR_LEN on the growing list (S8).  Sets *is_bit to the operand's
+ * refinement type and *is_scalar to 1 unless it is a whole vector.
  */
 static int
-resolve_operand_wires(ss_gp_t *gp, ss_parse_ctx_t *ctx, ss_wlist_t *out)
+resolve_operand_wires(ss_gp_t *gp, ss_parse_ctx_t *ctx, ss_wlist_t *out,
+                      int *is_bit, int *is_scalar)
 {
     ss_token_t w, idx;
     const ss_sym_t *s;
+    size_t add;
     int si, r;
 
     if (gp_eat(gp, SS_TOK_WIRE, &w) != 0)
@@ -2029,6 +3234,14 @@ resolve_operand_wires(ss_gp_t *gp, ss_parse_ctx_t *ctx, ss_wlist_t *out)
     if (si < 0)
         return (gp->err = VOLEITH_SHIPSHAPE_ERR_UNDEF);
     s = &ctx->syms[si];
+    *is_bit = s->is_bit;
+    *is_scalar = !(s->is_vector && gp->cur.kind != SS_TOK_LBRACKET);
+
+    /* A `++` result is bounded like any vector (S8), checked before the
+     * list grows. */
+    add = *is_scalar ? 1 : s->length;
+    if (add > VOLEITH_SHIPSHAPE_MAX_VECTOR_LEN - out->n)
+        return (gp->err = VOLEITH_SHIPSHAPE_ERR_LIMIT);
 
     if (gp->cur.kind == SS_TOK_LBRACKET) {
         if (!s->is_vector)
@@ -2054,18 +3267,26 @@ resolve_operand_wires(ss_gp_t *gp, ss_parse_ctx_t *ctx, ss_wlist_t *out)
 }
 
 /*
- * Resolve one call argument (`operand ( "++" operand )*`) into `out`: the
- * concatenation of its operands' wire lists (FORMAT 3.4, S6).
+ * Resolve one call argument or vector operand (`operand ( "++" operand )*`)
+ * into `out`: the concatenation of its operands' wire lists (FORMAT 3.4,
+ * S6).  Records the argument's type and form in out->is_bit and
+ * out->is_scalar (see ss_wlist_t).
  */
 static int
 resolve_arg(ss_gp_t *gp, ss_parse_ctx_t *ctx, ss_wlist_t *out)
 {
-    if (resolve_operand_wires(gp, ctx, out) != 0)
+    int bit = 0, scalar = 0;
+
+    if (resolve_operand_wires(gp, ctx, out, &bit, &scalar) != 0)
         return gp->err;
+    out->is_bit = bit;
+    out->is_scalar = scalar;
     while (gp->cur.kind == SS_TOK_PLUSPLUS) {
         gp_advance(gp);
-        if (resolve_operand_wires(gp, ctx, out) != 0)
+        if (resolve_operand_wires(gp, ctx, out, &bit, &scalar) != 0)
             return gp->err;
+        out->is_bit = out->is_bit && bit;
+        out->is_scalar = 0;
     }
     return 0;
 }
@@ -2083,6 +3304,13 @@ region_reserve(ss_parse_ctx_t *ctx, const char *name, size_t *region_idx,
 {
     size_t fw = voleith_gf8_circuit_witness_count(ctx->circuit);
 
+    /*
+     * MAX_REGIONS (S8).  A call adds a region whether or not its body adds
+     * a wire, so this is the bound that stops a chain of bodies that only
+     * call each other.
+     */
+    if (ctx->n_regions >= ctx->eff->max_regions)
+        return VOLEITH_SHIPSHAPE_ERR_LIMIT;
     if (ctx->n_regions == ctx->cap_regions) {
         size_t nc = ctx->cap_regions == 0 ? 8 : ctx->cap_regions * 2;
         voleith_shipshape_region_t *p;
@@ -2102,13 +3330,16 @@ region_reserve(ss_parse_ctx_t *ctx, const char *name, size_t *region_idx,
     ctx->regions[ctx->n_regions].n_witness = 0;
     ctx->regions[ctx->n_regions].inputs = NULL;
     ctx->regions[ctx->n_regions].n_inputs = 0;
-    ctx->regions[ctx->n_regions].cv2_valid = 0;
-    ctx->regions[ctx->n_regions].cv2_type_id = 0;
-    ctx->regions[ctx->n_regions].cv2_n_params = 0;
-    ctx->regions[ctx->n_regions].cv2_depth_param = 0;
-    ctx->regions[ctx->n_regions].cv2_leaf_param = 0;
+    ctx->regions[ctx->n_regions].hash_valid = 0;
+    ctx->regions[ctx->n_regions].hash_type_id = 0;
+    ctx->regions[ctx->n_regions].hash_n_params = 0;
+    ctx->regions[ctx->n_regions].hash_depth_param = 0;
+    ctx->regions[ctx->n_regions].hash_leaf_param = 0;
     for (size_t ci = 0; ci < VOLEITH_SHIPSHAPE_REG_MAX_PARAMS; ci++)
-        ctx->regions[ctx->n_regions].cv2_params[ci] = 0;
+        ctx->regions[ctx->n_regions].hash_params[ci] = 0;
+    ctx->regions[ctx->n_regions].n_sels = 0;
+    memset(ctx->regions[ctx->n_regions].sels, 0,
+           sizeof(ctx->regions[ctx->n_regions].sels));
     *region_idx = ctx->n_regions++;
     *first_witness = fw;
     return 0;
@@ -2126,6 +3357,7 @@ inline_call(ss_parse_ctx_t *ctx, const ss_subckt_t *def, ss_wlist_t *args,
             size_t n_args, ss_token_t *outs, size_t n_outs)
 {
     ss_sym_t *parent_syms;
+    ss_names_t parent_names;
     size_t parent_n, parent_cap, region_idx, first_witness;
     ss_wlist_t *out_wires = NULL;
     ss_lexer_t blx;
@@ -2135,9 +3367,17 @@ inline_call(ss_parse_ctx_t *ctx, const ss_subckt_t *def, ss_wlist_t *args,
         return VOLEITH_SHIPSHAPE_ERR_INLINE_DEPTH;
     if (n_args != def->n_params || n_outs != def->n_outputs)
         return VOLEITH_SHIPSHAPE_ERR_SUBCIRCUIT; /* arity (S7) */
-    for (size_t i = 0; i < n_args; i++)
+    for (size_t i = 0; i < n_args; i++) {
         if (args[i].n != def->params[i].length)
             return VOLEITH_SHIPSHAPE_ERR_TYPE; /* length mismatch (S6) */
+        /*
+         * A `bit` parameter takes `bit` arguments only (S5): the body may
+         * use it as a MUX selector or an ASSERT_LT operand, and a `byte`
+         * wire bound to it would carry no booleanity constraint.
+         */
+        if (def->params[i].is_bit && !args[i].is_bit)
+            return VOLEITH_SHIPSHAPE_ERR_TYPE;
+    }
 
     /*
      * Reserve a region marker (patched with the witness span at the end).
@@ -2151,9 +3391,11 @@ inline_call(ss_parse_ctx_t *ctx, const ss_subckt_t *def, ss_wlist_t *args,
     parent_syms = ctx->syms;
     parent_n = ctx->n_syms;
     parent_cap = ctx->cap_syms;
+    parent_names = ctx->sym_names;
     ctx->syms = NULL;
     ctx->n_syms = 0;
     ctx->cap_syms = 0;
+    memset(&ctx->sym_names, 0, sizeof(ctx->sym_names));
     ctx->inline_depth++;
 
     /* Bind each parameter to its argument's wires in the body scope. */
@@ -2171,14 +3413,16 @@ inline_call(ss_parse_ctx_t *ctx, const ss_subckt_t *def, ss_wlist_t *args,
         s->is_vector = pm->is_vector;
         s->length = pm->length;
         if (pm->is_vector) {
-            s->elems = calloc(pm->length ? pm->length : 1, sizeof(gf8_wire_id));
+            s->elems = calloc(pm->length ? pm->length : 1,
+                              sizeof(voleith_gf8_wire_id));
             if (s->elems == NULL) {
                 r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
                 goto restore;
             }
             for (size_t k = 0; k < pm->length; k++)
                 s->elems[k] = args[i].w[k];
-            s->first_wire = pm->length ? args[i].w[0] : GF8_WIRE_ID_INVALID;
+            s->first_wire =
+                pm->length ? args[i].w[0] : VOLEITH_GF8_WIRE_ID_INVALID;
         } else {
             s->first_wire = args[i].w[0];
         }
@@ -2256,6 +3500,7 @@ restore:
     ctx->syms = parent_syms;
     ctx->n_syms = parent_n;
     ctx->cap_syms = parent_cap;
+    ctx->sym_names = parent_names;
     ctx->inline_depth--;
     ctx->regions[region_idx].n_witness =
         voleith_gf8_circuit_witness_count(ctx->circuit) - first_witness;
@@ -2282,16 +3527,16 @@ restore:
             s->is_vector = op->is_vector;
             s->length = op->length;
             if (op->is_vector) {
-                s->elems =
-                    calloc(op->length ? op->length : 1, sizeof(gf8_wire_id));
+                s->elems = calloc(op->length ? op->length : 1,
+                                  sizeof(voleith_gf8_wire_id));
                 if (s->elems == NULL) {
                     r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
                     break;
                 }
                 for (size_t k = 0; k < op->length; k++)
                     s->elems[k] = out_wires[j].w[k];
-                s->first_wire =
-                    op->length ? out_wires[j].w[0] : GF8_WIRE_ID_INVALID;
+                s->first_wire = op->length ? out_wires[j].w[0]
+                                           : VOLEITH_GF8_WIRE_ID_INVALID;
             } else {
                 s->first_wire = out_wires[j].w[0];
             }
@@ -2328,7 +3573,7 @@ registry_lookup(const char *name, size_t len)
 }
 
 /*
- * Find a `stdlib/crypto/<...>` name in the frozen crypto-v2 hash-parametric
+ * Find a `stdlib/crypto/<...>` name in the frozen hash-parametric
  * table.  Returns the entry index, or -1 if the name is not registered.
  */
 static int
@@ -2344,26 +3589,74 @@ registry_lookup_hash(const char *name, size_t len)
 }
 
 /*
- * Lower a call to frozen-table entry `idx` with `n_args` resolved argument
+ * Build the region name of a registry call with selectors, `fqn[sel,...]`:
+ * an integer in decimal, a byte string as `0x` and lowercase hex digits, no
+ * spaces.  Returns a malloc'd string, or NULL on allocation failure.
+ */
+static char *
+sel_region_name(const char *fqn, const voleith_ss_sel_value_t *sel,
+                size_t n_sel)
+{
+    static const char hexd[] = "0123456789abcdef";
+    size_t cap = strlen(fqn) + 3, pos;
+    char *s;
+
+    for (size_t i = 0; i < n_sel; i++)
+        cap += (sel[i].kind == VOLEITH_SS_SEL_BYTES)
+                   ? 3 + 2 * (size_t)sel[i].value
+                   : 11; /* 10 decimal digits and a comma */
+    s = malloc(cap);
+    if (s == NULL)
+        return NULL;
+    pos = (size_t)snprintf(s, cap, "%s[", fqn);
+    for (size_t i = 0; i < n_sel; i++) {
+        if (i > 0)
+            s[pos++] = ',';
+        if (sel[i].kind == VOLEITH_SS_SEL_BYTES) {
+            s[pos++] = '0';
+            s[pos++] = 'x';
+            for (size_t k = 0; k < sel[i].value; k++) {
+                s[pos++] = hexd[sel[i].bytes[k] >> 4];
+                s[pos++] = hexd[sel[i].bytes[k] & 0x0f];
+            }
+        } else {
+            pos += (size_t)snprintf(s + pos, cap - pos, "%u",
+                                    (unsigned int)sel[i].value);
+        }
+    }
+    s[pos++] = ']';
+    s[pos] = '\0';
+    return s;
+}
+
+/*
+ * Lower a call to frozen-table entry `idx` with `n_sel` selector values
+ * and `n_args` resolved argument
  * wire lists, binding the single output name of `outs` in the caller's
- * scope (SPEC 6.2, 7.1, 7.2).  The length parameter of a PARAMETRIC entry
+ * scope (SPEC 6.2, 6.5, 7.1, 7.2).  The selector values are checked against
+ * the entry's declaration: a wrong number or kind is REGISTRY, a value or
+ * a length outside the declared range is LIMIT.  The length parameter of a PARAMETRIC entry
  * is inferred from the argument in the signature's inferred slot; bounds
  * and the derived block count are checked before any gate is emitted, with
  * the entry's invs as a pre-emission lower bound on the wire budget (the
  * exact count is re-checked after the body is in, which also preserves
  * budget_wires' invariant that the circuit never exceeds max_wires).
- * Emits one region marker named by the FQN.  Returns 0 or a negative
+ * Emits one region marker named by the FQN, with the selectors in a
+ * bracket when the entry has any.  Returns 0 or a negative
  * voleith_shipshape_error_t.
  */
 static int
-registry_call(ss_parse_ctx_t *ctx, size_t idx, ss_wlist_t *args, size_t n_args,
-              ss_token_t *outs, size_t n_outs)
+registry_call(ss_parse_ctx_t *ctx, size_t idx,
+              const voleith_ss_sel_value_t *sel, size_t n_sel, ss_wlist_t *args,
+              size_t n_args, ss_token_t *outs, size_t n_outs)
 {
     const voleith_shipshape_reg_entry_t *e = &voleith_shipshape_registry[idx];
     uint32_t in_len[VOLEITH_SHIPSHAPE_REGISTRY_MAX_INPUTS], out_len, param;
     size_t n_inputs, blocks, invs, n_in_total, region_idx, first_witness;
-    gf8_wire_id *in_flat = NULL, *out_w = NULL;
+    voleith_ss_sel_decl_t live_sels[VOLEITH_SHIPSHAPE_REG_MAX_SELS];
+    voleith_gf8_wire_id *in_flat = NULL, *out_w = NULL;
     const char *live_fqn;
+    char *rname = NULL;
     int out_is_vector, r;
 
     /* Fail closed if the frozen table and the linked live builders have
@@ -2375,6 +3668,34 @@ registry_call(ss_parse_ctx_t *ctx, size_t idx, ss_wlist_t *args, size_t n_args,
     if (voleith_shipshape_registry_signature(idx, &n_inputs, in_len, &out_len,
                                              &out_is_vector) != 0)
         return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+
+    /*
+     * Selectors (SPEC 6.5).  The frozen row must carry the live
+     * declarations; a difference means the table is out of step with the
+     * builders.  Then the call's values against the declaration.
+     */
+    if (e->n_sels > VOLEITH_SHIPSHAPE_REG_MAX_SELS ||
+        voleith_shipshape_registry_selectors(idx, live_sels) != e->n_sels)
+        return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+    for (size_t i = 0; i < e->n_sels; i++)
+        if (live_sels[i].kind != e->sels[i].kind ||
+            live_sels[i].min != e->sels[i].min ||
+            live_sels[i].max != e->sels[i].max)
+            return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+    r = voleith_shipshape_registry_sel_check(idx, sel, n_sel);
+    if (r != 0)
+        return (r == -2) ? VOLEITH_SHIPSHAPE_ERR_LIMIT
+                         : VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+    /* An output whose length is a selector's value. */
+    if (VOLEITH_SHIPSHAPE_REGISTRY_IS_SEL_LEN(out_len)) {
+        size_t k = VOLEITH_SHIPSHAPE_REGISTRY_SEL_LEN(0) - out_len;
+
+        if (k >= n_sel || sel[k].kind != VOLEITH_SS_SEL_INT)
+            return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+        out_len = sel[k].value;
+        if ((size_t)out_len > VOLEITH_SHIPSHAPE_MAX_VECTOR_LEN)
+            return VOLEITH_SHIPSHAPE_ERR_LIMIT;
+    }
 
     if (n_args != n_inputs || n_outs != 1)
         return VOLEITH_SHIPSHAPE_ERR_SUBCIRCUIT; /* arity (S7) */
@@ -2392,7 +3713,7 @@ registry_call(ss_parse_ctx_t *ctx, size_t idx, ss_wlist_t *args, size_t n_args,
     }
 
     /* Instantiation bounds, before any gate is emitted (SPEC 7.1). */
-    if (voleith_shipshape_registry_cost(idx, param, &blocks, &invs) != 0)
+    if (voleith_shipshape_registry_cost(idx, param, sel, &blocks, &invs) != 0)
         return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
     if (blocks > VOLEITH_SHIPSHAPE_MAX_BLOCKS_PER_OPCODE)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
@@ -2406,8 +3727,33 @@ registry_call(ss_parse_ctx_t *ctx, size_t idx, ss_wlist_t *args, size_t n_args,
     if (budget_wires(ctx, invs) != 0)
         return VOLEITH_SHIPSHAPE_ERR_LIMIT;
 
-    if ((r = region_reserve(ctx, e->fqn, &region_idx, &first_witness)) != 0)
+    if (n_sel > 0) {
+        rname = sel_region_name(e->fqn, sel, n_sel);
+        if (rname == NULL)
+            return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+    }
+    r = region_reserve(ctx, rname != NULL ? rname : e->fqn, &region_idx,
+                       &first_witness);
+    free(rname);
+    if (r != 0)
         return r;
+
+    /* Record the selector values on the region; a byte string is copied. */
+    for (size_t i = 0; i < n_sel; i++) {
+        voleith_shipshape_region_t *rg = &ctx->regions[region_idx];
+
+        rg->sels[i] = sel[i];
+        rg->sels[i].bytes = NULL;
+        rg->n_sels = (uint8_t)(i + 1);
+        if (sel[i].kind == VOLEITH_SS_SEL_BYTES && sel[i].value > 0) {
+            uint8_t *b = malloc(sel[i].value);
+
+            if (b == NULL)
+                return VOLEITH_SHIPSHAPE_ERR_ALLOC;
+            memcpy(b, sel[i].bytes, sel[i].value);
+            rg->sels[i].bytes = b;
+        }
+    }
 
     /* Flatten the arguments into one signature-order wire array. */
     n_in_total = 0;
@@ -2430,7 +3776,7 @@ registry_call(ss_parse_ctx_t *ctx, size_t idx, ss_wlist_t *args, size_t n_args,
      * available regardless of whether the build succeeds or fails.
      */
     if (n_in_total > 0) {
-        gf8_wire_id *inp = calloc(n_in_total, sizeof(*inp));
+        voleith_gf8_wire_id *inp = calloc(n_in_total, sizeof(*inp));
 
         if (inp == NULL) {
             r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
@@ -2442,7 +3788,7 @@ registry_call(ss_parse_ctx_t *ctx, size_t idx, ss_wlist_t *args, size_t n_args,
     }
 
     if (voleith_shipshape_registry_inline(idx, ctx->circuit, in_flat, param,
-                                          out_w) != 0) {
+                                          sel, out_w) != 0) {
         r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
         goto done;
     }
@@ -2488,14 +3834,15 @@ registry_call(ss_parse_ctx_t *ctx, size_t idx, ss_wlist_t *args, size_t n_args,
         s->length = out_len;
         if (out_is_vector) {
             /* Builder outputs are gate outputs, not consecutive ids. */
-            s->elems = calloc(out_len ? out_len : 1, sizeof(gf8_wire_id));
+            s->elems =
+                calloc(out_len ? out_len : 1, sizeof(voleith_gf8_wire_id));
             if (s->elems == NULL) {
                 r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
                 goto done;
             }
             for (size_t k = 0; k < out_len; k++)
                 s->elems[k] = out_w[k];
-            s->first_wire = out_len ? out_w[0] : GF8_WIRE_ID_INVALID;
+            s->first_wire = out_len ? out_w[0] : VOLEITH_GF8_WIRE_ID_INVALID;
         } else {
             s->first_wire = out_w[0];
         }
@@ -2526,7 +3873,7 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
     size_t node, blocks, invs, n_in_total, region_idx, first_witness;
     uint32_t params[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS];
     int param_set[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS];
-    gf8_wire_id *in_flat = NULL, *out_w = NULL;
+    voleith_gf8_wire_id *in_flat = NULL, *out_w = NULL;
     size_t want_outs, out_len;
     size_t i, k;
     int r;
@@ -2553,7 +3900,7 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
     /*
      * I2: defense-in-depth on the frozen table.  Every index the lowering
      * below uses to address the REG_MAX_PARAMS-sized params[] / param_set[]
-     * arrays (and the cv2_params[] copy target on the region) comes from the
+     * arrays (and the hash_params[] copy target on the region) comes from the
      * compile-time frozen registry, not from the .ship file: e->n_params as a
      * count, e->depth_param / e->leaf_param as indices, and each PARAM input's
      * value as an index.  A violation is a registry-authoring error, not an
@@ -2568,7 +3915,7 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
         e->n_inputs > VOLEITH_SHIPSHAPE_REGISTRY_MAX_INPUTS)
         return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
     for (i = 0; i < (size_t)e->n_inputs; i++)
-        if (e->in[i].kind == SS_ARGLEN_PARAM &&
+        if (e->in[i].kind == VOLEITH_SS_ARGLEN_PARAM &&
             e->in[i].value >= VOLEITH_SHIPSHAPE_REG_MAX_PARAMS)
             return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
 
@@ -2584,11 +3931,11 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
      */
     for (i = 0; i < (size_t)e->n_inputs; i++) {
         switch (e->in[i].kind) {
-        case SS_ARGLEN_FIXED:
+        case VOLEITH_SS_ARGLEN_FIXED:
             if (args[i].n != (size_t)e->in[i].value)
                 return VOLEITH_SHIPSHAPE_ERR_TYPE;
             break;
-        case SS_ARGLEN_PARAM:
+        case VOLEITH_SS_ARGLEN_PARAM:
             k = e->in[i].value;
             if (!param_set[k]) {
                 if (args[i].n < (size_t)e->param_min[k] ||
@@ -2600,8 +3947,8 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
                 return VOLEITH_SHIPSHAPE_ERR_TYPE;
             }
             break;
-        case SS_ARGLEN_DEPTH_TIMES_NODE:
-        case SS_ARGLEN_NODE:
+        case VOLEITH_SS_ARGLEN_DEPTH_TIMES_NODE:
+        case VOLEITH_SS_ARGLEN_NODE:
             /* defer */
             break;
         }
@@ -2610,37 +3957,32 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
     /* PASS 2: DEPTH_TIMES_NODE and NODE checks. */
     for (i = 0; i < (size_t)e->n_inputs; i++) {
         switch (e->in[i].kind) {
-        case SS_ARGLEN_DEPTH_TIMES_NODE:
+        case VOLEITH_SS_ARGLEN_DEPTH_TIMES_NODE:
             if (!param_set[e->depth_param])
                 return VOLEITH_SHIPSHAPE_ERR_TYPE;
             if (args[i].n != (size_t)params[e->depth_param] * node)
                 return VOLEITH_SHIPSHAPE_ERR_TYPE;
             break;
-        case SS_ARGLEN_NODE:
+        case VOLEITH_SS_ARGLEN_NODE:
             if (args[i].n != node)
                 return VOLEITH_SHIPSHAPE_ERR_TYPE;
             break;
-        case SS_ARGLEN_FIXED:
-        case SS_ARGLEN_PARAM:
+        case VOLEITH_SS_ARGLEN_FIXED:
+        case VOLEITH_SS_ARGLEN_PARAM:
             break;
         }
     }
 
     /*
-     * Fixed-leaf check: if vt->fixed_leaf_bytes != 0, the effective leaf
-     * data width must match it.  The same rule as build_standalone (n_params
-     * == 3 identifies indexed_merkle, which uses leaf record = 2*tb + ib).
+     * Leaf rule (voleith_ss_leaf_rule_t): which leaf-data widths the entry
+     * accepts for this node hash.  One function serves this call site and
+     * build_standalone.  The frozen row must carry the live rule; a
+     * difference means the table is out of step with the builders.
      */
-    if (vt->fixed_leaf_bytes != 0) {
-        size_t eff_leaf;
-
-        if (e->n_params == 3)
-            eff_leaf = (size_t)2 * params[0] + params[1]; /* 2*tb + ib */
-        else
-            eff_leaf = params[e->leaf_param];
-        if (eff_leaf != vt->fixed_leaf_bytes)
-            return VOLEITH_SHIPSHAPE_ERR_TYPE;
-    }
+    if (e->leaf_rule != voleith_shipshape_reg_hash_leaf_rule(idx))
+        return VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+    if (voleith_shipshape_reg_hash_leaf_check(idx, vt, params) != 0)
+        return VOLEITH_SHIPSHAPE_ERR_TYPE;
 
     /* Cost + budget, before any gate is emitted. */
     if (voleith_shipshape_reg_hash_cost(idx, vt, params, &blocks, &invs) != 0)
@@ -2652,7 +3994,7 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
 
     /*
      * Build the region name "fqn[typename]" into a local buffer.  128 bytes
-     * covers the longest fqn (48) + '[' + longest type name (16) + ']' + NUL.
+     * covers the longest fqn (45) + '[' + longest type name (25) + ']' + NUL.
      * Resolve the type name by matching the caller-supplied vt pointer against
      * the frozen node-hash type table (vt is the authoritative identity).
      */
@@ -2698,7 +4040,7 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
      * the ids are available on all exit paths.
      */
     if (n_in_total > 0) {
-        gf8_wire_id *inp = calloc(n_in_total, sizeof(*inp));
+        voleith_gf8_wire_id *inp = calloc(n_in_total, sizeof(*inp));
 
         if (inp == NULL) {
             r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
@@ -2710,18 +4052,18 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
     }
 
     /*
-     * Record the crypto-v2 construction parameters on the region for Tier 2a
+     * Record the construction parameters on the region for Tier 2a
      * construction dispatch (W8.5a).  A construction backend reads these to
      * drive the path walk (node-hash type, depth, leaf/sk width) without
      * re-deriving them from the witness span.
      */
-    ctx->regions[region_idx].cv2_valid = 1;
-    ctx->regions[region_idx].cv2_type_id = nht->type_id;
-    ctx->regions[region_idx].cv2_n_params = e->n_params;
-    ctx->regions[region_idx].cv2_depth_param = e->depth_param;
-    ctx->regions[region_idx].cv2_leaf_param = e->leaf_param;
+    ctx->regions[region_idx].hash_valid = 1;
+    ctx->regions[region_idx].hash_type_id = nht->type_id;
+    ctx->regions[region_idx].hash_n_params = e->n_params;
+    ctx->regions[region_idx].hash_depth_param = e->depth_param;
+    ctx->regions[region_idx].hash_leaf_param = e->leaf_param;
     for (i = 0; i < e->n_params; i++)
-        ctx->regions[region_idx].cv2_params[i] = params[i];
+        ctx->regions[region_idx].hash_params[i] = params[i];
 
     if (voleith_shipshape_reg_hash_inline(idx, ctx->circuit, vt, params,
                                           in_flat, out_w) != 0) {
@@ -2760,14 +4102,15 @@ registry_call_hash(ss_parse_ctx_t *ctx, size_t idx,
         s->is_bit = 0;
         s->is_vector = 1;
         s->length = out_len;
-        s->elems = calloc(out_len > 0 ? out_len : 1, sizeof(gf8_wire_id));
+        s->elems =
+            calloc(out_len > 0 ? out_len : 1, sizeof(voleith_gf8_wire_id));
         if (s->elems == NULL) {
             r = VOLEITH_SHIPSHAPE_ERR_ALLOC;
             goto done;
         }
         for (k = 0; k < out_len; k++)
             s->elems[k] = out_w[k];
-        s->first_wire = out_len > 0 ? out_w[0] : GF8_WIRE_ID_INVALID;
+        s->first_wire = out_len > 0 ? out_w[0] : VOLEITH_GF8_WIRE_ID_INVALID;
     }
     r = 0;
 
@@ -2778,7 +4121,51 @@ done:
 }
 
 /*
- * Parse and inline a subcircuit call `path ( args ) [-> outs]`; `path` (the
+ * Parse one selector of a call bracket (SPEC 6.5): an integer literal or a
+ * byte string (a two-digit byte literal is a byte string of one byte).  A
+ * byte string is decoded into a malloc'd buffer the caller frees.  An
+ * identifier is REGISTRY: no entry of the standalone table declares an
+ * identifier selector.  Any other token is GATE.  Returns the sticky error
+ * (0 on success).
+ */
+static int
+parse_sel(ss_gp_t *gp, voleith_ss_sel_value_t *out)
+{
+    const ss_token_t *t = &gp->cur;
+
+    memset(out, 0, sizeof(*out));
+    if (gp->err != 0)
+        return gp->err;
+    switch (t->kind) {
+    case SS_TOK_INT_LIT:
+        out->kind = VOLEITH_SS_SEL_INT;
+        out->value = t->int_val;
+        break;
+    case SS_TOK_BYTE_LIT:
+    case SS_TOK_BYTES_LIT: {
+        uint8_t *b;
+        size_t n;
+        int r;
+
+        if ((r = tok_bytes_dup(t, &b, &n)) != 0)
+            return (gp->err = r);
+        out->kind = VOLEITH_SS_SEL_BYTES;
+        out->value = (uint32_t)n;
+        out->bytes = b;
+        break;
+    }
+    case SS_TOK_WORD:
+        return (gp->err = VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+    default:
+        return (gp->err = VOLEITH_SHIPSHAPE_ERR_GATE);
+    }
+    gp_advance(gp);
+    return gp->err;
+}
+
+/*
+ * Parse and inline a subcircuit call `path [ "[" sels "]" ] ( args )
+ * [-> outs]`; `path` (the
  * head PATH token) has been consumed.  Routes by namespace: `user/<...>` inlines
  * the in-file definition; `stdlib/crypto/<...>` inlines the frozen-registry
  * entry's canonical body (W3.7); `stdlib/structural/<...>` and any other
@@ -2792,7 +4179,10 @@ parse_call(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
     const ss_subckt_t *def = NULL;
     ss_wlist_t *args = NULL;
     ss_token_t *outs = NULL;
-    size_t n_args = 0, cap_args = 0, n_outs = 0, cap_outs = 0;
+    size_t n_args = 0, cap_args = 0, n_outs = 0, cap_outs = 0, n_sel = 0;
+    size_t call_wires = 0;
+    uint64_t cost;
+    voleith_ss_sel_value_t sel[VOLEITH_SHIPSHAPE_REG_MAX_SELS];
     int reg_idx = -1, hash_idx = -1, r;
     const voleith_node_hash_vt *hash_vt = NULL;
 
@@ -2814,21 +4204,25 @@ parse_call(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
     gp_init(&gp, lx);
 
     /*
-     * Bracket dispatch (crypto-v2): insert before the LPAREN eat.
+     * Bracket dispatch, before the LPAREN eat (SPEC 6.5).
      *
-     * v1 hit + bracket:  bracket is not permitted on v1 entries.
-     * v2 hit + bracket:  parse type selector, resolve vt.
-     * v2 hit + no bracket:  the bracket is mandatory; reject.
+     * standalone entry without selectors + bracket:  not permitted.
+     * standalone entry with selectors:     the bracket is mandatory; parse
+     *                                      the list (checked against the
+     *                                      declaration in registry_call).
+     * hash-parametric entry + bracket:     parse type selector, resolve vt.
+     * hash-parametric entry + no bracket:  the bracket is mandatory; reject.
      */
-    if (reg_idx >= 0 && gp.cur.kind == SS_TOK_LBRACKET) {
-        /* v1/v3 standalone entry, no bracket allowed. */
+    if (reg_idx >= 0 && voleith_shipshape_registry[reg_idx].n_sels == 0 &&
+        gp.cur.kind == SS_TOK_LBRACKET) {
+        /* This entry declares no selector: no bracket allowed. */
         r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
         goto done;
     }
     /*
      * Stdlib-version gate (the Shipshape spec 1.4): a standalone entry is
-     * callable only under its introduced_version or later.  A norm entry
-     * (introduced_version 3) in a crypto-v1/v2 file is rejected here.
+     * callable only under its introduced_version or later.  Every entry of
+     * format major 2 is in crypto-v1 today, so this rejects nothing yet.
      */
     if (reg_idx >= 0 &&
         ctx->stdlib_version <
@@ -2836,12 +4230,48 @@ parse_call(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
         r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
         goto done;
     }
+    if (reg_idx >= 0 && voleith_shipshape_registry[reg_idx].n_sels > 0) {
+        /* The bracket is mandatory. */
+        if (gp.cur.kind != SS_TOK_LBRACKET) {
+            r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+            goto done;
+        }
+        gp_advance(&gp); /* consume '[' */
+        for (;;) {
+            /* More selectors than any entry declares. */
+            if (n_sel == VOLEITH_SHIPSHAPE_REG_MAX_SELS) {
+                r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
+                goto done;
+            }
+            if (parse_sel(&gp, &sel[n_sel]) != 0) {
+                /*
+                 * Count it so the cleanup frees its bytes: parse_sel has
+                 * decoded a byte string before the lexer refused the token
+                 * that follows it.  The entry is zeroed on every other
+                 * failure.
+                 */
+                n_sel++;
+                r = gp.err;
+                goto done;
+            }
+            n_sel++;
+            if (gp.cur.kind == SS_TOK_COMMA) {
+                gp_advance(&gp);
+                continue;
+            }
+            break;
+        }
+        if (gp_eat(&gp, SS_TOK_RBRACKET, NULL) != 0) {
+            r = gp.err;
+            goto done;
+        }
+    }
     if (hash_idx >= 0) {
         ss_token_t typetok;
         const voleith_shipshape_node_hash_type_t *nht;
 
-        /* Hash-parametric entries require at least their introduced_version
-         * (crypto-v2 for the base entries). */
+        /* Hash-parametric entries require at least their
+         * introduced_version. */
         if (ctx->stdlib_version <
             voleith_shipshape_reg_hash[hash_idx].introduced_version) {
             r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
@@ -2863,12 +4293,13 @@ parse_call(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
             r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
             goto done;
         }
-        /* A norm node-hash type (introduced_version 3) requires crypto-v3. */
+        /* A node-hash type requires at least its introduced_version. */
         if (ctx->stdlib_version < nht->introduced_version) {
             r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
             goto done;
         }
-        /* Two-type form (comma in bracket) is rejected: phase-1 is single. */
+        /* The six hash-parametric entries declare one selector, the
+         * node-hash type: a list (a comma in the bracket) is rejected. */
         if (gp.cur.kind == SS_TOK_COMMA) {
             r = VOLEITH_SHIPSHAPE_ERR_REGISTRY;
             goto done;
@@ -2909,7 +4340,18 @@ parse_call(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
                 r = gp.err;
                 goto done;
             }
+            /*
+             * MAX_CALL_WIRES (S8).  Each argument list is held until the
+             * call returns, and one argument is at most MAX_VECTOR_LEN
+             * wires, so without this the lists of one line are bounded only
+             * by how many arguments fit on it.
+             */
+            call_wires += args[n_args].n;
             n_args++;
+            if (call_wires > VOLEITH_SHIPSHAPE_MAX_CALL_WIRES) {
+                r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+                goto done;
+            }
             if (gp.cur.kind == SS_TOK_COMMA) {
                 gp_advance(&gp);
                 continue;
@@ -2961,15 +4403,32 @@ parse_call(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
         goto done;
     }
 
+    /*
+     * MAX_CALL_COST (S8): what this call costs whatever its body adds.  The
+     * arguments are bound, and the text of a user body is read again.
+     * Wires, gates, constraints and regions do not see either.
+     */
+    cost = (uint64_t)call_wires;
+    if (def != NULL)
+        cost += (uint64_t)(def->body_end - def->body_start);
+    if (cost > ctx->eff->max_call_cost - ctx->call_cost) {
+        r = VOLEITH_SHIPSHAPE_ERR_LIMIT;
+        goto done;
+    }
+    ctx->call_cost += cost;
+
     if (def != NULL)
         r = inline_call(ctx, def, args, n_args, outs, n_outs);
     else if (hash_idx >= 0)
         r = registry_call_hash(ctx, (size_t)hash_idx, hash_vt, args, n_args,
                                outs, n_outs);
     else
-        r = registry_call(ctx, (size_t)reg_idx, args, n_args, outs, n_outs);
+        r = registry_call(ctx, (size_t)reg_idx, sel, n_sel, args, n_args, outs,
+                          n_outs);
 
 done:
+    for (size_t i = 0; i < n_sel; i++)
+        free((void *)sel[i].bytes);
     for (size_t i = 0; i < n_args; i++)
         wlist_free(&args[i]);
     free(args);
@@ -2988,23 +4447,29 @@ done:
 static int
 parse_statement(ss_parse_ctx_t *ctx, ss_lexer_t *lx, const ss_token_t *head)
 {
+    int r;
+
     if (head->kind == SS_TOK_PATH)
-        return parse_call(ctx, lx, head);
-    if (head->kind != SS_TOK_WORD)
+        r = parse_call(ctx, lx, head);
+    else if (head->kind != SS_TOK_WORD)
         return VOLEITH_SHIPSHAPE_ERR_GATE; /* no statement starts here */
+    else if (tok_word_is(head, "WITNESS"))
+        r = parse_input_decl(ctx, lx, VOLEITH_SHIPSHAPE_DECL_WITNESS);
+    else if (tok_word_is(head, "INSTANCE"))
+        r = parse_input_decl(ctx, lx, VOLEITH_SHIPSHAPE_DECL_INSTANCE);
+    else if (tok_word_is(head, "CONST"))
+        r = parse_const_decl(ctx, lx, 0);
+    else if (tok_word_is(head, "CONST_BIT"))
+        r = parse_const_decl(ctx, lx, 1);
+    else if (tok_word_is(head, "subcircuit"))
+        r = parse_subckt_def(ctx, lx);
+    else
+        r = parse_gate_line(ctx, lx, head);
+    if (r != 0)
+        return r;
 
-    if (tok_word_is(head, "WITNESS"))
-        return parse_input_decl(ctx, lx, VOLEITH_SHIPSHAPE_DECL_WITNESS);
-    if (tok_word_is(head, "INSTANCE"))
-        return parse_input_decl(ctx, lx, VOLEITH_SHIPSHAPE_DECL_INSTANCE);
-    if (tok_word_is(head, "CONST"))
-        return parse_const_decl(ctx, lx, 0);
-    if (tok_word_is(head, "CONST_BIT"))
-        return parse_const_decl(ctx, lx, 1);
-    if (tok_word_is(head, "subcircuit"))
-        return parse_subckt_def(ctx, lx);
-
-    return parse_gate_line(ctx, lx, head);
+    /* Every statement, top-level or inlined, passes here. */
+    return budget_constraints(ctx);
 }
 
 /*
@@ -3054,11 +4519,12 @@ finalize_decls(ss_parse_ctx_t *ctx, voleith_shipshape_parsed_t *out)
     return 0;
 }
 
-/* Release the current scope's symbol table, its names, and any explicit
- * element arrays; leaves the circuit untouched. */
+/* Release the current scope's symbol table, its names and name index, and
+ * any explicit element arrays; leaves the circuit untouched. */
 static void
 free_syms(ss_parse_ctx_t *ctx)
 {
+    names_free(&ctx->sym_names);
     for (size_t i = 0; i < ctx->n_syms; i++) {
         free(ctx->syms[i].name);
         free(ctx->syms[i].elems);
@@ -3073,6 +4539,7 @@ free_syms(ss_parse_ctx_t *ctx)
 static void
 free_defs(ss_parse_ctx_t *ctx)
 {
+    names_free(&ctx->def_names);
     for (size_t i = 0; i < ctx->n_defs; i++) {
         free(ctx->defs[i].name);
         free_params(ctx->defs[i].params, ctx->defs[i].n_params);
@@ -3091,6 +4558,8 @@ free_regions(ss_parse_ctx_t *ctx)
     for (size_t i = 0; i < ctx->n_regions; i++) {
         free((void *)ctx->regions[i].name);
         free(ctx->regions[i].inputs);
+        for (size_t k = 0; k < ctx->regions[i].n_sels; k++)
+            free((void *)ctx->regions[i].sels[k].bytes);
     }
     free(ctx->regions);
     ctx->regions = NULL;
@@ -3107,6 +4576,7 @@ ctx_free(ss_parse_ctx_t *ctx)
     free_syms(ctx);
     free_defs(ctx);
     free_regions(ctx);
+    free(ctx->pub_bits);
     memset(ctx, 0, sizeof(*ctx));
 }
 
@@ -3204,6 +4674,7 @@ done:
     ctx.cap_regions = 0;
     free_syms(&ctx);
     free_defs(&ctx);
+    free(ctx.pub_bits);
     return 0;
 }
 
@@ -3324,6 +4795,8 @@ voleith_shipshape_parsed_free(voleith_shipshape_parsed_t *p)
     for (size_t i = 0; i < p->n_regions; i++) {
         free((void *)p->regions[i].name);
         free(p->regions[i].inputs);
+        for (size_t k = 0; k < p->regions[i].n_sels; k++)
+            free((void *)p->regions[i].sels[k].bytes);
     }
     free(p->regions);
     memset(p, 0, sizeof(*p));

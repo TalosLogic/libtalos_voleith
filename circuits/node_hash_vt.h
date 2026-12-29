@@ -11,21 +11,19 @@
  * See docs/HASH_AGNOSTIC_MERKLE_DESIGN.md for the framework and the
  * roadmap to extend it to AES-DM, AES-CMAC, and Grøstl vts.
  *
- * Vt instances exposed via this header:
- *   voleith_node_hash_hirose           - variable-leaf Hirose-AES-256 (32B, 2^128 CR)
- *   voleith_node_hash_hirose_fixed32   - fixed-32B-leaf Hirose-AES-256 (32B, 2^128 CR)
- *   voleith_node_hash_hirose_fixed96   - fixed-96B-leaf Hirose-AES-256 (32B, 2^128 CR)
- *   voleith_node_hash_aes_dm           - AES-128 Davies-Meyer          (16B, 2^64  CR)
- *   voleith_node_hash_aes_cmac128      - AES-128-CMAC                  (16B, 2^64  CR)
- *   voleith_node_hash_grostl256        - Grøstl-256                    (32B, 2^128 CR)
- *   voleith_node_hash_grostl256_t27    - Grøstl-256 truncated to 27B   (27B, 2^108 CR)
- *   voleith_node_hash_grostl512        - Grøstl-512                    (64B, 2^256 CR)
- *   voleith_node_hash_grostl512_t59    - Grøstl-512 truncated to 59B   (59B, 2^236 CR)
+ * Vt instances exposed via this header (each in a norm and a d7 form,
+ * suffix _norm / _d7; see the declarations below):
+ *   voleith_node_hash_hirose_*            - variable-leaf Hirose-AES-256 (32B, 2^128 CR)
+ *   voleith_node_hash_hirose_fixed32_*    - fixed-32B-leaf Hirose-AES-256 (32B, 2^128 CR)
+ *   voleith_node_hash_hirose_fixed96_*    - fixed-96B-leaf Hirose-AES-256 (32B, 2^128 CR)
+ *   voleith_node_hash_aes_dm_*            - AES-128 Davies-Meyer          (16B, 2^64  CR)
+ *   voleith_node_hash_grostl256_fixed_*   - Grøstl-256, one-block leaf    (32B, 2^128 CR)
+ *   voleith_node_hash_grostl512_fixed_*   - Grøstl-512, one-block leaf    (64B, 2^256 CR)
+ *   voleith_node_hash_grostl256_fixed128_* - Grøstl-256, two-block leaf   (32B, 2^128 CR)
+ *   voleith_node_hash_grostl512_fixed256_* - Grøstl-512, two-block leaf   (64B, 2^256 CR)
  *
- * AES-256-CMAC is intentionally NOT wrapped (strictly dominated by
- * AES-128-CMAC: same 2^64 CR, ~1.4x the S-box cost).  Its existing
- * fixed-hash entry point in merkle_gf8_circuit.c continues to work
- * unchanged.  See docs/HASH_AGNOSTIC_MERKLE_DESIGN.md section 6.
+ * The 1.x vts with the same names and no suffix, and the four
+ * Merkle-Damgård Grøstl vts, were removed in 2.0.0.
  */
 
 #ifndef VOLEITH_NODE_HASH_VT_H
@@ -37,7 +35,7 @@
 
 /*
  * Maximum node_bytes the generic vt-driven Merkle / IMT circuit bodies
- * can carry.  The bodies size MERKLE_VT_MAX_NODE_BYTES-byte stack
+ * can carry.  The bodies size VOLEITH_MERKLE_VT_MAX_NODE_BYTES-byte stack
  * arrays per level for `current`, `next`, and (secret-dir) `left` /
  * `right`; a vt with node_bytes > this would overflow the stack.
  *
@@ -49,7 +47,7 @@
  * in-tree vt).  Raise in lockstep with the stack-array sizes if a
  * wider hash family is added.
  */
-#define MERKLE_VT_MAX_NODE_BYTES 64u
+#define VOLEITH_MERKLE_VT_MAX_NODE_BYTES 64u
 
 typedef struct {
     /* identity */
@@ -75,14 +73,23 @@ typedef struct {
      * overflow the single compression (e.g. an indexed-Merkle record
      * value || next_value || next_index = 2*node_bytes + index_bytes that
      * exceeds the block) fails loudly instead of silently dropping the
-     * high bytes.  leaf_circuit (void) clamps only to bound its wire
-     * buffer; the matching leaf_hash / leaf_build_witness rejection means
-     * no valid proof is ever built over a truncated leaf.  Such wide-record
-     * IMTs require a variable-leaf vt (leaf_block_bytes == 0).
+     * high bytes.  leaf_circuit returns void, so it reports the same
+     * condition through the circuit: it clears the ok flag
+     * (voleith_gf8_circuit_ok() returns 0, and prove and verify refuse the
+     * circuit).  It still emits a compression over the first
+     * leaf_block_bytes wires so that out_node holds valid wire ids.  The
+     * config validators (voleith_rs_membership_validate*,
+     * voleith_rs_config_validate) reject such a record before a circuit is
+     * built.  A wide record needs a vt whose leaf_block_bytes covers it, or
+     * a variable-leaf vt (leaf_block_bytes == 0).  A variable-leaf vt
+     * refuses a length whose iteration count would wrap (Hirose: above
+     * SIZE_MAX - 16), in the same way: leaf_invin_bytes returns 0,
+     * leaf_hash and leaf_build_witness return -1, leaf_circuit clears the
+     * ok flag.
      *
-     * Only hirose-aes-256-fixed32 (= 32) is non-zero today; the other
-     * shipped vts are variable-leaf and get 0 via C99 designated
-     * initializers (unmentioned fields = 0).
+     * Non-zero in every fixed-input vt: 32 in the Hirose fixed32 and
+     * fixed96 vts, node_bytes in the Grostl fixed vts.  The variable-leaf
+     * vts get 0 via C99 designated initializers (unmentioned fields = 0).
      */
     size_t fixed_leaf_bytes;
 
@@ -117,14 +124,16 @@ typedef struct {
     size_t (*inode_invin_bytes)(void);
 
     /* in-circuit */
-    void (*leaf_circuit)(voleith_gf8_circuit_t *c, const gf8_wire_id *leaf_data,
+    void (*leaf_circuit)(voleith_gf8_circuit_t *c,
+                         const voleith_gf8_wire_id *leaf_data,
                          size_t leaf_data_bytes,
-                         gf8_wire_id *out_node); /* node_bytes wires */
+                         voleith_gf8_wire_id *out_node); /* node_bytes wires */
 
-    void (*inode_circuit)(voleith_gf8_circuit_t *c,
-                          const gf8_wire_id *left,  /* node_bytes wires */
-                          const gf8_wire_id *right, /* node_bytes wires */
-                          gf8_wire_id *out_node);   /* node_bytes wires */
+    void (*inode_circuit)(
+        voleith_gf8_circuit_t *c,
+        const voleith_gf8_wire_id *left,  /* node_bytes wires */
+        const voleith_gf8_wire_id *right, /* node_bytes wires */
+        voleith_gf8_wire_id *out_node);   /* node_bytes wires */
 
     /*
      * Witness builders (out-of-circuit inv_in computation) and software
@@ -150,180 +159,111 @@ typedef struct {
 } voleith_node_hash_vt;
 
 /*
- * Hirose-AES-256 vts.  Both have node_bytes=32 and cr_bits=128, share
- * inode_circuit / inode_build_witness / inode_hash, and differ in the
- * leaf_*  fields (fixed-32 = no padding, 2-iter; variable = 10*
- * padding, n-iter).  Domain separation between the two vts is
- * realized via distinct c_leaf constants (see
- * circuits/node_hash_hirose_gf8.c).
+ * Node-hash vts.
  *
- * See docs/HIROSE_MERKLE_DESIGN.md for the construction and §5 of
- * docs/HASH_AGNOSTIC_MERKLE_DESIGN.md for the fixed-width vt rationale.
+ * Every hash below exists in two S-box forms.  Both forms give
+ * byte-identical node output (same construction, same constants, same
+ * collision resistance), so a tree built with one form has the same root
+ * as a tree built with the other.  They differ in witness layout and
+ * gate stream, and so in proof bytes; the vt name also differs, and the
+ * ring-signature config fingerprints absorb it.
+ *
+ *   norm - FAEST paired-round S-box: each round pair commits packed
+ *          4-bit subfield norms.  For the v2 parameter sets; a v3 set
+ *          rejects a norm circuit.
+ *   d7   - FAEST v3 degree-7 S-box.  For the v3 parameter sets; a v2
+ *          set rejects a d7 circuit (it is above the v2 baseline degree).
+ *
+ * Any of them is a drop-in for the merkle_vt / indexed_merkle_vt
+ * circuits.
  */
-extern const voleith_node_hash_vt voleith_node_hash_hirose;
-extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed32;
+
 /*
- * Hirose norm-S-box vts.  Byte-identical node output to the three
- * voleith_node_hash_hirose* vts (same construction, IV / c constants,
- * 128-bit CR, 14 AES-256 rounds), but the two inner AES-256
- * encryptions per iteration commit packed 4-bit subfield norms, so the
- * per-iteration inv_in is 388 bytes instead of 500 (the AES-256 key
- * schedule stays frozen 8-bit; only the encryptions' S-boxes shrink).
- * Round count and the dense c constants are unchanged, preserving the
- * quantum-collision posture.  See circuits/node_hash_hirose_norm_gf8.h.
+ * Hirose-AES-256 vts.  node_bytes = 32, cr_bits = 128, 14 AES-256
+ * rounds.  Within a form the three share inode_circuit /
+ * inode_build_witness / inode_hash and differ in the leaf:
+ *
+ *   hirose           variable leaf: 10* padding, n iterations.
+ *   hirose_fixed32   fixed 32-byte leaf: 2 iterations, no padding block.
+ *   hirose_fixed96   fixed leaf, 96-byte leaf-preimage capacity, 6
+ *                    iterations.  Min-cost 128-bit-CR leaf hash for the
+ *                    65-96 byte range (Q11): a composable leaf preimage
+ *                    (V6 epoch_root || V5 id || V3 attrs || salt) that
+ *                    overflows the 64B single-compression fixed vts.
+ *
+ * Domain separation between the three is realized via distinct c_leaf
+ * constants.  The AES-256 key schedule keeps the 8-bit S-box in both
+ * forms; only the two inner AES-256 encryptions per iteration change.
+ * inv_in per iteration: 388 bytes (norm), 276 bytes (d7).
+ *
+ * See docs/HIROSE_MERKLE_DESIGN.md for the construction, section 5 of
+ * docs/HASH_AGNOSTIC_MERKLE_DESIGN.md for the fixed-width vt rationale,
+ * and circuits/node_hash_hirose_norm_gf8.h /
+ * circuits/node_hash_hirose_d7_gf8.h.
  */
 extern const voleith_node_hash_vt voleith_node_hash_hirose_norm;
 extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed32_norm;
-/*
- * hirose_fixed96: fixed-leaf Hirose-AES-256 over 6 iterations, 96-byte
- * leaf-preimage capacity (32B node, 2^128 CR).  Min-cost 128-bit-CR
- * leaf hash for the 65-96 byte range (Q11): a composable leaf preimage
- * (V6 epoch_root || V5 id || V3 attrs || salt) that overflows the 64B
- * single-compression fixed vts.  Block-count domain separation via a
- * distinct c_leaf constant.
- */
-extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed96;
-/* Norm-S-box twin of voleith_node_hash_hirose_fixed96 (see above). */
 extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed96_norm;
-
-/*
- * Hirose degree-7 (d7) S-box vts (ticket N1).  Byte-identical node
- * output to the three voleith_node_hash_hirose* vts (same construction,
- * IV / c constants, 128-bit CR, 14 AES-256 rounds), but the two inner
- * AES-256 encryptions per iteration use the FAEST v3 degree-7 MitM data
- * path, so the per-iteration inv_in is 276 bytes (vs norm 388, frozen
- * 500; the AES-256 key schedule stays frozen 8-bit).  See
- * circuits/node_hash_hirose_d7_gf8.h.
- */
 extern const voleith_node_hash_vt voleith_node_hash_hirose_d7;
 extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed32_d7;
 extern const voleith_node_hash_vt voleith_node_hash_hirose_fixed96_d7;
 
 /*
- * AES-family vts.  Both have node_bytes=16 and cr_bits=64.
+ * AES-family vt.  node_bytes = 16, cr_bits = 64.
  *
- *   voleith_node_hash_aes_dm:
+ *   aes_dm:
  *     leaf  - Merkle-Damgaard chain over AES-128 with CMAC-style 10*
  *             padding; IV = MERKLE_LEAF_DOMAIN.
  *     inode - H(L,R) = AES_L(R XOR C_inode) XOR (R XOR C_inode).
  *
- *   voleith_node_hash_aes_cmac128:
- *     leaf  - CMAC(K_leaf,  leaf_data),  K_leaf  = MERKLE_LEAF_DOMAIN.
- *     inode - CMAC(K_inode, L || R),     K_inode = MERKLE_INODE_DOMAIN.
+ * Leaf and inode are domain-separated (distinct IV vs distinct XOR
+ * constant, with an MD-vs-EMD shape).  The key schedule keeps the 8-bit
+ * S-box in both forms.  inv_in per AES-128 call: 160 bytes (norm), 120
+ * bytes (d7).
  *
- * Domain separation between leaf and inode is realized differently
- * across the two vts (DM uses distinct IV vs distinct XOR constant
- * with an MD-vs-EMD shape; CMAC uses distinct fixed keys), and is
- * structurally identical to the existing fixed-hash entry points in
- * circuits/merkle_gf8_circuit.c.  See circuits/node_hash_aes_gf8.h.
- */
-extern const voleith_node_hash_vt voleith_node_hash_aes_dm;
-extern const voleith_node_hash_vt voleith_node_hash_aes_cmac128;
-
-/*
- * AES-family norm-S-box vts.  Byte-identical node output to
- * voleith_node_hash_aes_dm / _aes_cmac128 (same MMO / CMAC
- * construction, same domain constants, same 2^64 CR), but each inner
- * AES call commits packed 4-bit subfield norms (FAEST paired-round
- * S-box), so the per-call inv_in is 160 bytes instead of 200.  The
- * witness is smaller at equal verify cost; drop-in for any merkle_vt /
- * indexed_merkle_vt circuit.  See circuits/node_hash_aes_norm_gf8.h.
+ * The fixed-key AES-128-CMAC node hash of 1.x (aes_cmac128) is removed
+ * in 2.0.0: with a public key CMAC is neither collision resistant nor
+ * one-way, so it is not a tree hash (CHANGELOG 2.0.0, Security).
+ *
+ * See circuits/node_hash_aes_norm_gf8.h and
+ * circuits/node_hash_aes_d7_gf8.h.
  */
 extern const voleith_node_hash_vt voleith_node_hash_aes_dm_norm;
-extern const voleith_node_hash_vt voleith_node_hash_aes_cmac128_norm;
-
-/*
- * AES-family degree-7 (d7) S-box vts (ticket N1).  Byte-identical node
- * output to voleith_node_hash_aes_dm / _aes_cmac128 (same MMO / CMAC
- * construction, same domain constants, same 2^64 CR), but each inner
- * AES-128 call uses the FAEST v3 degree-7 MitM data path, so the
- * per-call inv_in is 120 bytes (vs norm 160, frozen 200; the key
- * schedule stays frozen 8-bit).  Drop-in for any merkle_vt /
- * indexed_merkle_vt circuit.  See circuits/node_hash_aes_d7_gf8.h.
- */
 extern const voleith_node_hash_vt voleith_node_hash_aes_dm_d7;
-extern const voleith_node_hash_vt voleith_node_hash_aes_cmac128_d7;
 
 /*
- * Grøstl-family vts.  All four share the same RFC-6962 domain
- * separation (leaf = Grøstl(0x00 || data), inode = Grøstl(0x01 || L || R)
- * with the domain byte enforced as a constant wire).  They differ in
- * node_bytes (output truncation), underlying Grøstl variant (256 vs
- * 512), and consequent CR bound and inode S-box cost.  See
- * circuits/node_hash_grostl_gf8.h for the variant matrix and
- * docs/GROSTL_PRIMITIVE_DESIGN.md for the construction rationale.
+ * Fixed-input Grøstl vts.  Leaf vs inode are domain-separated by
+ * distinct chaining values IV_leaf / IV_inode (NOT a 1-byte in-message
+ * prefix); there is no Merkle-Damgård padding.
  *
- *   grostl256        : 32B node, 2^128 CR, 3200 inode S-boxes (2 compressions)
- *   grostl256_t27    : 27B node, 2^108 CR, 1920 inode S-boxes (1 compression)
- *   grostl512        : 64B node, 2^256 CR, 8960 inode S-boxes (2 compressions)
- *   grostl512_t59    : 59B node, 2^236 CR, 5376 inode S-boxes (1 compression)
+ * One-block leaf: H = Omega(f(IV, block)) over exactly one block, the
+ * leaf payload zero-padded to the block.
  *
- * DEPRECATED: all four are superseded by grostl256_fixed /
- * grostl512_fixed below (full CR at single-compression cost); retained
- * as frozen wire-format commitments, not recommended for new circuits.
- */
-extern const voleith_node_hash_vt voleith_node_hash_grostl256;
-extern const voleith_node_hash_vt voleith_node_hash_grostl256_t27;
-extern const voleith_node_hash_vt voleith_node_hash_grostl512;
-extern const voleith_node_hash_vt voleith_node_hash_grostl512_t59;
-
-/*
- * Fixed-input single-compression Grøstl vts.  H = Omega(f(IV, block))
- * over exactly one block (no Merkle-Damgård padding), leaf vs inode
- * domain-separated by distinct chaining values IV_leaf / IV_inode
- * (NOT a 1-byte in-message prefix).  Fixed-leaf (fixed_leaf_bytes =
- * node_bytes): the leaf payload is zero-padded to the block.  See
- * circuits/node_hash_grostl_gf8.h and docs/DESIGN.md.
+ *   grostl256_fixed    : 32B node, 2^128 CR, 1920 inode S-boxes (1 compression)
+ *   grostl512_fixed    : 64B node, 2^256 CR, 5376 inode S-boxes (1 compression)
  *
- *   grostl256_fixed  : 32B node, 2^128 CR, 1920 inode S-boxes (1 compression)
- *   grostl512_fixed  : 64B node, 2^256 CR, 5376 inode S-boxes (1 compression)
- *
- * Both deliver full collision resistance at the same S-box cost as the
- * truncated _t27 / _t59 variants, dominating all four older Grøstl vts
- * above (which are retained as frozen wire-format commitments).
- */
-extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed;
-extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed;
-
-/*
- * Two-block fixed-input Grøstl vts.  H_leaf = Omega(f(f(IV_2blk, x0), x1))
- * over the leaf preimage zero-padded to two full blocks (4*node_bytes);
- * the inode (L || R = one block) reuses the single-block fixed inode.
- * Min-cost leaf hashes for the wider composable preimages (Q11):
+ * Two-block leaf: H_leaf = Omega(f(f(IV_2blk, x0), x1)) over the leaf
+ * preimage zero-padded to two full blocks (4*node_bytes); the inode
+ * (L || R = one block) reuses the one-block inode.  Min-cost leaf hashes
+ * for the wider composable preimages (Q11).  Block-count domain
+ * separation is carried by a distinct 2-block leaf IV.
  *
  *   grostl256_fixed128 : 32B node, 2^128 CR, 128B leaf capacity, 3200 leaf S-boxes
  *   grostl512_fixed256 : 64B node, 2^256 CR, 256B leaf capacity, 8960 leaf S-boxes
  *
- * Block-count domain separation is carried by a distinct 2-block leaf IV.
- */
-extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed128;
-extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed256;
-
-/*
- * Fixed-input Grøstl norm-S-box vts.  Byte-identical node output to the
- * four fixed vts above (same compression, IV constants, CR), but each
- * permutation round-pair commits packed 4-bit subfield norms (FAEST
- * paired-round S-box).  Grøstl has no key schedule, so the witness is a
- * clean 0.75 of the frozen one at equal verify cost; drop-in for any
- * merkle_vt / indexed_merkle_vt circuit.  The deprecated Merkle-Damgård
- * variants have no norm twin.  See circuits/node_hash_grostl_norm_gf8.h.
+ * Grøstl has no key schedule.  In the norm form each permutation
+ * round-pair commits packed 4-bit subfield norms; in the d7 form each
+ * round-pair commits only the odd-round reset state s_tilde and proves
+ * both S-box layers with the FAEST v3 degree-7 evaluation, and the d7
+ * witness is 2/3 of the norm one.
+ *
+ * See circuits/node_hash_grostl_norm_gf8.h,
+ * circuits/node_hash_grostl_d7_gf8.h and docs/DESIGN.md.
  */
 extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed_norm;
 extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed_norm;
 extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed128_norm;
 extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed256_norm;
-
-/*
- * Fixed-input Grøstl degree-7 (d7) S-box vts (ticket N1).  Byte-identical
- * node output to the four fixed vts above (same compression, IV
- * constants, CR), but each permutation round-pair commits only the
- * odd-round reset state s_tilde and proves both S-box layers with the
- * FAEST v3 degree-7 evaluation (ticket G1).  Grøstl has no key schedule,
- * so the d7 witness is about half the frozen one (and 2/3 of the norm
- * one) at equal verify cost; drop-in for any merkle_vt / indexed_merkle_vt
- * circuit.  The deprecated Merkle-Damgård variants have no d7 twin.  See
- * circuits/node_hash_grostl_d7_gf8.h.
- */
 extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed_d7;
 extern const voleith_node_hash_vt voleith_node_hash_grostl512_fixed_d7;
 extern const voleith_node_hash_vt voleith_node_hash_grostl256_fixed128_d7;

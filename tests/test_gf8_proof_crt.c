@@ -41,7 +41,7 @@ static voleith_gf8_circuit_t *
 build_circuit(unsigned int n_wit)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *w;
+    voleith_gf8_wire_id *w;
     unsigned int i;
 
     if (!c)
@@ -54,7 +54,7 @@ build_circuit(unsigned int n_wit)
     for (i = 0; i < n_wit; i++)
         w[i] = voleith_gf8_add_witness(c);
     for (i = 0; i + 1u < n_wit; i += 2u) {
-        gf8_wire_id m = voleith_gf8_add_mul(c, w[i], w[i + 1u]);
+        voleith_gf8_wire_id m = voleith_gf8_add_mul(c, w[i], w[i + 1u]);
         voleith_gf8_assert_zero(c, m);
     }
     free(w);
@@ -78,14 +78,21 @@ run(const char *name, const voleith_params_t *v3,
     }
     memset(fs_seed, 0x5a, sizeof(fs_seed));
 
-    int pr = voleith_gf8_prove(&proof, v3, c, witness, NULL, fs_seed,
-                               sizeof(fs_seed));
+    int pr = voleith_gf8_prove(&proof, v3, c, witness,
+                               voleith_gf8_circuit_witness_byte_len(c), NULL,
+                               voleith_gf8_circuit_instance_byte_len(c),
+                               fs_seed, sizeof(fs_seed), NULL, NULL);
     snprintf(msg, sizeof(msg), "%s: v3 prove ok", name);
     CHECK(pr == 0, msg);
     if (pr != 0)
         goto out;
+    snprintf(msg, sizeof(msg), "%s: size function gives the v3 proof length",
+             name);
+    CHECK(voleith_gf8_proof_byte_size(v3, c) == proof.len, msg);
 
-    int vr = voleith_gf8_verify(&proof, v3, c, NULL, fs_seed, sizeof(fs_seed));
+    int vr = voleith_gf8_verify(&proof, v3, c, NULL,
+                                voleith_gf8_circuit_instance_byte_len(c),
+                                fs_seed, sizeof(fs_seed), NULL);
     snprintf(msg, sizeof(msg), "%s: v3 verify ok", name);
     CHECK(vr == 0, msg);
 
@@ -95,8 +102,9 @@ run(const char *name, const voleith_params_t *v3,
         size_t step = proof.len / 24u + 1u;
         for (size_t i = 0; i < proof.len; i += step) {
             proof.data[i] ^= 0x01u;
-            if (voleith_gf8_verify(&proof, v3, c, NULL, fs_seed,
-                                   sizeof(fs_seed)) == 0)
+            if (voleith_gf8_verify(&proof, v3, c, NULL,
+                                   voleith_gf8_circuit_instance_byte_len(c),
+                                   fs_seed, sizeof(fs_seed), NULL) == 0)
                 all_rejected = 0;
             proof.data[i] ^= 0x01u;
         }
@@ -106,8 +114,9 @@ run(const char *name, const voleith_params_t *v3,
 
     /* Wrong vole_kind: the v2 twin must reject the v3 proof. */
     if (v2_twin) {
-        int wr = voleith_gf8_verify(&proof, v2_twin, c, NULL, fs_seed,
-                                    sizeof(fs_seed));
+        int wr = voleith_gf8_verify(&proof, v2_twin, c, NULL,
+                                    voleith_gf8_circuit_instance_byte_len(c),
+                                    fs_seed, sizeof(fs_seed), NULL);
         snprintf(msg, sizeof(msg), "%s: v2-twin rejects v3 proof", name);
         CHECK(wr != 0, msg);
     }
@@ -119,12 +128,15 @@ run(const char *name, const voleith_params_t *v3,
         voleith_proof_t bad;
         witness[0] = 0x03u;
         witness[1] = 0x05u;
-        int br = voleith_gf8_prove(&bad, v3, c, witness, NULL, fs_seed,
-                                   sizeof(fs_seed));
+        int br = voleith_gf8_prove(
+            &bad, v3, c, witness, voleith_gf8_circuit_witness_byte_len(c), NULL,
+            voleith_gf8_circuit_instance_byte_len(c), fs_seed, sizeof(fs_seed),
+            NULL, NULL);
         snprintf(msg, sizeof(msg), "%s: wrong witness rejected", name);
         if (br == 0) {
-            int bv =
-                voleith_gf8_verify(&bad, v3, c, NULL, fs_seed, sizeof(fs_seed));
+            int bv = voleith_gf8_verify(
+                &bad, v3, c, NULL, voleith_gf8_circuit_instance_byte_len(c),
+                fs_seed, sizeof(fs_seed), NULL);
             CHECK(bv != 0, msg);
             voleith_proof_free(&bad);
         } else {

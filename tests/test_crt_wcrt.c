@@ -19,7 +19,7 @@
  *
  * The KAT pins the same-degree irreducible ordering: the match holds
  * under the VCRT_IRRED_ORDER convention (ascending coefficient-integer
- * value) that vcrt_build uses.  On a KAT failure this dumps the moduli
+ * value) that voleith_vcrt_build uses.  On a KAT failure this dumps the moduli
  * so a convention regression is diagnosable at a glance.
  */
 
@@ -75,13 +75,13 @@ check_property1(const vcrt_tables_t *t, const uint8_t *delta_prime,
 {
     gf2x_t dbin, r;
 
-    gf2x_load_bytes(&dbin, dbin_bytes, dbin_len);
+    voleith_gf2x_load_bytes(&dbin, dbin_bytes, dbin_len);
     for (unsigned int i = 0; i < t->tau; i++) {
-        gf2x_mod(&r, &dbin, &t->Mi[i]);
+        voleith_gf2x_mod(&r, &dbin, &t->Mi[i]);
         for (unsigned int b = 0; b < t->di[i]; b++) {
             unsigned int g = t->start[i] + b;
             unsigned int want = (delta_prime[g / 8] >> (g % 8)) & 1u;
-            if (gf2x_getbit(&r, b) != want)
+            if (voleith_gf2x_getbit(&r, b) != want)
                 return 0;
         }
     }
@@ -105,7 +105,7 @@ main(void)
         char name[80];
 
         snprintf(name, sizeof(name), "%s build", kat->name);
-        if (vcrt_build(t, kat->set) != 0) {
+        if (voleith_vcrt_build(t, kat->set) != 0) {
             check(name, 0);
             continue;
         }
@@ -116,7 +116,7 @@ main(void)
         snprintf(name, sizeof(name), "%s lambda bytes", kat->name);
         check(name, t->lambda / 8 == kat->expected_len);
 
-        vcrt_apply_wcrt(t, kat->delta, out, kat->expected_len);
+        voleith_vcrt_apply_wcrt(t, kat->delta, out, kat->expected_len);
 
         snprintf(name, sizeof(name), "%s property-1 (self-consistent CRT lift)",
                  kat->name);

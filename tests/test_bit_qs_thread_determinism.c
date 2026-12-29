@@ -54,8 +54,8 @@ main(void)
     size_t msg_bits = sizeof(msg) * 8u;
     size_t out_bits = voleith_keccak_fn_fixed_out_bits(fn);
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id *msg_w = malloc(msg_bits * sizeof(wire_id));
-    wire_id *out_w = malloc(out_bits * sizeof(wire_id));
+    voleith_wire_id *msg_w = malloc(msg_bits * sizeof(voleith_wire_id));
+    voleith_wire_id *out_w = malloc(out_bits * sizeof(voleith_wire_id));
     size_t wbytes = voleith_keccak_sponge_witness_bytes(fn, msg_bits, out_bits);
     uint8_t *witness = calloc(wbytes ? wbytes : 1u, 1);
     size_t ibytes;
@@ -88,12 +88,12 @@ main(void)
     memset(fs_seed, 0xCD, sizeof(fs_seed));
     memset(&base, 0, sizeof(base));
 
-    CHECK(voleith_prove_v2(&base, params, c, witness, wbytes, instance, ibytes,
-                           fs_seed, sizeof(fs_seed)) == 0,
+    CHECK(voleith_prove(&base, params, c, witness, wbytes, instance, ibytes,
+                        fs_seed, sizeof(fs_seed), NULL, NULL) == 0,
           "serial baseline prove succeeds");
     CHECK(base.data != NULL &&
-              voleith_verify_v2(&base, params, c, instance, ibytes, fs_seed,
-                                sizeof(fs_seed)) == 0,
+              voleith_verify(&base, params, c, instance, ibytes, fs_seed,
+                             sizeof(fs_seed), NULL) == 0,
           "serial baseline verifies");
 
     for (size_t t = 0; t < sizeof(NTHREADS) / sizeof(NTHREADS[0]); t++) {
@@ -103,8 +103,8 @@ main(void)
 
         memset(&mt, 0, sizeof(mt));
         snprintf(m, sizeof(m), "threaded(n=%u) prove succeeds", NTHREADS[t]);
-        CHECK(voleith_prove_v2_ex(&mt, params, c, witness, wbytes, instance,
-                                  ibytes, fs_seed, sizeof(fs_seed), &opts) == 0,
+        CHECK(voleith_prove(&mt, params, c, witness, wbytes, instance, ibytes,
+                            fs_seed, sizeof(fs_seed), &opts, NULL) == 0,
               m);
 
         snprintf(m, sizeof(m), "threaded(n=%u) proof byte-identical to serial",
@@ -115,16 +115,16 @@ main(void)
 
         snprintf(m, sizeof(m), "threaded(n=%u) proof verifies", NTHREADS[t]);
         CHECK(mt.data != NULL &&
-                  voleith_verify_v2(&mt, params, c, instance, ibytes, fs_seed,
-                                    sizeof(fs_seed)) == 0,
+                  voleith_verify(&mt, params, c, instance, ibytes, fs_seed,
+                                 sizeof(fs_seed), NULL) == 0,
               m);
 
         /* Threaded verify accepts the serial proof (reconstruct + QS-verify
          * accumulate threaded; verdict independent of worker count). */
         snprintf(m, sizeof(m), "threaded(n=%u) verify accepts serial proof",
                  NTHREADS[t]);
-        CHECK(voleith_verify_v2_ex(&base, params, c, instance, ibytes, fs_seed,
-                                   sizeof(fs_seed), &opts) == 0,
+        CHECK(voleith_verify(&base, params, c, instance, ibytes, fs_seed,
+                             sizeof(fs_seed), &opts) == 0,
               m);
         voleith_proof_free(&mt);
     }

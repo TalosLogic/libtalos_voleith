@@ -57,9 +57,10 @@ main(int argc, char **argv)
     voleith_rs_config_t cfg;
     voleith_params_t params = voleith_params_em_128f;
     uint8_t sks[FUZZ_RS_N_MEMBERS * FUZZ_RS_SK_BYTES];
-    uint8_t sib[FUZZ_RS_N_MEMBERS * FUZZ_RS_DEPTH_M * MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t sib[FUZZ_RS_N_MEMBERS * FUZZ_RS_DEPTH_M *
+                VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     voleith_rs_path_t paths[FUZZ_RS_N_MEMBERS];
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     voleith_rs_public_t pub;
     voleith_rs_sig_t sig = {NULL, 0};
     uint8_t *packed = NULL;
@@ -81,15 +82,15 @@ main(int argc, char **argv)
     if (voleith_rs_sign(
             &sig, &cfg, &params, sks + FUZZ_RS_SIGNER * FUZZ_RS_SK_BYTES, NULL,
             &paths[FUZZ_RS_SIGNER], &pub, (const uint8_t *)FUZZ_RS_MESSAGE,
-            FUZZ_RS_MESSAGE_LEN) != 0) {
+            FUZZ_RS_MESSAGE_LEN, NULL, NULL) != 0) {
         fprintf(stderr, "seedgen: sign failed\n");
         return 1;
     }
 
     /* Sanity: the seed must verify, or it would not steer the verify fuzzer. */
     if (voleith_rs_verify(&sig, &cfg, &params, &pub,
-                          (const uint8_t *)FUZZ_RS_MESSAGE,
-                          FUZZ_RS_MESSAGE_LEN) != 0) {
+                          (const uint8_t *)FUZZ_RS_MESSAGE, FUZZ_RS_MESSAGE_LEN,
+                          NULL) != 0) {
         fprintf(stderr, "seedgen: self-verify failed\n");
         goto out;
     }
@@ -129,8 +130,7 @@ main(int argc, char **argv)
         size_t v2_len;
         int ok = 0;
 
-        if (voleith_rs_sig_pack_init(&b, &cfg, &params,
-                                     VOLEITH_RS_SIG_FORMAT_V2) == 0 &&
+        if (voleith_rs_sig_pack_init(&b, &cfg, &params) == 0 &&
             voleith_rs_sig_pack_proof(b, &sig) == 0 &&
             voleith_rs_sig_pack_section(b, 0x10u, extra, sizeof(extra)) == 0) {
             v2_len = voleith_rs_sig_pack_len(b);

@@ -17,15 +17,15 @@
  * AES byte/state ordering:
  *   - AES state is a 4×4 matrix of bytes.
  *   - Byte k maps to state[k % 4][k / 4] (column-major as in FIPS 197).
- *   - The 128-element wire_id arrays follow byte index 0..15.
+ *   - The 128-element voleith_wire_id arrays follow byte index 0..15.
  *
  * AND gate cost:
- *   - aes_sbox_circuit:  36 AND gates per S-box invocation
- *   - aes128_circuit:   200 S-box calls × 36 = 7 200 AND gates total
- *   - aes256_circuit:   276 S-box calls × 36 = 9 936 AND gates total
+ *   - voleith_aes_sbox_circuit:  32 AND gates per S-box invocation
+ *   - voleith_aes128_circuit:   200 S-box calls × 32 = 6 400 AND gates total
+ *   - voleith_aes256_circuit:   276 S-box calls × 32 = 8 832 AND gates total
  *
- * (Smaller AND-gate counts are possible with Boyar-Peralta style optimization;
- * this implementation favors clarity over gate minimization.)
+ * The S-box is the Boyar-Peralta circuit (32 AND gates, IACR ePrint
+ * 2009/191); see aes_circuit.c.
  */
 
 #ifndef VOLEITH_AES_CIRCUIT_H
@@ -34,19 +34,19 @@
 #include "circuit.h"
 
 /*
- * aes_sbox_circuit - AES S-box as a Boolean circuit (36 AND gates).
+ * voleith_aes_sbox_circuit - AES S-box as a Boolean circuit (32 AND gates).
  *
  * Appends gates to circuit `c` that compute the AES S-box on the 8 input
  * wire IDs in[0..7] (bit 0 = LSB).  Writes 8 output wire IDs to out[0..7].
  *
- * The S-box is computed as GF(2^8) inversion (via Canright tower field
- * decomposition over GF(2^4)/GF(2^2)) followed by the AES affine transform.
+ * The gates are the Boyar-Peralta forward S-box circuit: 115 gates, of
+ * which 32 are AND.  The XOR and NOT gates are free in the proof.
  */
-void aes_sbox_circuit(voleith_circuit_t *c, const wire_id in[8],
-                      wire_id out[8]);
+void voleith_aes_sbox_circuit(voleith_circuit_t *c, const voleith_wire_id in[8],
+                              voleith_wire_id out[8]);
 
 /*
- * aes128_circuit - AES-128 encryption as a Boolean circuit.
+ * voleith_aes128_circuit - AES-128 encryption as a Boolean circuit.
  *
  * Appends gates for a complete AES-128 encryption, including the key
  * schedule.  key[0..127] and plaintext[0..127] are wire IDs for the 128-bit
@@ -58,17 +58,21 @@ void aes_sbox_circuit(voleith_circuit_t *c, const wire_id in[8],
  *   - plaintext wires: add_instance (public: known to both parties)
  *   - ciphertext:      add_instance bits, then assert_equal to output bits
  */
-void aes128_circuit(voleith_circuit_t *c, const wire_id key[128],
-                    const wire_id plaintext[128], wire_id output[128]);
+void voleith_aes128_circuit(voleith_circuit_t *c,
+                            const voleith_wire_id key[128],
+                            const voleith_wire_id plaintext[128],
+                            voleith_wire_id output[128]);
 
 /*
- * aes256_circuit - AES-256 encryption as a Boolean circuit.
+ * voleith_aes256_circuit - AES-256 encryption as a Boolean circuit.
  *
  * key[0..255]: wire IDs for 256-bit key.
  * plaintext[0..127]: wire IDs for 128-bit plaintext.
  * output[0..127]: receives wire IDs for 128-bit ciphertext.
  */
-void aes256_circuit(voleith_circuit_t *c, const wire_id key[256],
-                    const wire_id plaintext[128], wire_id output[128]);
+void voleith_aes256_circuit(voleith_circuit_t *c,
+                            const voleith_wire_id key[256],
+                            const voleith_wire_id plaintext[128],
+                            voleith_wire_id output[128]);
 
 #endif /* VOLEITH_AES_CIRCUIT_H */

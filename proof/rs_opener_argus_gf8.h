@@ -132,6 +132,15 @@ extern const voleith_rs_opener_scheme_t voleith_rs_opener_argus;
  * Typed parameter lookup: the pinned row for a set, or NULL if `set` is out of
  * range or a reserved-but-unparameterized set in this build.  (The generic
  * voleith_rs_opener_scheme_t::params wraps this and takes a uint32_t.)
+ *
+ * This is the only source of a parameter struct.  Every function in this
+ * header and in rs_opener_shake.h that takes `params` requires the pointer
+ * returned here and refuses any other, including a copy of a row: EARGS from
+ * the functions that return a status, 0 from voleith_rs_opener_argus_tag_bytes
+ * and voleith_rs_opener_shake_prim_id, and no write from
+ * voleith_rs_opener_shake_ds_iv.  The sizes and the domain-separation IV of a
+ * set (the value the KDF hash starts from) are fixed by the library; a caller
+ * cannot supply its own.
  */
 const voleith_rs_opener_argus_params_t *
 voleith_rs_opener_argus_params(voleith_rs_opener_argus_set_t set);
@@ -149,14 +158,18 @@ void voleith_rs_opener_argus_witness(voleith_rs_opener_witness_t *w,
  * length-p ring elements, LSB-first, top pad bits zero (A0).
  */
 
-/* Total tag length: 1 + block_bytes + id_len.  0 if params is NULL. */
+/* Total tag length: 1 + block_bytes + id_len.  0 if params is NULL or is not
+ * the pointer voleith_rs_opener_argus_params() returns. */
 size_t voleith_rs_opener_argus_tag_bytes(
     const voleith_rs_opener_argus_params_t *params, size_t id_len);
 
 /*
  * Split a tag into parts: writes *hash_id_out and points *s_out / *ct_out into
  * `tag` (no copy).  Returns EARGS on a null argument, a bad `id_len` (0 or
- * > id_max), or a `tag_len` that is not voleith_rs_opener_argus_tag_bytes(...).
+ * > id_max), or a `tag_len` that is not voleith_rs_opener_argus_tag_bytes(...);
+ * EUNSUPPORTED on a tag whose hash_id byte is not params->prim_default.  A
+ * verifier that takes s and ct from a received tag gets them through this
+ * function: voleith_rs_verify binds s and ct and never sees the hash_id byte.
  */
 int voleith_rs_opener_argus_tag_parse(
     const voleith_rs_opener_argus_params_t *params, const uint8_t *tag,
@@ -171,7 +184,8 @@ int voleith_rs_opener_argus_tag_parse(
  * support into the n0 dense blocks obliviously and accumulates over the ichor
  * ring, so it is CONSTANT-TIME over the secret support.  M is (n0-1) blocks of
  * block_bytes; s_out is block_bytes.  Returns EARGS on a null argument or an
- * index >= n.
+ * index >= n.  The order of the indices is not checked here and does not
+ * change s; voleith_rs_opener_argus_verify checks it.
  */
 int
 voleith_rs_opener_argus_syndrome(const voleith_rs_opener_argus_params_t *params,
@@ -207,11 +221,26 @@ voleith_rs_opener_argus_dem_pad(const voleith_rs_opener_argus_params_t *params,
  * DEM-pad(K) (EIDENTITY).  Byte comparisons use voleith_const_memcmp.  Returns
  * VOLEITH_RS_OPENER_OK iff all three hold.
  *
+ * `indices` must be strictly ascending, or the call returns EARGS: K is the
+ * hash of the support in the order given while s does not depend on the
+ * order, so without this check each of the t! orders of one support would
+ * pass with a different `id`.  The signer's seal, the circuits and the opener
+ * all use the ascending order.
+ *
+ * The syndrome, the KDF and the DEM stages always run, and the status is
+ * chosen at the end: a call that returns OK, ESYNDROME or EIDENTITY executes
+ * the same instructions, so its time does not say which of the three it was.
+ * With both checks failing the status is ESYNDROME.  A malformed argument
+ * (EARGS: a support that is not ascending, an index at or above n, a bad
+ * length) and EUNSUPPORTED return at once, and that shows in the time.  A
+ * `hash_id` this build does not have gives EUNSUPPORTED whether or not the
+ * syndrome matches (hash_id is public).
+ *
  *   M       (n0-1) circulant blocks, block_bytes each.
  *   s       one block (block_bytes), the tag's syndrome field.
  *   tag_ct  id_len bytes, the tag's DEM ciphertext field.
  *   hash_id the tag's leading prim_id byte.
- *   indices t ascending global support positions in [0, n).
+ *   indices t strictly ascending global support positions in [0, n) (checked).
  *   id      id_len bytes, the claimed identity.
  */
 int voleith_rs_opener_argus_verify(

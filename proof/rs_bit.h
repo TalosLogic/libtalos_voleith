@@ -24,8 +24,10 @@
  * standalone and does not touch the gf8 ring-sig family.
  *
  * All node hashes are voleith_node_hash_bit_vt (SHAKE / SHA-3 on the K2
- * sponge), so the whole proof opens at QuickSilver degree 16; use a FAEST
- * v3 parameter set.
+ * sponge), so the proof opens at QuickSilver degree 16 (the Keccak round
+ * match).  With an opener the degree is max(16, idx_bits + 1), from the
+ * ordering constraints on the support: 16 for 128_2, 17 for 128_5, 18 for
+ * 256_2 and 256_5.  Use a FAEST v3 parameter set.
  *
  * WITNESS ENCODING: the base prover witness is a bit-packed byte vector.
  * Every layout field is byte-aligned; the secret direction bit groups
@@ -68,6 +70,14 @@ typedef struct {
 /* Cap on the total attribute payload width (leaf-preimage extension). */
 #define VOLEITH_RS_BIT_ATTR_TOTAL_MAX_BYTES 256u
 
+/*
+ * Widest scope, commitment id and commitment randomness (each).  The
+ * builders work on eight bit wires per byte; without a ceiling a width near
+ * 2^61 wrapped that product.  membership.sk_bytes has its own ceiling,
+ * VOLEITH_RS_MEMBERSHIP_BIT_SK_MAX_BYTES.
+ */
+#define VOLEITH_RS_BIT_FIELD_MAX_BYTES 256u
+
 /* ================================================================
  * Config.
  * ================================================================ */
@@ -100,8 +110,9 @@ typedef struct {
      *
      * Requires membership.sk_bytes == 0 (there is no static sk under V6).
      * epoch_sk_bytes is the GGM seed / sk_t width (16 or 32); epoch_hash is
-     * the epoch tree node hash (NULL = membership.tree_hash) and must share
-     * node_bytes with tree_hash (its root heads the ring leaf preimage).
+     * the epoch tree node hash (NULL = membership.tree_hash); it must share
+     * node_bytes with tree_hash (its root heads the ring leaf preimage) and
+     * its cr_bits must not be below tree_hash's.
      * leaf_salt_bytes extends the ring-leaf preimage with a secret salt
      * (0 = none).
      */
@@ -188,8 +199,11 @@ typedef struct {
     const uint8_t *spent_root;      /* V2 spent-set: depth_s > 0 */
     uint64_t epoch;                 /* V6: the public epoch index t */
 
-    /* V5 opener (enable_opener): the public syndrome s (block_bytes = ceil(p/8);
-     * only the low p bits are bound) and the ciphertext tag_ct (key_bytes). */
+    /* V5 opener (enable_opener): the public syndrome s (block_bytes = ceil(p/8))
+     * and the ciphertext tag_ct (key_bytes).  The low p bits of s are the
+     * syndrome; the bits above p in its last byte are padding and must be
+     * zero: voleith_rs_bit_sign and voleith_rs_bit_verify return -1 for an s
+     * with one set, and the opener refuses it. */
     const uint8_t *opener_s;      /* block_bytes */
     const uint8_t *opener_tag_ct; /* key_bytes */
 } voleith_rs_bit_public_t;
@@ -213,7 +227,9 @@ typedef struct {
     /* V6 epoch role (cfg->depth_e > 0).  epoch mirrors pub->epoch. */
     uint64_t epoch;
     const uint8_t *epoch_sk;       /* sk_t, epoch_sk_bytes */
-    const uint8_t *epoch_siblings; /* depth_e * node_bytes, leaf level first */
+    const uint8_t *epoch_siblings; /* depth_e * node_bytes, leaf level first
+                                    * (witness; no key, identifies the
+                                    * signer: rs_epoch_gf8.h) */
     const uint8_t *epoch_salt;     /* leaf_salt_bytes (NULL iff 0) */
 
     /* V5 opener (enable_opener): the SECRET support of the QC-MDPC error e, as
@@ -293,7 +309,8 @@ typedef struct {
     size_t opener_support_off; /* t*idx_bits support bits, byte-padded */
     size_t opener_support_bits;
     size_t opener_support_bytes;
-    size_t opener_id_off; /* key_bytes id witness (shared w/ V4 id) */
+    size_t
+        opener_id_off; /* key_bytes id witness; == commit_id_off with V4 on */
     size_t opener_id_bytes;
     size_t opener_dem_invin_off; /* DEM sponge committed states */
     size_t opener_dem_invin_bytes;
@@ -372,12 +389,17 @@ int voleith_rs_bit_ring_build_opener(const voleith_rs_bit_config_t *cfg,
                                      uint8_t *siblings_storage);
 
 /* Recompute the nullifier T = leaf_hash(0x02 || key || scope), where key is
- * the static sk (V6 off) or the epoch secret sk_t (V6 on). */
+ * the static sk (V6 off) or the epoch secret sk_t (V6 on).  Returns 0, or
+ * -1 for a NULL argument, a configuration voleith_rs_bit_config_validate
+ * refuses, or one without the nullifier module (scope_bytes 0). */
 int voleith_rs_bit_nullifier(const voleith_rs_bit_config_t *cfg,
                              const uint8_t *sk, const uint8_t *scope,
                              uint8_t *t_out);
 
-/* Recompute the claimable commitment C = leaf_hash(0x01 || id || rand). */
+/* Recompute the claimable commitment C = leaf_hash(0x01 || id || rand).
+ * Returns 0, or -1 for a NULL argument, a configuration
+ * voleith_rs_bit_config_validate refuses, or one without the commitment
+ * module (enable_commitment 0). */
 int voleith_rs_bit_commitment(const voleith_rs_bit_config_t *cfg,
                               const uint8_t *id, const uint8_t *rand,
                               uint8_t *c_out);
@@ -386,7 +408,8 @@ int voleith_rs_bit_commitment(const voleith_rs_bit_config_t *cfg,
  * fs_seed, sign, verify.
  * ================================================================ */
 
-#define VOLEITH_RS_BIT_FS_SEED_BYTES 16u
+/* 64 bytes: see VOLEITH_RS_FS_SEED_BYTES in rs_gf8.h. */
+#define VOLEITH_RS_BIT_FS_SEED_BYTES 64u
 #define VOLEITH_RS_BIT_FS_SEED_FMT_VERSION 0x01u
 #define VOLEITH_RS_BIT_DOMAIN_TAG_BYTES 16u
 
@@ -404,46 +427,46 @@ typedef struct {
 
 void voleith_rs_bit_sig_free(voleith_rs_bit_sig_t *sig);
 
+/*
+ * voleith_rs_bit_sign - produce a bit-level composable ring signature.
+ *
+ *   opts - threading options (voleith_threading_opts_t, proof.h).  NULL is
+ *          single-threaded; &(voleith_threading_opts_t){ .nthreads = 0 } uses
+ *          every physical core.  The pool threads the VOLE commit and the
+ *          QuickSilver prove; the signature bytes do not depend on the
+ *          worker count.
+ *   seed - optional params->lambda / 8 bytes of caller randomness, passed to
+ *          voleith_prove and absorbed there as rho.
+ *
+ * Randomness.  The library has no random source.  With seed == NULL signing
+ * is deterministic in (cfg, params, sk, attrs, path, id, rand, pub, m): the
+ * same inputs give the same bytes, and anyone who holds them can recompute
+ * the signature and compare.  A seed makes each signature different; it must
+ * come from the caller's random source and be used once.  `rand` (the V4
+ * commitment blinding) and the opener error in `path` are separate
+ * caller-supplied inputs.
+ */
 int voleith_rs_bit_sign(voleith_rs_bit_sig_t *sig_out,
                         const voleith_rs_bit_config_t *cfg,
                         const voleith_params_t *params, const uint8_t *sk,
                         const uint8_t *attrs, const voleith_rs_bit_path_t *path,
                         const uint8_t *id, const uint8_t *rand,
                         const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                        size_t m_len);
+                        size_t m_len, const voleith_threading_opts_t *opts,
+                        const uint8_t *seed);
 
 /*
- * As voleith_rs_bit_sign, with a threading pool (opts): threads the VOLE commit
- * and QuickSilver prove across opts->nthreads workers (0 = physical cores), via
- * voleith_prove_v2_ex.  The proof bytes are independent of the worker count;
- * voleith_rs_bit_sign is the opts = { .nthreads = 1 } special case.  See
- * voleith_threading_opts_t in proof.h.
+ * voleith_rs_bit_verify - verify a bit-level composable ring signature.
+ *
+ * opts is the threading options: NULL is single-threaded, otherwise the BAVC
+ * reconstruct and the QuickSilver verify run across the worker pool.  The
+ * verdict does not depend on the worker count.  Returns 0 if the signature
+ * verifies, -1 otherwise.
  */
-int voleith_rs_bit_sign_ex(voleith_rs_bit_sig_t *sig_out,
-                           const voleith_rs_bit_config_t *cfg,
-                           const voleith_params_t *params, const uint8_t *sk,
-                           const uint8_t *attrs,
-                           const voleith_rs_bit_path_t *path, const uint8_t *id,
-                           const uint8_t *rand,
-                           const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                           size_t m_len, const voleith_threading_opts_t *opts);
-
 int voleith_rs_bit_verify(const voleith_rs_bit_sig_t *sig,
                           const voleith_rs_bit_config_t *cfg,
                           const voleith_params_t *params,
                           const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                          size_t m_len);
-
-/*
- * As voleith_rs_bit_verify, with a threading pool (opts): threads the BAVC
- * reconstruct and the QuickSilver-verify accumulate.  Verdict is independent of
- * the worker count; voleith_rs_bit_verify is the single-threaded special case.
- */
-int voleith_rs_bit_verify_ex(const voleith_rs_bit_sig_t *sig,
-                             const voleith_rs_bit_config_t *cfg,
-                             const voleith_params_t *params,
-                             const voleith_rs_bit_public_t *pub,
-                             const uint8_t *m, size_t m_len,
-                             const voleith_threading_opts_t *opts);
+                          size_t m_len, const voleith_threading_opts_t *opts);
 
 #endif /* VOLEITH_RS_BIT_H */

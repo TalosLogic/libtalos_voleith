@@ -236,14 +236,16 @@ perm_is_valid_ct(const size_t *perm, size_t n)
 {
     size_t bad = 0;
     for (size_t i = 0; i < n; i++) {
-        size_t in_range = (size_t)(perm[i] < n);    /* 0 or 1 */
-        bad |= (size_t)0 - (size_t)(in_range ^ 1u); /* ~0 iff out of range */
+        size_t in_range = (size_t)(perm[i] < n); /* 0 or 1 */
+        /* ~0 iff out of range; behind the barrier, as every mask here. */
+        bad |= ct_barrier_sz((size_t)0 - (size_t)(in_range ^ 1u));
     }
     for (size_t target = 0; target < n; target++) {
         size_t cnt = 0;
         for (size_t i = 0; i < n; i++)
             cnt += (ct_mask_eq_size(perm[i], target) & 1u);
-        bad |= (size_t)0 - (size_t)(cnt != 1); /* ~0 iff not exactly once */
+        /* ~0 iff not exactly once */
+        bad |= ct_barrier_sz((size_t)0 - (size_t)(cnt != 1));
     }
     return ct_barrier_sz(bad) == 0 ? 0 : -1;
 }
@@ -678,8 +680,9 @@ ct_mulhi64(uint64_t a, uint64_t b)
 }
 
 /* Bytes consumed per bounded draw.  FIXED and independent of bound and of the
- * (secret) stream values, so keygen's total PRG consumption -- hence its block-
- * refill count and total time -- does not depend on the seed. */
+ * (secret) stream values, so the shuffle's PRG consumption -- hence its block-
+ * refill count and time -- does not depend on the seed.  (The rejection
+ * sampling of L does redraw: rlnc_confidential.h.) */
 #define STREAM_REDUCE_BYTES 8u
 
 /*
@@ -795,8 +798,10 @@ voleith_confrlnc_keygen(const voleith_confrlnc_params_t *p, const uint8_t *seed,
     }
 
     /* Matrix L: rejection-sample m*m elements until full rank.  A random
-     * matrix over GF(2^w1) is singular with vanishing probability, so the
-     * cap is never reached in practice; it bounds the worst case. */
+     * matrix over GF(2^w1) is singular with probability about 2^-w1 (about
+     * 0.4 % over GF(2^8); measured figures in rlnc_confidential.h), so the
+     * cap of 256 attempts is not reached in practice; it bounds the worst
+     * case. */
     const unsigned MAX_ATTEMPTS = 256;
     voleith_ec_matrix_t Lm = wrap(L_out, p->m, p->m, p->coding_field);
     unsigned attempt;

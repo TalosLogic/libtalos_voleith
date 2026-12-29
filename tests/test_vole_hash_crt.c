@@ -8,8 +8,13 @@
  * F2^lambda-linear, so for VOLE-correlated inputs Qh = Vh + Delta*uh
  * (elementwise) the outputs satisfy e~Q = e~V + Delta*e~u.  That is exactly
  * what lets the verifier form D = e~Q + Delta*e~u = e~V for an honest prover.
- * Also checks determinism and input sensitivity.  Synthetic field elements
- * (the bit embedding and real VOLE wiring are the next sub-step); no KAT yet.
+ * Also checks determinism and input sensitivity, on synthetic field elements.
+ *
+ * Known answers (N7 / SEC-10): the hash is compared with the FAEST v3
+ * reference test vectors at lambda 128, 192 and 256
+ * (tests/vole_hash_crt_kat.inc).  These pin all of spec Fig 4.4, including
+ * the parse of the key string sd = r0 | r1 | r2 | r3 | s0 | s1 | s2 | s3 | t:
+ * with the r and s blocks in any other order the digests do not match.
  */
 
 #include "gf2x.h"
@@ -18,6 +23,8 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "vole_hash_crt_kat.inc"
 
 static int test_count = 0;
 static int pass_count = 0;
@@ -54,15 +61,15 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     gf2x_t ga, gb, gm, gr;
     unsigned int k;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
-    gf2x_zero(&gm);
-    gf2x_setbit(&gm, lambda);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_zero(&gm);
+    voleith_gf2x_setbit(&gm, lambda);
     for (k = 0; k < 12u; k++)
         if ((red >> k) & 1u)
-            gf2x_setbit(&gm, k);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+            voleith_gf2x_setbit(&gm, k);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 static void
@@ -135,12 +142,36 @@ run(unsigned int lambda)
     uh1[0] ^= 0x01u;
 }
 
+/* Known answers: the FAEST v3 reference vectors. */
+static void
+run_kat(void)
+{
+    const struct vole_hash_crt_kat *kat;
+    uint8_t out[4 * 32];
+    char name[64];
+    size_t i, nb;
+
+    for (i = 0; i < sizeof(vole_hash_crt_kats) / sizeof(vole_hash_crt_kats[0]);
+         i++) {
+        kat = &vole_hash_crt_kats[i];
+        nb = kat->lambda / 8u;
+        memset(out, 0, sizeof(out));
+        voleith_vole_hash_crt(out, kat->sd, kat->x, VOLE_HASH_CRT_KAT_N0,
+                              kat->x + (size_t)VOLE_HASH_CRT_KAT_N0 * nb,
+                              kat->lambda);
+        snprintf(name, sizeof(name), "lambda=%u FAEST v3 known answer",
+                 kat->lambda);
+        check(name, memcmp(out, kat->digest, 4u * nb) == 0);
+    }
+}
+
 int
 main(void)
 {
     run(128);
     run(192);
     run(256);
+    run_kat();
     printf("test_vole_hash_crt: %d/%d checks passed\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;
 }

@@ -203,16 +203,16 @@ run_level(const char *label, voleith_rs_opener_argus_set_t vset,
         voleith_threading_opts_t sign_opts = {8u, NULL};
 
         check("honest sign ok",
-              voleith_rs_bit_sign_ex(&sig, &cfg, params, sks, NULL, &paths[0],
-                                     ids, NULL, &pub, msg, msg_len,
-                                     &sign_opts) == 0);
+              voleith_rs_bit_sign(&sig, &cfg, params, sks, NULL, &paths[0], ids,
+                                  NULL, &pub, msg, msg_len, &sign_opts,
+                                  NULL) == 0);
     }
     {
         voleith_threading_opts_t verify_opts = {8u, NULL};
 
         check("honest verify accepts",
-              voleith_rs_bit_verify_ex(&sig, &cfg, params, &pub, msg, msg_len,
-                                       &verify_opts) == 0);
+              voleith_rs_bit_verify(&sig, &cfg, params, &pub, msg, msg_len,
+                                    &verify_opts) == 0);
     }
 
     /* Assemble the syndrome tag: prim_id || s || tag_ct (SHAKE selector). */

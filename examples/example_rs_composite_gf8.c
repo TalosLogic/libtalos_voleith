@@ -21,12 +21,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "aes_cmac_gf8_circuit.h"
-#include "indexed_merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "rs_gf8.h"
-#include "rs_leaf_gf8_circuit.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,14 +38,14 @@ elapsed_ms(struct timespec start, struct timespec end)
 }
 
 /*
- * One IMT record.  Value buffers are sized to MERKLE_VT_MAX_NODE_BYTES so
+ * One IMT record.  Value buffers are sized to VOLEITH_MERKLE_VT_MAX_NODE_BYTES so
  * the struct works for any value width; only the first `value_bytes` bytes
  * are meaningful.  The revocation IMT uses value_bytes = node_bytes (the
  * leaf node), the spent-set IMT uses value_bytes = 16 (the nullifier T).
  */
 typedef struct {
-    uint8_t value[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t next_value[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t value[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t next_value[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     uint8_t next_index[INDEX_BYTES];
 } imt_record_t;
 
@@ -113,28 +108,27 @@ main(void)
      * move from 128-bit to 256-bit strength:
      *
      *   128-bit (default):
-     *     &voleith_node_hash_hirose   sk_bytes 16  params em_128f
-     *   256-bit:
-     *     &voleith_node_hash_grostl512 sk_bytes 32  params em_256f
+     *     &voleith_node_hash_hirose_norm  sk_bytes 16  params em_128f
      *
      * The node hash sets the Merkle / commitment collision resistance
-     * (Hirose-AES-256 = 2^128, Grostl-512 = 2^256); the param set sets the
-     * proof soundness (em_128f = 128-bit, em_256f = 256-bit).  Upgrade both
-     * together for a coherent 256-bit system.  The nullifier uses AES-CMAC,
-     * so sk_bytes must be 16 or 32.
+     * (Hirose-AES-256 = 2^128); the param set sets the proof soundness
+     * (em_128f = 128-bit).  A v2 parameter set takes the _norm vt, a v3
+     * set the _d7 vt of the same hash.  The nullifier uses AES-CMAC, so
+     * sk_bytes must be 16 or 32.
      *
      * Composite-specific constraint: the revocation IMT proves
      * non-membership of the signer's leaf node, so its records are
      * value || next_value || next_index = 2*node_bytes + 8 bytes wide.
      * That exceeds a single compression block, so this example needs a
-     * VARIABLE-leaf node hash (Hirose, or the full-hash Grostl vts).  The
-     * fixed-input single-compression vts (hirose_fixed32, grostl256_fixed,
-     * grostl512_fixed) deliberately REJECT an over-capacity leaf rather
-     * than silently truncate it, so they suit the non-IMT V2/V3/V4
-     * examples but not this wide revocation IMT.
+     * node hash whose leaf takes a record that wide: the variable-leaf
+     * Hirose vt used here.  The fixed-input single-compression vts
+     * (hirose_fixed32, grostl256_fixed, grostl512_fixed) deliberately
+     * REJECT an over-capacity leaf rather than silently truncate it, so
+     * they suit the non-IMT V2/V3/V4 examples but not this wide
+     * revocation IMT.
      * =================================================================
      */
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_norm;
     const size_t sk_bytes = 16;
     voleith_params_t params = voleith_params_em_128f;
 
@@ -179,7 +173,7 @@ main(void)
     /* 1. Enroll. */
     uint8_t *sks = calloc(n_members, sk_bytes);
     uint8_t *attrs = calloc(n_members, attr_bytes);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_path_t *paths = calloc(n_members, sizeof(*paths));
     uint8_t *sib = calloc(n_members, depth_m * W);
     if (sks == NULL || attrs == NULL || paths == NULL || sib == NULL) {
@@ -201,7 +195,8 @@ main(void)
     const uint8_t *attr = attrs + signer * attr_bytes;
 
     /* Commitment opening (commit_bytes wide), scope, and nullifier T. */
-    uint8_t id[MERKLE_VT_MAX_NODE_BYTES], rand[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t id[VOLEITH_MERKLE_VT_MAX_NODE_BYTES],
+        rand[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     uint8_t scope[12];
     for (size_t i = 0; i < commit_bytes; i++) {
         id[i] = (uint8_t)(0xA0 + i);
@@ -212,17 +207,22 @@ main(void)
 
     voleith_rs_claim_t claim;
     uint8_t Tbuf[16];
-    size_t cmac_wbytes = aes_cmac_gf8_witness_bytes(sk_bytes, scope_bytes);
+    size_t cmac_wbytes =
+        voleith_aes_cmac_norm_gf8_witness_bytes(sk_bytes, scope_bytes);
     uint8_t *cmac_tmp = malloc(cmac_wbytes);
-    uint8_t leaf0[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t leaf0[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     if (cmac_tmp == NULL ||
         voleith_rs_claim_produce(&cfg, id, rand, &claim) != 0 ||
-        rs_leaf_gf8_hash(vt, sk, sk_bytes, attr, attr_bytes, leaf0) != 0) {
+        voleith_rs_leaf_gf8_hash(vt, sk, sk_bytes, attr, attr_bytes, leaf0) !=
+            0) {
         fprintf(stderr, "setup failed\n");
         return 1;
     }
-    aes_cmac_gf8_build_witness(sk, sk_bytes, scope, scope_bytes, cmac_tmp,
-                               Tbuf);
+    if (voleith_aes_cmac_norm_gf8_build_witness(
+            sk, sk_bytes, scope, scope_bytes, cmac_tmp, Tbuf) != 0) {
+        fprintf(stderr, "nullifier computation failed\n");
+        return 1;
+    }
     const uint8_t *C = claim.commitment;
 
     /* 2. Revocation IMT (signer leaf NOT revoked; value width = node_bytes)
@@ -230,8 +230,8 @@ main(void)
      * nodes (node_bytes each), so each storage buffer is depth * W. */
     imt_record_t *rev_recs = calloc(n_rev, sizeof(*rev_recs));
     imt_record_t *spent_recs = calloc(n_spent, sizeof(*spent_recs));
-    uint8_t rev_root[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t spent_root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t rev_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t spent_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     uint8_t *rev_sib = calloc(depth_r, W);
     uint8_t *spent_sib = calloc(depth_s, W);
     size_t rev_adj, spent_adj;
@@ -283,8 +283,8 @@ main(void)
     struct timespec t0, t1;
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int rc =
-        voleith_rs_sign(&sig, &cfg, &params, sk, attr, &path, &pub, m, m_len);
+    int rc = voleith_rs_sign(&sig, &cfg, &params, sk, attr, &path, &pub, m,
+                             m_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign failed\n");
@@ -294,18 +294,18 @@ main(void)
            elapsed_ms(t0, t1));
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len);
+    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     printf("Verify:  %s in %.2f ms\n", v == 0 ? "PASS" : "FAIL",
            elapsed_ms(t0, t1));
     ok = ok && v == 0;
 
     /* 4. Tamper one public field (the spent root): verify must reject. */
-    uint8_t bad_spent[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t bad_spent[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     memcpy(bad_spent, spent_root, W);
     bad_spent[0] ^= 0x01;
     pub.spent_root = bad_spent;
-    int tampered = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len);
+    int tampered = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL);
     printf("Tamper:  flipped spent root -> %s (expected REJECT)\n",
            tampered == -1 ? "REJECT" : "ACCEPT?!");
     ok = ok && tampered == -1;

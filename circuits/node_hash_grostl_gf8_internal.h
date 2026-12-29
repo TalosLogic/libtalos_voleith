@@ -6,49 +6,42 @@
  * skeletons (single-block and two-block-leaf families).
  *
  * The fixed-input Grostl node hashes (H = Omega(f(IV, block)), leaf vs
- * inode domain-separated by distinct chaining values) are identical
- * between the frozen 8-bit-inverse data path and the FAEST paired-round
- * norm data path EXCEPT at the Grostl compression primitive: frozen
- * uses grostl{256,512}_gf8_node{,2}_*, norm uses
- * grostl{256,512}_norm_gf8_node{,2}_*.  Grostl has no key schedule, so
- * the norm witness is a clean 0.75 of the frozen one (every S-box
- * shrinks).
+ * inode domain-separated by distinct chaining values) are the same for
+ * the norm and the d7 data path EXCEPT at the Grostl compression
+ * primitive: norm uses grostl{256,512}_norm_gf8_node{,2}_*, d7 uses
+ * grostl{256,512}_d7_gf8_node{,2}_*.
  *
  * This header holds every construction body once, threading an `int
- * norm` flag through the compression calls (and the matching inv_in
- * size accessor).  The flag is a 3-valued data-path selector (kept
- * named `norm` so the *_norm_* primitive names stay untouched; the
- * value is a variant index): 0 frozen, 1 norm (degree-3), 2 d7
- * (degree-7, grostl{256,512}_d7_gf8_node*).  The node output is
- * byte-for-byte identical for all values of norm (same Grostl
- * compression), so the software helpers carry no norm flag and are
- * shared verbatim.
+ * norm` argument through the compression calls (and the matching inv_in
+ * size accessor).  The argument is a data-path selector (kept named
+ * `norm` so the *_norm_* primitive names stay untouched; the value is a
+ * variant index): 1 norm (degree-3), 2 d7 (degree-7).  The 1.x value 0
+ * (one inverse byte per S-box) was removed in 2.0.0.  The node output is
+ * byte-for-byte identical for both values (same Grostl compression), so
+ * the software helpers carry no norm argument and are shared verbatim.
  *
- * node_hash_grostl_gf8.c drives these with norm = 0 (the frozen fixed
- * vts, unchanged gate stream and fingerprint); node_hash_grostl_norm_
- * gf8.c drives them with norm = 1 (the norm vts); node_hash_grostl_d7_
- * gf8.c drives them with norm = 2 (the degree-7 vts).  The four DEPRECATED
- * Merkle-Damgard variants (grostl256 / _t27 / 512 / _t59) are NOT
- * covered here: they have no norm twin (frozen wire-format commitments,
- * no consumer) and stay entirely in node_hash_grostl_gf8.c.
+ * node_hash_grostl_norm_gf8.c drives these with norm = 1 (the norm vts);
+ * node_hash_grostl_d7_gf8.c drives them with norm = 2 (the degree-7
+ * vts).
  */
 
 #ifndef VOLEITH_NODE_HASH_GROSTL_GF8_INTERNAL_H
 #define VOLEITH_NODE_HASH_GROSTL_GF8_INTERNAL_H
 
 #include "node_hash_vt.h"
-#include "grostl_gf8_circuit.h"
 #include "grostl_norm_gf8_circuit.h"
 #include "grostl_d7_gf8_circuit.h"
+#include "grostl_gf8_node_internal.h"
 #include "../core/grostl.h"
 #include "../core/util.h"
+#include "../proof/circuit_fail.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /* ================================================================
  * Domain-separation chaining values.  ASCII label zero-padded to the
  * full chaining-slot width (64 / 128 bytes).  PERMANENT wire-format
- * commitments, byte-identical to the frozen vts (same node output):
+ * commitments (they fix the node bytes, 1.x trees included):
  * distinct leaf vs inode (type-confusion safety), distinct across the
  * 256 / 512 variants, and distinct single- vs two-block leaf (the
  * trailing '2', block-count domain separation, Q11).
@@ -90,49 +83,46 @@ static const uint8_t NH_GROSTL_IV_LEAF_512_2BLK[128] = {
     static inline size_t nh_grostl##BITS##_fixed_node_invin(int norm)          \
     {                                                                          \
         if (norm == 2)                                                         \
-            return grostl##BITS##_d7_gf8_node_invin_bytes();                   \
-        return norm ? grostl##BITS##_norm_gf8_node_invin_bytes()               \
-                    : grostl##BITS##_gf8_node_invin_bytes();                   \
+            return voleith_grostl##BITS##_d7_gf8_node_invin_bytes();           \
+        return voleith_grostl##BITS##_norm_gf8_node_invin_bytes();             \
     }                                                                          \
     static inline void nh_grostl##BITS##_fixed_leaf_circuit(                   \
-        voleith_gf8_circuit_t *c, const gf8_wire_id *leaf_data,                \
-        size_t leaf_data_bytes, gf8_wire_id *out_node, int norm)               \
+        voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *leaf_data,        \
+        size_t leaf_data_bytes, voleith_gf8_wire_id *out_node, int norm)       \
     {                                                                          \
-        gf8_wire_id block[2 * (NODE_BYTES)];                                   \
+        voleith_gf8_wire_id block[2 * (NODE_BYTES)];                           \
         size_t n = leaf_data_bytes < 2 * (NODE_BYTES) ? leaf_data_bytes        \
                                                       : 2 * (NODE_BYTES);      \
+        /* A wider preimage does not fit: mark the circuit failed. */          \
+        if (leaf_data_bytes > 2 * (NODE_BYTES))                                \
+            voleith_gf8_circuit_fail(c);                                       \
         for (size_t i = 0; i < n; i++)                                         \
             block[i] = leaf_data[i];                                           \
         for (size_t i = n; i < 2 * (NODE_BYTES); i++)                          \
             block[i] = voleith_gf8_add_const(c, 0x00);                         \
         if (norm == 2)                                                         \
-            grostl##BITS##_d7_gf8_node_circuit(c, NH_GROSTL_IV_LEAF_##BITS,    \
-                                               block, out_node);               \
-        else if (norm)                                                         \
-            grostl##BITS##_norm_gf8_node_circuit(c, NH_GROSTL_IV_LEAF_##BITS,  \
-                                                 block, out_node);             \
+            voleith_grostl##BITS##_d7_gf8_node_circuit(                        \
+                c, NH_GROSTL_IV_LEAF_##BITS, block, out_node);                 \
         else                                                                   \
-            grostl##BITS##_gf8_node_circuit(c, NH_GROSTL_IV_LEAF_##BITS,       \
-                                            block, out_node);                  \
+            voleith_grostl##BITS##_norm_gf8_node_circuit(                      \
+                c, NH_GROSTL_IV_LEAF_##BITS, block, out_node);                 \
     }                                                                          \
     static inline void nh_grostl##BITS##_fixed_inode_circuit(                  \
-        voleith_gf8_circuit_t *c, const gf8_wire_id *left,                     \
-        const gf8_wire_id *right, gf8_wire_id *out_node, int norm)             \
+        voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *left,             \
+        const voleith_gf8_wire_id *right, voleith_gf8_wire_id *out_node,       \
+        int norm)                                                              \
     {                                                                          \
-        gf8_wire_id block[2 * (NODE_BYTES)];                                   \
+        voleith_gf8_wire_id block[2 * (NODE_BYTES)];                           \
         for (size_t i = 0; i < (NODE_BYTES); i++)                              \
             block[i] = left[i];                                                \
         for (size_t i = 0; i < (NODE_BYTES); i++)                              \
             block[(NODE_BYTES) + i] = right[i];                                \
         if (norm == 2)                                                         \
-            grostl##BITS##_d7_gf8_node_circuit(c, NH_GROSTL_IV_INODE_##BITS,   \
-                                               block, out_node);               \
-        else if (norm)                                                         \
-            grostl##BITS##_norm_gf8_node_circuit(c, NH_GROSTL_IV_INODE_##BITS, \
-                                                 block, out_node);             \
+            voleith_grostl##BITS##_d7_gf8_node_circuit(                        \
+                c, NH_GROSTL_IV_INODE_##BITS, block, out_node);                \
         else                                                                   \
-            grostl##BITS##_gf8_node_circuit(c, NH_GROSTL_IV_INODE_##BITS,      \
-                                            block, out_node);                  \
+            voleith_grostl##BITS##_norm_gf8_node_circuit(                      \
+                c, NH_GROSTL_IV_INODE_##BITS, block, out_node);                \
     }                                                                          \
     static inline int nh_grostl##BITS##_fixed_leaf_build_witness(              \
         const uint8_t *leaf_data, size_t leaf_data_bytes, uint8_t *inv_out,    \
@@ -147,14 +137,11 @@ static const uint8_t NH_GROSTL_IV_LEAF_512_2BLK[128] = {
         for (size_t i = n; i < 2 * (NODE_BYTES); i++)                          \
             block[i] = 0x00;                                                   \
         if (norm == 2)                                                         \
-            grostl##BITS##_d7_gf8_node_build_witness(NH_GROSTL_IV_LEAF_##BITS, \
-                                                     block, inv_out);          \
-        else if (norm)                                                         \
-            grostl##BITS##_norm_gf8_node_build_witness(                        \
+            voleith_grostl##BITS##_d7_gf8_node_build_witness(                  \
                 NH_GROSTL_IV_LEAF_##BITS, block, inv_out);                     \
         else                                                                   \
-            grostl##BITS##_gf8_node_build_witness(NH_GROSTL_IV_LEAF_##BITS,    \
-                                                  block, inv_out);             \
+            voleith_grostl##BITS##_norm_gf8_node_build_witness(                \
+                NH_GROSTL_IV_LEAF_##BITS, block, inv_out);                     \
         voleith_secure_zero(block, sizeof(block));                             \
         return 0;                                                              \
     }                                                                          \
@@ -167,14 +154,11 @@ static const uint8_t NH_GROSTL_IV_LEAF_512_2BLK[128] = {
         for (size_t i = 0; i < (NODE_BYTES); i++)                              \
             block[(NODE_BYTES) + i] = right[i];                                \
         if (norm == 2)                                                         \
-            grostl##BITS##_d7_gf8_node_build_witness(                          \
-                NH_GROSTL_IV_INODE_##BITS, block, inv_out);                    \
-        else if (norm)                                                         \
-            grostl##BITS##_norm_gf8_node_build_witness(                        \
+            voleith_grostl##BITS##_d7_gf8_node_build_witness(                  \
                 NH_GROSTL_IV_INODE_##BITS, block, inv_out);                    \
         else                                                                   \
-            grostl##BITS##_gf8_node_build_witness(NH_GROSTL_IV_INODE_##BITS,   \
-                                                  block, inv_out);             \
+            voleith_grostl##BITS##_norm_gf8_node_build_witness(                \
+                NH_GROSTL_IV_INODE_##BITS, block, inv_out);                    \
         voleith_secure_zero(block, sizeof(block));                             \
         return 0;                                                              \
     }                                                                          \
@@ -225,29 +209,28 @@ NH_GROSTL_FIXED_SKELETON(512, 64)
     static inline size_t nh_grostl##BITS##_fixed2_node2_invin(int norm)         \
     {                                                                           \
         if (norm == 2)                                                          \
-            return grostl##BITS##_d7_gf8_node2_invin_bytes();                   \
-        return norm ? grostl##BITS##_norm_gf8_node2_invin_bytes()               \
-                    : grostl##BITS##_gf8_node2_invin_bytes();                   \
+            return voleith_grostl##BITS##_d7_gf8_node2_invin_bytes();           \
+        return voleith_grostl##BITS##_norm_gf8_node2_invin_bytes();             \
     }                                                                           \
     static inline void nh_grostl##BITS##_fixed2_leaf_circuit(                   \
-        voleith_gf8_circuit_t *c, const gf8_wire_id *leaf_data,                 \
-        size_t leaf_data_bytes, gf8_wire_id *out_node, int norm)                \
+        voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *leaf_data,         \
+        size_t leaf_data_bytes, voleith_gf8_wire_id *out_node, int norm)        \
     {                                                                           \
-        gf8_wire_id block[4 * (NODE_BYTES)];                                    \
+        voleith_gf8_wire_id block[4 * (NODE_BYTES)];                            \
         size_t n = leaf_data_bytes < 4 * (NODE_BYTES) ? leaf_data_bytes         \
                                                       : 4 * (NODE_BYTES);       \
+        /* A wider preimage does not fit: mark the circuit failed. */           \
+        if (leaf_data_bytes > 4 * (NODE_BYTES))                                 \
+            voleith_gf8_circuit_fail(c);                                        \
         for (size_t i = 0; i < n; i++)                                          \
             block[i] = leaf_data[i];                                            \
         for (size_t i = n; i < 4 * (NODE_BYTES); i++)                           \
             block[i] = voleith_gf8_add_const(c, 0x00);                          \
         if (norm == 2)                                                          \
-            grostl##BITS##_d7_gf8_node2_circuit(                                \
-                c, NH_GROSTL_IV_LEAF_##BITS##_2BLK, block, out_node);           \
-        else if (norm)                                                          \
-            grostl##BITS##_norm_gf8_node2_circuit(                              \
+            voleith_grostl##BITS##_d7_gf8_node2_circuit(                        \
                 c, NH_GROSTL_IV_LEAF_##BITS##_2BLK, block, out_node);           \
         else                                                                    \
-            grostl##BITS##_gf8_node2_circuit(                                   \
+            voleith_grostl##BITS##_norm_gf8_node2_circuit(                      \
                 c, NH_GROSTL_IV_LEAF_##BITS##_2BLK, block, out_node);           \
     }                                                                           \
     static inline int nh_grostl##BITS##_fixed2_leaf_build_witness(              \
@@ -263,13 +246,10 @@ NH_GROSTL_FIXED_SKELETON(512, 64)
         for (size_t i = n; i < 4 * (NODE_BYTES); i++)                           \
             block[i] = 0x00;                                                    \
         if (norm == 2)                                                          \
-            grostl##BITS##_d7_gf8_node2_build_witness(                          \
-                NH_GROSTL_IV_LEAF_##BITS##_2BLK, block, inv_out);               \
-        else if (norm)                                                          \
-            grostl##BITS##_norm_gf8_node2_build_witness(                        \
+            voleith_grostl##BITS##_d7_gf8_node2_build_witness(                  \
                 NH_GROSTL_IV_LEAF_##BITS##_2BLK, block, inv_out);               \
         else                                                                    \
-            grostl##BITS##_gf8_node2_build_witness(                             \
+            voleith_grostl##BITS##_norm_gf8_node2_build_witness(                \
                 NH_GROSTL_IV_LEAF_##BITS##_2BLK, block, inv_out);               \
         voleith_secure_zero(block, sizeof(block));                              \
         return 0;                                                               \
@@ -301,8 +281,8 @@ NH_GROSTL_FIXED2_SKELETON(512, 64)
 
 /* ================================================================
  * vt-instance generators.  TAG makes the static vt-slot wrapper names
- * unique within a TU; NORM selects the data path (0 frozen / 1 norm /
- * 2 d7); PUBSYM is the public vt symbol.  The leaf_hash / inode_hash slots point straight at the
+ * unique within a TU; NORM selects the data path (1 norm / 2 d7);
+ * PUBSYM is the public vt symbol.  The leaf_hash / inode_hash slots point straight at the
  * shared (norm-independent) software helpers.
  * ================================================================ */
 
@@ -317,14 +297,14 @@ NH_GROSTL_FIXED2_SKELETON(512, 64)
         return nh_grostl##BITS##_fixed_node_invin(NORM);                       \
     }                                                                          \
     static void TAG##_leaf_circuit(voleith_gf8_circuit_t *c,                   \
-                                   const gf8_wire_id *ld, size_t n,            \
-                                   gf8_wire_id *o)                             \
+                                   const voleith_gf8_wire_id *ld, size_t n,    \
+                                   voleith_gf8_wire_id *o)                     \
     {                                                                          \
         nh_grostl##BITS##_fixed_leaf_circuit(c, ld, n, o, NORM);               \
     }                                                                          \
-    static void TAG##_inode_circuit(voleith_gf8_circuit_t *c,                  \
-                                    const gf8_wire_id *l,                      \
-                                    const gf8_wire_id *r, gf8_wire_id *o)      \
+    static void TAG##_inode_circuit(                                           \
+        voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *l,                \
+        const voleith_gf8_wire_id *r, voleith_gf8_wire_id *o)                  \
     {                                                                          \
         nh_grostl##BITS##_fixed_inode_circuit(c, l, r, o, NORM);               \
     }                                                                          \
@@ -363,14 +343,14 @@ NH_GROSTL_FIXED2_SKELETON(512, 64)
         return nh_grostl##BITS##_fixed_node_invin(NORM);                       \
     }                                                                          \
     static void TAG##_leaf_circuit(voleith_gf8_circuit_t *c,                   \
-                                   const gf8_wire_id *ld, size_t n,            \
-                                   gf8_wire_id *o)                             \
+                                   const voleith_gf8_wire_id *ld, size_t n,    \
+                                   voleith_gf8_wire_id *o)                     \
     {                                                                          \
         nh_grostl##BITS##_fixed2_leaf_circuit(c, ld, n, o, NORM);              \
     }                                                                          \
-    static void TAG##_inode_circuit(voleith_gf8_circuit_t *c,                  \
-                                    const gf8_wire_id *l,                      \
-                                    const gf8_wire_id *r, gf8_wire_id *o)      \
+    static void TAG##_inode_circuit(                                           \
+        voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *l,                \
+        const voleith_gf8_wire_id *r, voleith_gf8_wire_id *o)                  \
     {                                                                          \
         nh_grostl##BITS##_fixed_inode_circuit(c, l, r, o, NORM);               \
     }                                                                          \

@@ -18,19 +18,19 @@
  * ================================================================ */
 
 void
-gf2x_zero(gf2x_t *r)
+voleith_gf2x_zero(gf2x_t *r)
 {
     memset(r->w, 0, sizeof(r->w));
 }
 
 void
-gf2x_copy(gf2x_t *r, const gf2x_t *a)
+voleith_gf2x_copy(gf2x_t *r, const gf2x_t *a)
 {
     memcpy(r->w, a->w, sizeof(r->w));
 }
 
 int
-gf2x_is_zero(const gf2x_t *a)
+voleith_gf2x_is_zero(const gf2x_t *a)
 {
     uint64_t acc = 0;
     for (size_t i = 0; i < GF2X_WORDS; i++)
@@ -39,7 +39,7 @@ gf2x_is_zero(const gf2x_t *a)
 }
 
 int
-gf2x_equal(const gf2x_t *a, const gf2x_t *b)
+voleith_gf2x_equal(const gf2x_t *a, const gf2x_t *b)
 {
     uint64_t acc = 0;
     for (size_t i = 0; i < GF2X_WORDS; i++)
@@ -48,7 +48,7 @@ gf2x_equal(const gf2x_t *a, const gf2x_t *b)
 }
 
 int
-gf2x_degree(const gf2x_t *a)
+voleith_gf2x_degree(const gf2x_t *a)
 {
     for (size_t i = GF2X_WORDS; i-- > 0;) {
         if (a->w[i] != 0) {
@@ -66,27 +66,27 @@ gf2x_degree(const gf2x_t *a)
 }
 
 void
-gf2x_setbit(gf2x_t *r, unsigned int i)
+voleith_gf2x_setbit(gf2x_t *r, unsigned int i)
 {
     r->w[i / 64] |= (UINT64_C(1) << (i % 64));
 }
 
 unsigned int
-gf2x_getbit(const gf2x_t *a, unsigned int i)
+voleith_gf2x_getbit(const gf2x_t *a, unsigned int i)
 {
     return (unsigned int)((a->w[i / 64] >> (i % 64)) & 1u);
 }
 
 void
-gf2x_load_bytes(gf2x_t *r, const uint8_t *in, size_t nbytes)
+voleith_gf2x_load_bytes(gf2x_t *r, const uint8_t *in, size_t nbytes)
 {
-    gf2x_zero(r);
+    voleith_gf2x_zero(r);
     for (size_t b = 0; b < nbytes; b++)
         r->w[b / 8] |= (uint64_t)in[b] << ((b % 8) * 8);
 }
 
 void
-gf2x_store_bytes(const gf2x_t *a, uint8_t *out, size_t nbytes)
+voleith_gf2x_store_bytes(const gf2x_t *a, uint8_t *out, size_t nbytes)
 {
     for (size_t b = 0; b < nbytes; b++)
         out[b] = (uint8_t)(a->w[b / 8] >> ((b % 8) * 8));
@@ -97,20 +97,20 @@ gf2x_store_bytes(const gf2x_t *a, uint8_t *out, size_t nbytes)
  * ================================================================ */
 
 void
-gf2x_add(gf2x_t *r, const gf2x_t *a, const gf2x_t *b)
+voleith_gf2x_add(gf2x_t *r, const gf2x_t *a, const gf2x_t *b)
 {
     for (size_t i = 0; i < GF2X_WORDS; i++)
         r->w[i] = a->w[i] ^ b->w[i];
 }
 
 void
-gf2x_shl(gf2x_t *r, const gf2x_t *a, unsigned int n)
+voleith_gf2x_shl(gf2x_t *r, const gf2x_t *a, unsigned int n)
 {
     gf2x_t t;
     unsigned int word_sh = n / 64;
     unsigned int bit_sh = n % 64;
 
-    gf2x_zero(&t);
+    voleith_gf2x_zero(&t);
     for (size_t i = GF2X_WORDS; i-- > 0;) {
         size_t dst = i + word_sh;
         if (dst >= GF2X_WORDS)
@@ -123,7 +123,7 @@ gf2x_shl(gf2x_t *r, const gf2x_t *a, unsigned int n)
                 t.w[dst + 1] ^= a->w[i] >> (64 - bit_sh);
         }
     }
-    gf2x_copy(r, &t);
+    voleith_gf2x_copy(r, &t);
 }
 
 /* ================================================================
@@ -131,14 +131,14 @@ gf2x_shl(gf2x_t *r, const gf2x_t *a, unsigned int n)
  * ================================================================ */
 
 void
-gf2x_mul(gf2x_t *r, const gf2x_t *a, const gf2x_t *b)
+voleith_gf2x_mul(gf2x_t *r, const gf2x_t *a, const gf2x_t *b)
 {
     ichor_clmul64_fn cl = ichor_clmul64_resolve();
-    int da = gf2x_degree(a);
-    int db = gf2x_degree(b);
+    int da = voleith_gf2x_degree(a);
+    int db = voleith_gf2x_degree(b);
     size_t wa, wb;
 
-    gf2x_zero(r);
+    voleith_gf2x_zero(r);
     if (da < 0 || db < 0)
         return;
     wa = (size_t)da / 64 + 1;
@@ -166,43 +166,44 @@ gf2x_mul(gf2x_t *r, const gf2x_t *a, const gf2x_t *b)
  * ================================================================ */
 
 void
-gf2x_divmod(gf2x_t *q, gf2x_t *rem, const gf2x_t *a, const gf2x_t *b)
+voleith_gf2x_divmod(gf2x_t *q, gf2x_t *rem, const gf2x_t *a, const gf2x_t *b)
 {
     gf2x_t r, shifted;
-    int da = gf2x_degree(a);
-    int db = gf2x_degree(b);
+    int da = voleith_gf2x_degree(a);
+    int db = voleith_gf2x_degree(b);
     int shift;
 
     if (q != NULL)
-        gf2x_zero(q);
-    gf2x_copy(&r, a);
+        voleith_gf2x_zero(q);
+    voleith_gf2x_copy(&r, a);
 
     /* deg(a) < deg(b): quotient 0, remainder a. */
     for (shift = da - db; shift >= 0; shift--) {
-        if (gf2x_getbit(&r, (unsigned int)(shift + db))) {
+        if (voleith_gf2x_getbit(&r, (unsigned int)(shift + db))) {
             if (q != NULL)
-                gf2x_setbit(q, (unsigned int)shift);
-            gf2x_shl(&shifted, b, (unsigned int)shift);
-            gf2x_add(&r, &r, &shifted);
+                voleith_gf2x_setbit(q, (unsigned int)shift);
+            voleith_gf2x_shl(&shifted, b, (unsigned int)shift);
+            voleith_gf2x_add(&r, &r, &shifted);
         }
     }
     if (rem != NULL)
-        gf2x_copy(rem, &r);
+        voleith_gf2x_copy(rem, &r);
 }
 
 void
-gf2x_mod(gf2x_t *rem, const gf2x_t *a, const gf2x_t *b)
+voleith_gf2x_mod(gf2x_t *rem, const gf2x_t *a, const gf2x_t *b)
 {
-    gf2x_divmod(NULL, rem, a, b);
+    voleith_gf2x_divmod(NULL, rem, a, b);
 }
 
 void
-gf2x_mulmod(gf2x_t *r, const gf2x_t *a, const gf2x_t *b, const gf2x_t *m)
+voleith_gf2x_mulmod(gf2x_t *r, const gf2x_t *a, const gf2x_t *b,
+                    const gf2x_t *m)
 {
     gf2x_t prod;
 
-    gf2x_mul(&prod, a, b);
-    gf2x_mod(r, &prod, m);
+    voleith_gf2x_mul(&prod, a, b);
+    voleith_gf2x_mod(r, &prod, m);
 }
 
 /* ================================================================
@@ -215,44 +216,44 @@ gf2x_gcd(gf2x_t *out, const gf2x_t *a, const gf2x_t *b)
 {
     gf2x_t r0, r1, tmp;
 
-    gf2x_copy(&r0, a);
-    gf2x_copy(&r1, b);
-    while (!gf2x_is_zero(&r1)) {
-        gf2x_mod(&tmp, &r0, &r1);
-        gf2x_copy(&r0, &r1);
-        gf2x_copy(&r1, &tmp);
+    voleith_gf2x_copy(&r0, a);
+    voleith_gf2x_copy(&r1, b);
+    while (!voleith_gf2x_is_zero(&r1)) {
+        voleith_gf2x_mod(&tmp, &r0, &r1);
+        voleith_gf2x_copy(&r0, &r1);
+        voleith_gf2x_copy(&r1, &tmp);
     }
-    gf2x_copy(out, &r0);
+    voleith_gf2x_copy(out, &r0);
 }
 
 int
-gf2x_invmod(gf2x_t *r, const gf2x_t *a, const gf2x_t *m)
+voleith_gf2x_invmod(gf2x_t *r, const gf2x_t *a, const gf2x_t *m)
 {
     gf2x_t r0, r1, t0, t1, quo, rem, prod, sum;
 
-    gf2x_copy(&r0, m);
-    gf2x_mod(&r1, a, m);
-    gf2x_zero(&t0); /* t0 = 0 */
-    gf2x_zero(&t1);
-    gf2x_setbit(&t1, 0); /* t1 = 1 */
+    voleith_gf2x_copy(&r0, m);
+    voleith_gf2x_mod(&r1, a, m);
+    voleith_gf2x_zero(&t0); /* t0 = 0 */
+    voleith_gf2x_zero(&t1);
+    voleith_gf2x_setbit(&t1, 0); /* t1 = 1 */
 
-    while (!gf2x_is_zero(&r1)) {
-        gf2x_divmod(&quo, &rem, &r0, &r1);
-        gf2x_copy(&r0, &r1);
-        gf2x_copy(&r1, &rem);
+    while (!voleith_gf2x_is_zero(&r1)) {
+        voleith_gf2x_divmod(&quo, &rem, &r0, &r1);
+        voleith_gf2x_copy(&r0, &r1);
+        voleith_gf2x_copy(&r1, &rem);
 
         /* (t0, t1) := (t1, t0 + quo * t1), reduced mod m. */
-        gf2x_mul(&prod, &quo, &t1);
-        gf2x_add(&sum, &t0, &prod);
-        gf2x_mod(&sum, &sum, m);
-        gf2x_copy(&t0, &t1);
-        gf2x_copy(&t1, &sum);
+        voleith_gf2x_mul(&prod, &quo, &t1);
+        voleith_gf2x_add(&sum, &t0, &prod);
+        voleith_gf2x_mod(&sum, &sum, m);
+        voleith_gf2x_copy(&t0, &t1);
+        voleith_gf2x_copy(&t1, &sum);
     }
 
     /* r0 is gcd(a, m); invertible iff it is a nonzero constant (== 1). */
-    if (gf2x_degree(&r0) != 0)
+    if (voleith_gf2x_degree(&r0) != 0)
         return -1;
-    gf2x_mod(r, &t0, m);
+    voleith_gf2x_mod(r, &t0, m);
     return 0;
 }
 
@@ -264,14 +265,14 @@ gf2x_invmod(gf2x_t *r, const gf2x_t *a, const gf2x_t *m)
 static void
 xpow_2k_mod(gf2x_t *g, unsigned int k, const gf2x_t *f)
 {
-    gf2x_zero(g);
-    gf2x_setbit(g, 1); /* g = x (deg f > 1, so x mod f = x) */
+    voleith_gf2x_zero(g);
+    voleith_gf2x_setbit(g, 1); /* g = x (deg f > 1, so x mod f = x) */
     for (unsigned int i = 0; i < k; i++)
-        gf2x_mulmod(g, g, g, f);
+        voleith_gf2x_mulmod(g, g, g, f);
 }
 
 int
-gf2x_is_irreducible(const gf2x_t *f, unsigned int degree)
+voleith_gf2x_is_irreducible(const gf2x_t *f, unsigned int degree)
 {
     gf2x_t x, h, g;
     unsigned int d = degree;
@@ -281,8 +282,8 @@ gf2x_is_irreducible(const gf2x_t *f, unsigned int degree)
     if (d == 1)
         return 1;
 
-    gf2x_zero(&x);
-    gf2x_setbit(&x, 1);
+    voleith_gf2x_zero(&x);
+    voleith_gf2x_setbit(&x, 1);
 
     /* For each distinct prime p | d: gcd(x^{2^{d/p}} - x, f) must be 1. */
     for (unsigned int p = 2; p <= d; p++) {
@@ -292,9 +293,10 @@ gf2x_is_irreducible(const gf2x_t *f, unsigned int degree)
          * the original degree; the exponent is degree/p, not d/p (d has
          * already had smaller prime factors stripped). */
         xpow_2k_mod(&h, degree / p, f);
-        gf2x_add(&h, &h, &x); /* h = x^{2^{d/p}} + x  (subtraction = XOR) */
+        voleith_gf2x_add(&h, &h,
+                         &x); /* h = x^{2^{d/p}} + x  (subtraction = XOR) */
         gf2x_gcd(&g, &h, f);
-        if (gf2x_degree(&g) != 0)
+        if (voleith_gf2x_degree(&g) != 0)
             return 0;
         /* strip all powers of p so the next p we accept is prime */
         while (d % p == 0)
@@ -303,7 +305,7 @@ gf2x_is_irreducible(const gf2x_t *f, unsigned int degree)
 
     /* x^{2^degree} must be congruent to x modulo f. */
     xpow_2k_mod(&h, degree, f);
-    return gf2x_equal(&h, &x);
+    return voleith_gf2x_equal(&h, &x);
 }
 
 /* <0 if u precedes v under `order` (both monic of the given degree). */
@@ -327,8 +329,8 @@ irred_cmp(uint64_t u, uint64_t v, unsigned int degree, gf2x_irred_order_t order)
 }
 
 size_t
-gf2x_irreducibles(unsigned int degree, gf2x_t *out, size_t max,
-                  gf2x_irred_order_t order)
+voleith_gf2x_irreducibles(unsigned int degree, gf2x_t *out, size_t max,
+                          gf2x_irred_order_t order)
 {
     /*
      * degree is small (<= 12 for every parameter set), so a monic
@@ -346,9 +348,9 @@ gf2x_irreducibles(unsigned int degree, gf2x_t *out, size_t max,
     for (uint64_t mid = 0; mid < (UINT64_C(1) << (degree - 1)); mid++) {
         uint64_t val = (UINT64_C(1) << degree) | (mid << 1) | UINT64_C(1);
         gf2x_t f;
-        gf2x_zero(&f);
+        voleith_gf2x_zero(&f);
         f.w[0] = val;
-        if (gf2x_is_irreducible(&f, degree))
+        if (voleith_gf2x_is_irreducible(&f, degree))
             found[nfound++] = val;
     }
 
@@ -365,7 +367,7 @@ gf2x_irreducibles(unsigned int degree, gf2x_t *out, size_t max,
 
     emit = nfound < max ? nfound : max;
     for (size_t i = 0; i < emit; i++) {
-        gf2x_zero(&out[i]);
+        voleith_gf2x_zero(&out[i]);
         out[i].w[0] = found[i];
     }
     return emit;

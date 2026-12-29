@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * parsers/shipshape_witgen_construction.h - Tier 2a native witness backends for
- * the crypto-v2 hash-parametric CONSTRUCTION registry entries (W8.5b).
+ * three hash-parametric registry entries.
  *
  * Three constructions take the node-hash TYPE as a bracketed parameter and a
  * variable tree depth: merkle/path_secret, ring_sig/v1, and
@@ -35,7 +35,7 @@
 #define VOLEITH_PARSERS_SHIPSHAPE_WITGEN_CONSTRUCTION_H
 
 /*
- * Register the crypto-v2 construction witness backends with the Tier 2a
+ * Register the construction witness backends with the Tier 2a
  * dispatch registry.  For each confirmed construction (merkle/path_secret,
  * ring_sig/v1, indexed_merkle/nonmember_secret) the matching handler is
  * registered under the bracketed name "stdlib/crypto/<entry>[<type>]" for every

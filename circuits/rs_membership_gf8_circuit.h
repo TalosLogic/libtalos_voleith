@@ -60,7 +60,7 @@
  *   - owf_vt->leaf_circuit's internal inverse-product constraints
  *   - per-level inode_circuit's internal inverse-product constraints
  *   - per-level assert_product(dir, dir, dir) booleanity constraint
- *     (inherited from merkle_vt_gf8_path_from_leaf_node_secret_dir)
+ *     (inherited from voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir)
  *   - tree_hash->node_bytes assert_equal constraints binding the
  *     computed root to the membership_root instance wires
  *   - when depth_r > 0: the indexed-Merkle non-membership constraints

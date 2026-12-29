@@ -9,7 +9,7 @@
  *   2: AES-128-CMAC, 16-byte message     (RFC 4493 Example 2)
  *   3: AES-128-CMAC, 40-byte message     (RFC 4493 Example 3)
  *   4: AES-128-CMAC, 64-byte message     (RFC 4493 Example 4)
- *   5: AES-128-CMAC AND gate count       (n+1 AES calls × 7,200)
+ *   5: AES-128-CMAC AND gate count       (n+1 AES calls × 6,400)
  *   6: AES-256-CMAC matches software reference
  *   7: AES-128-CMAC NIST CAVP vectors   (Mlen=10,20 K2 path; Mlen=32,33 K1/K2)
  *   8: AES-256-CMAC NIST CAVP vectors   (Mlen=10,15 K2 path; Mlen=16,48 K1 path)
@@ -125,13 +125,13 @@ eval_cmac_circuit(const uint8_t *key, int key_bits, const uint8_t *msg,
         return;
     }
 
-    wire_id key_wires[256];
+    voleith_wire_id key_wires[256];
     for (int i = 0; i < key_bits; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
 
-    wire_id *msg_wires = NULL;
+    voleith_wire_id *msg_wires = NULL;
     if (msg_bytes > 0) {
-        msg_wires = calloc(msg_bytes * 8, sizeof(wire_id));
+        msg_wires = calloc(msg_bytes * 8, sizeof(voleith_wire_id));
         if (!msg_wires) {
             voleith_circuit_free(c);
             memset(result, 0, 16);
@@ -141,9 +141,9 @@ eval_cmac_circuit(const uint8_t *key, int key_bits, const uint8_t *msg,
             msg_wires[i] = voleith_circuit_add_instance(c);
     }
 
-    wire_id tag_wires[128];
-    aes_cmac_circuit(c, key_wires, (size_t)key_bits, msg_wires, msg_bytes * 8,
-                     tag_wires);
+    voleith_wire_id tag_wires[128];
+    voleith_aes_cmac_circuit(c, key_wires, (size_t)key_bits, msg_wires,
+                             msg_bytes * 8, tag_wires);
 
     size_t n_wires = voleith_circuit_wire_count(c);
     uint8_t *vals = calloc((n_wires + 7) / 8, 1);
@@ -159,7 +159,7 @@ eval_cmac_circuit(const uint8_t *key, int key_bits, const uint8_t *msg,
     for (int i = 0; i < 16; i++) {
         result[i] = 0;
         for (int bit = 0; bit < 8; bit++) {
-            wire_id w = tag_wires[i * 8 + bit];
+            voleith_wire_id w = tag_wires[i * 8 + bit];
             result[i] |= (uint8_t)(((vals[w / 8] >> (w % 8)) & 1) << bit);
         }
     }
@@ -251,53 +251,53 @@ test_and_gate_count(void)
     /*
      * AND gates = (n_cbc_blocks + 1) × aes_and_gates
      * where n_cbc_blocks = max(1, ceil(msg_bytes / 16))
-     * and aes_and_gates = 7200 for AES-128.
+     * and aes_and_gates = 6400 for AES-128.
      */
 
-    /* Empty message: 1 subkey AES + 1 CBC AES = 2 × 7200 = 14400 */
+    /* Empty message: 1 subkey AES + 1 CBC AES = 2 × 6400 = 12800 */
     {
         voleith_circuit_t *c = voleith_circuit_new();
-        wire_id key[128];
+        voleith_wire_id key[128];
         for (int i = 0; i < 128; i++)
             key[i] = voleith_circuit_add_witness(c);
-        wire_id tag[128];
-        aes_cmac_circuit(c, key, 128, NULL, 0, tag);
+        voleith_wire_id tag[128];
+        voleith_aes_cmac_circuit(c, key, 128, NULL, 0, tag);
         size_t got = voleith_circuit_and_gate_count(c);
-        check("AES-128-CMAC AND gates (empty): 2 × 7200 = 14400", got == 14400);
+        check("AES-128-CMAC AND gates (empty): 2 × 6400 = 12800", got == 12800);
         voleith_circuit_free(c);
     }
 
-    /* 16-byte message (1 complete block): 2 × 7200 = 14400 */
+    /* 16-byte message (1 complete block): 2 × 6400 = 12800 */
     {
         voleith_circuit_t *c = voleith_circuit_new();
-        wire_id key[128];
+        voleith_wire_id key[128];
         for (int i = 0; i < 128; i++)
             key[i] = voleith_circuit_add_witness(c);
-        wire_id msg[128];
+        voleith_wire_id msg[128];
         for (int i = 0; i < 128; i++)
             msg[i] = voleith_circuit_add_instance(c);
-        wire_id tag[128];
-        aes_cmac_circuit(c, key, 128, msg, 128, tag);
+        voleith_wire_id tag[128];
+        voleith_aes_cmac_circuit(c, key, 128, msg, 128, tag);
         size_t got = voleith_circuit_and_gate_count(c);
-        check("AES-128-CMAC AND gates (1 block): 2 × 7200 = 14400",
-              got == 14400);
+        check("AES-128-CMAC AND gates (1 block): 2 × 6400 = 12800",
+              got == 12800);
         voleith_circuit_free(c);
     }
 
-    /* 40-byte message (2 complete + 1 partial = 3 CBC calls): 4 × 7200 = 28800 */
+    /* 40-byte message (2 complete + 1 partial = 3 CBC calls): 4 × 6400 = 25600 */
     {
         voleith_circuit_t *c = voleith_circuit_new();
-        wire_id key[128];
+        voleith_wire_id key[128];
         for (int i = 0; i < 128; i++)
             key[i] = voleith_circuit_add_witness(c);
-        wire_id msg[40 * 8];
+        voleith_wire_id msg[40 * 8];
         for (int i = 0; i < 40 * 8; i++)
             msg[i] = voleith_circuit_add_instance(c);
-        wire_id tag[128];
-        aes_cmac_circuit(c, key, 128, msg, 40 * 8, tag);
+        voleith_wire_id tag[128];
+        voleith_aes_cmac_circuit(c, key, 128, msg, 40 * 8, tag);
         size_t got = voleith_circuit_and_gate_count(c);
-        check("AES-128-CMAC AND gates (40 bytes): 4 × 7200 = 28800",
-              got == 28800);
+        check("AES-128-CMAC AND gates (40 bytes): 4 × 6400 = 25600",
+              got == 25600);
         voleith_circuit_free(c);
     }
 }

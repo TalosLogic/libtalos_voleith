@@ -24,9 +24,7 @@
  *
  * Returns 0 on full success; nonzero on any unexpected failure.
  */
-
-#include "rs.h"
-#include "rs_membership.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -7,8 +7,8 @@
  * STDLIB D1, §3.4).
  *
  * The same byte-for-byte table comparison as the FIXED-entry test, run over
- * the §3.4 parameter grid for each PARAMETRIC crypto-v1 entry (CMAC and the
- * four Grøstl variants).  For each grid point: parse a minimal `.ship` file
+ * the §3.4 parameter grid for each PARAMETRIC entry (CMAC and Grøstl, in the
+ * norm and the d7 form).  For each grid point: parse a minimal `.ship` file
  * calling the entry with a length-n message, build the same circuit via the
  * hand-written C builder (mirroring inl_* in shipshape_registry_build.c),
  * and compare wire- and constraint-table counts, every entry in order, and
@@ -22,16 +22,14 @@
  *   cmac        {0,16,17}      + slow {40,64}
  *   grostl_256  {0,55,56}      + slow {64,119,120}
  *   grostl_512  {0,119,120}    + slow {200,247,248}
- *
- * The t27 / t59 truncated entries share their base builder (truncation is an
- * output-width concern only, not a wire- or constraint-table one), so their
- * circuits are compared against the same grostl256 / grostl512 builders.
  */
 
-#include "aes_cmac_gf8_circuit.h"
+#include "aes_cmac_d7_gf8_circuit.h"
+#include "aes_cmac_norm_gf8_circuit.h"
 #include "gf8_circuit.h"
 #include "gf8_circuit_fingerprint.h"
-#include "grostl_gf8_circuit.h"
+#include "grostl_d7_gf8_circuit.h"
+#include "grostl_norm_gf8_circuit.h"
 #include "shipshape.h"
 
 #include <stddef.h>
@@ -54,7 +52,7 @@ check(const char *name, int cond)
 }
 
 #define HDR                                                                    \
-    ".shipshape 1\n"                                                           \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"
 
@@ -80,8 +78,8 @@ counts_equal(const voleith_gf8_circuit_t *a, const voleith_gf8_circuit_t *b)
 static int
 wires_equal(const voleith_gf8_circuit_t *a, const voleith_gf8_circuit_t *b)
 {
-    const gf8_wire_entry_t *wa = voleith_gf8_circuit_wires(a);
-    const gf8_wire_entry_t *wb = voleith_gf8_circuit_wires(b);
+    const voleith_gf8_wire_entry_t *wa = voleith_gf8_circuit_wires(a);
+    const voleith_gf8_wire_entry_t *wb = voleith_gf8_circuit_wires(b);
     size_t n = voleith_gf8_circuit_wire_count(a);
 
     if (n != voleith_gf8_circuit_wire_count(b))
@@ -99,8 +97,10 @@ static int
 constraints_equal(const voleith_gf8_circuit_t *a,
                   const voleith_gf8_circuit_t *b)
 {
-    const gf8_constraint_entry_t *ca = voleith_gf8_circuit_constraints(a);
-    const gf8_constraint_entry_t *cb = voleith_gf8_circuit_constraints(b);
+    const voleith_gf8_constraint_entry_t *ca =
+        voleith_gf8_circuit_constraints(a);
+    const voleith_gf8_constraint_entry_t *cb =
+        voleith_gf8_circuit_constraints(b);
     size_t n = voleith_gf8_circuit_constraint_count(a);
 
     if (n != voleith_gf8_circuit_constraint_count(b))
@@ -157,18 +157,28 @@ compare_entry(const char *name, const char *src, voleith_gf8_circuit_t *ref)
 }
 
 static void
-add_witnesses(voleith_gf8_circuit_t *c, gf8_wire_id *out, size_t n)
+add_witnesses(voleith_gf8_circuit_t *c, voleith_gf8_wire_id *out, size_t n)
 {
     for (size_t i = 0; i < n; i++)
         out[i] = voleith_gf8_add_witness(c);
 }
 
+/* The C builders an entry is compared against (norm or d7). */
+typedef void (*cmac_builder_fn)(voleith_gf8_circuit_t *,
+                                const voleith_gf8_wire_id *, size_t,
+                                const voleith_gf8_wire_id *, size_t,
+                                voleith_gf8_wire_id *);
+typedef void (*grostl_builder_fn)(voleith_gf8_circuit_t *,
+                                  const voleith_gf8_wire_id *, size_t,
+                                  voleith_gf8_wire_id *);
+
 /* CMAC over a length-n message with a key_bytes-byte key. */
 static void
-grid_cmac(const char *fqn, size_t key_bytes, const uint32_t *grid, size_t ng)
+grid_cmac(const char *fqn, cmac_builder_fn build, size_t key_bytes,
+          const uint32_t *grid, size_t ng)
 {
-    gf8_wire_id w[32 + 64];
-    gf8_wire_id tag[16];
+    voleith_gf8_wire_id w[32 + 64];
+    voleith_gf8_wire_id tag[16];
     voleith_gf8_circuit_t *c;
     char src[256];
     char name[96];
@@ -178,8 +188,7 @@ grid_cmac(const char *fqn, size_t key_bytes, const uint32_t *grid, size_t ng)
 
         c = voleith_gf8_circuit_new();
         add_witnesses(c, w, key_bytes + n);
-        aes_cmac_gf8_circuit(c, w, key_bytes, n > 0 ? w + key_bytes : NULL, n,
-                             tag);
+        build(c, w, key_bytes, n > 0 ? w + key_bytes : NULL, n, tag);
 
         snprintf(src, sizeof(src),
                  HDR "WITNESS -> %%key : byte[%zu]\n"
@@ -191,12 +200,13 @@ grid_cmac(const char *fqn, size_t key_bytes, const uint32_t *grid, size_t ng)
     }
 }
 
-/* Grøstl-256 (and its t27 truncation) over a length-n message. */
+/* Grøstl-256 or Grøstl-512 over a length-n message. */
 static void
-grid_grostl256(const char *fqn, const uint32_t *grid, size_t ng)
+grid_grostl(const char *fqn, grostl_builder_fn build, const uint32_t *grid,
+            size_t ng)
 {
-    gf8_wire_id w[256];
-    gf8_wire_id out[32];
+    voleith_gf8_wire_id w[256];
+    voleith_gf8_wire_id out[64];
     voleith_gf8_circuit_t *c;
     char src[256];
     char name[96];
@@ -206,33 +216,7 @@ grid_grostl256(const char *fqn, const uint32_t *grid, size_t ng)
 
         c = voleith_gf8_circuit_new();
         add_witnesses(c, w, n);
-        grostl256_gf8_circuit(c, n > 0 ? w : NULL, n, out);
-
-        snprintf(src, sizeof(src),
-                 HDR "WITNESS -> %%msg : byte[%u]\n"
-                     "%s(%%msg) -> %%h\n",
-                 n, fqn);
-        snprintf(name, sizeof(name), "%s n=%u", fqn, n);
-        compare_entry(name, src, c);
-    }
-}
-
-/* Grøstl-512 (and its t59 truncation) over a length-n message. */
-static void
-grid_grostl512(const char *fqn, const uint32_t *grid, size_t ng)
-{
-    gf8_wire_id w[256];
-    gf8_wire_id out[64];
-    voleith_gf8_circuit_t *c;
-    char src[256];
-    char name[96];
-
-    for (size_t g = 0; g < ng; g++) {
-        uint32_t n = grid[g];
-
-        c = voleith_gf8_circuit_new();
-        add_witnesses(c, w, n);
-        grostl512_gf8_circuit(c, n > 0 ? w : NULL, n, out);
+        build(c, n > 0 ? w : NULL, n, out);
 
         snprintf(src, sizeof(src),
                  HDR "WITNESS -> %%msg : byte[%u]\n"
@@ -261,31 +245,34 @@ main(int argc, char **argv)
     printf("test_shipshape_registry_grid: starting (%s grid)\n",
            slow ? "slow" : "default");
 
-    if (slow) {
-        grid_cmac("stdlib/crypto/cmac/aes_128", 16, cmac_slow, LEN(cmac_slow));
-        grid_cmac("stdlib/crypto/cmac/aes_256", 32, cmac_slow, LEN(cmac_slow));
-        grid_grostl256("stdlib/crypto/grostl/hash_256", g256_slow,
-                       LEN(g256_slow));
-        grid_grostl256("stdlib/crypto/grostl/hash_256_t27", g256_slow,
-                       LEN(g256_slow));
-        grid_grostl512("stdlib/crypto/grostl/hash_512", g512_slow,
-                       LEN(g512_slow));
-        grid_grostl512("stdlib/crypto/grostl/hash_512_t59", g512_slow,
-                       LEN(g512_slow));
-    } else {
-        grid_cmac("stdlib/crypto/cmac/aes_128", 16, cmac_small,
-                  LEN(cmac_small));
-        grid_cmac("stdlib/crypto/cmac/aes_256", 32, cmac_small,
-                  LEN(cmac_small));
-        grid_grostl256("stdlib/crypto/grostl/hash_256", g256_small,
-                       LEN(g256_small));
-        grid_grostl256("stdlib/crypto/grostl/hash_256_t27", g256_small,
-                       LEN(g256_small));
-        grid_grostl512("stdlib/crypto/grostl/hash_512", g512_small,
-                       LEN(g512_small));
-        grid_grostl512("stdlib/crypto/grostl/hash_512_t59", g512_small,
-                       LEN(g512_small));
-    }
+    grid_cmac("stdlib/crypto/cmac/aes_128_norm",
+              voleith_aes_cmac_norm_gf8_circuit, 16,
+              slow ? cmac_slow : cmac_small,
+              slow ? LEN(cmac_slow) : LEN(cmac_small));
+    grid_cmac("stdlib/crypto/cmac/aes_256_norm",
+              voleith_aes_cmac_norm_gf8_circuit, 32,
+              slow ? cmac_slow : cmac_small,
+              slow ? LEN(cmac_slow) : LEN(cmac_small));
+    grid_cmac("stdlib/crypto/cmac/aes_128_d7", voleith_aes_cmac_d7_gf8_circuit,
+              16, slow ? cmac_slow : cmac_small,
+              slow ? LEN(cmac_slow) : LEN(cmac_small));
+    grid_cmac("stdlib/crypto/cmac/aes_256_d7", voleith_aes_cmac_d7_gf8_circuit,
+              32, slow ? cmac_slow : cmac_small,
+              slow ? LEN(cmac_slow) : LEN(cmac_small));
+    grid_grostl("stdlib/crypto/grostl/hash_256_norm",
+                voleith_grostl256_norm_gf8_circuit,
+                slow ? g256_slow : g256_small,
+                slow ? LEN(g256_slow) : LEN(g256_small));
+    grid_grostl("stdlib/crypto/grostl/hash_256_d7",
+                voleith_grostl256_d7_gf8_circuit, slow ? g256_slow : g256_small,
+                slow ? LEN(g256_slow) : LEN(g256_small));
+    grid_grostl("stdlib/crypto/grostl/hash_512_norm",
+                voleith_grostl512_norm_gf8_circuit,
+                slow ? g512_slow : g512_small,
+                slow ? LEN(g512_slow) : LEN(g512_small));
+    grid_grostl("stdlib/crypto/grostl/hash_512_d7",
+                voleith_grostl512_d7_gf8_circuit, slow ? g512_slow : g512_small,
+                slow ? LEN(g512_slow) : LEN(g512_small));
 
     printf("test_shipshape_registry_grid: %d/%d passed\n", pass_count,
            test_count);

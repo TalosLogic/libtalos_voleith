@@ -7,7 +7,9 @@
  *
  * Drives the whole signer path: voleith_rs_opener_seal (fresh e -> support, s,
  * tag_ct), the streaming ring builder with the opener id in the leaf, then
- * voleith_rs_sign / voleith_rs_verify at real proof parameters.  An honest
+ * voleith_rs_sign / voleith_rs_verify at real proof parameters (em_128f_v3:
+ * the opener circuit is above the baseline degree, which a v2 set does not
+ * prove).  An honest
  * signature verifies; tampering with the message, s, tag_ct, or the enrolled id
  * rejects; a non-canonical s is rejected by the boundary check; and two
  * signatures by the same member carry distinct, unlinkable (s, tag_ct) while
@@ -23,17 +25,11 @@
 #include <string.h>
 
 /*
- * This slow opener test threads every proof across an 8-worker pool: redirect
- * the serial voleith_rs_sign / voleith_rs_verify at their call sites to the
- * pooled _ex twins (proof bytes and verdict are independent of the worker
- * count).  The header is already included above, so the real declarations are
- * intact; these macros only rewrite the direct calls below.
+ * This slow opener test threads every proof across an 8-worker pool: each
+ * sign and verify call below passes &rs_pool as its threading options (proof
+ * bytes and verdict are independent of the worker count).
  */
 static const voleith_threading_opts_t rs_pool = {8u, NULL};
-#define voleith_rs_sign(a, b, c, d, e, f, g, h, i)                             \
-    voleith_rs_sign_ex((a), (b), (c), (d), (e), (f), (g), (h), (i), &rs_pool)
-#define voleith_rs_verify(a, b, c, d, e, f)                                    \
-    voleith_rs_verify_ex((a), (b), (c), (d), (e), (f), &rs_pool)
 
 static int test_count = 0;
 static int pass_count = 0;
@@ -113,7 +109,7 @@ fixture_init(struct fixture *f)
     for (i = 0; i < sizeof(f->ids); i++)
         f->ids[i] = (uint8_t)(0xA0 + i);
 
-    f->cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    f->cfg.membership.tree_hash = &voleith_node_hash_aes_dm_d7;
     f->cfg.membership.sk_bytes = 16;
     f->cfg.membership.depth_m = DEPTH_M;
     f->cfg.enable_opener = 1;
@@ -126,7 +122,7 @@ fixture_init(struct fixture *f)
 static void
 test_opener_sign_roundtrip(void)
 {
-    voleith_params_t params = voleith_params_em_128f;
+    voleith_params_t params = voleith_params_em_128f_v3;
     struct fixture f;
     uint32_t *support = NULL;
     uint8_t *s = NULL, *tag = NULL;
@@ -173,9 +169,10 @@ test_opener_sign_roundtrip(void)
 
     check("opener-sign: honest sign ok",
           voleith_rs_sign(&sig, &f.cfg, &params, f.sks, NULL, &path, &pub, m,
-                          m_len) == 0);
+                          m_len, &rs_pool, NULL) == 0);
     check("opener-sign: honest verify accepts",
-          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len) == 0);
+          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len, &rs_pool) ==
+              0);
 
     /* Tampered message. */
     {
@@ -184,19 +181,22 @@ test_opener_sign_roundtrip(void)
         memcpy(bad, m, m_len);
         bad[0] ^= 0x01u;
         check("opener-sign: tampered m rejects",
-              voleith_rs_verify(&sig, &f.cfg, &params, &pub, bad, m_len) == -1);
+              voleith_rs_verify(&sig, &f.cfg, &params, &pub, bad, m_len,
+                                &rs_pool) == -1);
     }
 
     /* Tampered public s (flip a valid bit: still canonical, wrong value). */
     s[0] ^= 0x01u;
     check("opener-sign: tampered s rejects",
-          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len) == -1);
+          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len, &rs_pool) ==
+              -1);
     s[0] ^= 0x01u;
 
     /* Tampered tag_ct. */
     tag[0] ^= 0x01u;
     check("opener-sign: tampered tag_ct rejects",
-          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len) == -1);
+          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len, &rs_pool) ==
+              -1);
     tag[0] ^= 0x01u;
 
     /* Non-canonical s: set a top pad bit of the last block byte (p not a
@@ -206,13 +206,15 @@ test_opener_sign_roundtrip(void)
 
         s[f.op->block_bytes - 1] |= (uint8_t)(1u << (f.op->p & 7u));
         check("opener-sign: non-canonical s rejects",
-              voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len) == -1);
+              voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len,
+                                &rs_pool) == -1);
         s[f.op->block_bytes - 1] = save;
     }
 
     /* Honest verify still accepts after restoring every field. */
     check("opener-sign: verify accepts again after restore",
-          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len) == 0);
+          voleith_rs_verify(&sig, &f.cfg, &params, &pub, m, m_len, &rs_pool) ==
+              0);
 
     voleith_rs_sig_free(&sig);
 
@@ -232,7 +234,7 @@ test_opener_sign_roundtrip(void)
         pub.membership_root = f.root;
         check("opener-sign: enrolled-id mismatch rejected at sign",
               voleith_rs_sign(&sig, &f.cfg, &params, f.sks, NULL, &path, &pub,
-                              m, m_len) == -1);
+                              m, m_len, &rs_pool, NULL) == -1);
         voleith_rs_sig_free(&sig);
     }
 
@@ -249,7 +251,7 @@ done:
 static void
 test_opener_anonymity_smoke(void)
 {
-    voleith_params_t params = voleith_params_em_128f;
+    voleith_params_t params = voleith_params_em_128f_v3;
     struct fixture f;
     uint32_t *supA = NULL, *supB = NULL;
     uint8_t *sA = NULL, *sB = NULL, *tA = NULL, *tB = NULL;
@@ -308,19 +310,21 @@ test_opener_anonymity_smoke(void)
     pubA.opener_tag_ct = tA;
     check("opener-anon: sign A ok",
           voleith_rs_sign(&sigA, &f.cfg, &params, f.sks, NULL, &path, &pubA, m,
-                          m_len) == 0);
+                          m_len, &rs_pool, NULL) == 0);
 
     path.opener_support = supB;
     pubB.opener_s = sB;
     pubB.opener_tag_ct = tB;
     check("opener-anon: sign B ok",
           voleith_rs_sign(&sigB, &f.cfg, &params, f.sks, NULL, &path, &pubB, m,
-                          m_len) == 0);
+                          m_len, &rs_pool, NULL) == 0);
 
     check("opener-anon: verify A",
-          voleith_rs_verify(&sigA, &f.cfg, &params, &pubA, m, m_len) == 0);
+          voleith_rs_verify(&sigA, &f.cfg, &params, &pubA, m, m_len,
+                            &rs_pool) == 0);
     check("opener-anon: verify B",
-          voleith_rs_verify(&sigB, &f.cfg, &params, &pubB, m, m_len) == 0);
+          voleith_rs_verify(&sigB, &f.cfg, &params, &pubB, m, m_len,
+                            &rs_pool) == 0);
     check("opener-anon: proof length independent of randomness",
           sigA.len == sigB.len);
 

@@ -2,26 +2,26 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_proof_header.c - Tests for the 48-byte proof metadata header.
- *
- * Step 2 of the implementation plan in
- * docs/PROOF_METADATA_HEADER_DESIGN.md: exercises only the fixed-prefix
- * parse + serialize path.  The fingerprint helpers and the
- * voleith_proof_header_check_identity check are tested in later steps.
+ * test_proof_header.c - Tests for the 48-byte proof metadata header
+ *                       (layout in proof/proof_header.h, format version 2).
  *
  * Tests:
- *   1: Round-trip every legal (version, fs, bavc, param) tuple.
+ *   1: Round-trip every legal (param, vole_kind) pair.
  *   2: Fingerprint bytes round-trip verbatim.
  *   3: Parse rejects each fixed-prefix tamper (magic, version, enums,
- *      flags, reserved).
+ *      flags, reserved), including the 1.x format version and the
+ *      unimplemented FS_KIND / BAVC_KIND values.
  *   4: Parse rejects short input.
  *   5: Parse and serialize reject NULL pointers.
  *   6: Serialize rejects out-of-range fields.
  *   7: Serialize size-query mode and short-buffer rejection.
  *   8: voleith_proof_header_check_identity accepts matching circuit +
- *      params, rejects every mismatch flavor and NULL args.
- *   9: voleith_proof_inspect parses v1 headers, supports NULL
+ *      params, rejects every mismatch flavor and NULL args, and rejects a
+ *      header whose fixed prefix names another parameter set.
+ *   9: voleith_proof_inspect parses current headers, supports NULL
  *      header_out, rejects malformed inputs.
+ *  10: voleith_proof_header_init writes the documented bytes for all
+ *      twelve named sets; voleith_proof_header_is_1x.
  */
 
 #include "proof_header.h"
@@ -88,54 +88,53 @@ make_header(voleith_proof_header_t *h, uint8_t version, uint8_t fs,
 }
 
 /* ================================================================
- * Test 1: Round-trip every legal variant tuple.
+ * Test 1: Round-trip every legal variant pair.  FS_KIND and BAVC_KIND have
+ * one legal value each, so the pairs are (param, vole_kind).
  * ================================================================ */
 static void
 test_roundtrip_all_legal(void)
 {
     voleith_proof_header_t h, parsed;
     uint8_t buf[VOLEITH_PROOF_HEADER_BYTES];
-    int fs, bavc, param;
+    int vole, param;
     int ok = 1;
 
-    for (fs = 0; fs <= (int)VOLEITH_FS_GROSTL && ok; fs++) {
-        for (bavc = 0; bavc <= (int)VOLEITH_BAVC_HALF_TREE && ok; bavc++) {
-            for (param = 0; param <= (int)VOLEITH_PARAM_EM_256S && ok;
-                 param++) {
-                make_header(&h, VOLEITH_PROOF_FORMAT_VERSION, (uint8_t)fs,
-                            (uint8_t)bavc, (uint8_t)param);
-                if (serialize_to_buf(buf, &h) != 0) {
-                    ok = 0;
-                    break;
-                }
-                if (voleith_proof_header_parse(&parsed, buf, sizeof(buf)) !=
-                    0) {
-                    ok = 0;
-                    break;
-                }
-                /*
-                 * Compare per-field.  Comparing the struct with memcmp
-                 * would risk reading tail / hole padding that parse
-                 * zeroed but a hand-built header populated piecewise.
-                 */
-                if (parsed.format_version != h.format_version ||
-                    parsed.fs_kind != h.fs_kind ||
-                    parsed.bavc_kind != h.bavc_kind ||
-                    parsed.param_set_id != h.param_set_id ||
-                    parsed.flags != h.flags ||
-                    memcmp(parsed.magic, h.magic, 4) != 0 ||
-                    memcmp(parsed.reserved, h.reserved, 6) != 0 ||
-                    memcmp(parsed.circuit_fp, h.circuit_fp,
-                           VOLEITH_PROOF_FINGERPRINT_BYTES) != 0 ||
-                    memcmp(parsed.params_fp, h.params_fp,
-                           VOLEITH_PROOF_FINGERPRINT_BYTES) != 0) {
-                    ok = 0;
-                    break;
-                }
+    for (vole = 0; vole <= (int)VOLEITH_VOLE_V3_CRT && ok; vole++) {
+        for (param = 0; param <= (int)VOLEITH_PARAM_EM_256S && ok; param++) {
+            make_header(&h, VOLEITH_PROOF_FORMAT_VERSION, VOLEITH_FS_SHAKE,
+                        VOLEITH_BAVC_STANDARD, (uint8_t)param);
+            h.vole_kind = (uint8_t)vole;
+            if (serialize_to_buf(buf, &h) != 0) {
+                ok = 0;
+                break;
+            }
+            if (voleith_proof_header_parse(&parsed, buf, sizeof(buf)) != 0) {
+                ok = 0;
+                break;
+            }
+            /*
+             * Compare per-field.  Comparing the struct with memcmp
+             * would risk reading tail / hole padding that parse
+             * zeroed but a hand-built header populated piecewise.
+             */
+            if (parsed.format_version != h.format_version ||
+                parsed.fs_kind != h.fs_kind ||
+                parsed.bavc_kind != h.bavc_kind ||
+                parsed.param_set_id != h.param_set_id ||
+                parsed.flags != h.flags || parsed.vole_kind != h.vole_kind ||
+                buf[10] != (uint8_t)vole ||
+                memcmp(parsed.magic, h.magic, 4) != 0 ||
+                memcmp(parsed.reserved, h.reserved, 5) != 0 ||
+                memcmp(parsed.circuit_fp, h.circuit_fp,
+                       VOLEITH_PROOF_FINGERPRINT_BYTES) != 0 ||
+                memcmp(parsed.params_fp, h.params_fp,
+                       VOLEITH_PROOF_FINGERPRINT_BYTES) != 0) {
+                ok = 0;
+                break;
             }
         }
     }
-    check("roundtrip: every (fs,bavc,param) tuple", ok);
+    check("roundtrip: every (param,vole_kind) pair", ok);
 }
 
 /* ================================================================
@@ -210,10 +209,11 @@ test_tamper_rejects(void)
     }
     check("tamper: parse rejects bad magic at each of 4 bytes", ok);
 
-    /* Format version: 0x00, 0x02, 0xff. */
+    /* Format version: 0x00, the 1.x value 0x01, 0x03, 0xff. */
     ok = 1;
     {
-        uint8_t bad_versions[] = {0x00, 0x02, 0xff};
+        uint8_t bad_versions[] = {0x00, VOLEITH_PROOF_FORMAT_VERSION_1X, 0x03,
+                                  0xff};
         for (size_t i = 0; i < sizeof(bad_versions); i++) {
             memcpy(tampered, buf, sizeof(tampered));
             tampered[4] = bad_versions[i];
@@ -226,8 +226,12 @@ test_tamper_rejects(void)
     }
     check("tamper: parse rejects bad format_version", ok);
 
-    /* fs_kind out of range. */
+    /* fs_kind: only VOLEITH_FS_SHAKE (0) exists.  VOLEITH_FS_GROSTL (1) is
+     * an unimplemented placeholder and is rejected like any other value. */
     memcpy(tampered, buf, sizeof(tampered));
+    tampered[5] = (uint8_t)VOLEITH_FS_GROSTL;
+    check("tamper: parse rejects fs_kind=1 (unimplemented)",
+          voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
     tampered[5] = 2;
     check("tamper: parse rejects fs_kind=2",
           voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
@@ -235,8 +239,11 @@ test_tamper_rejects(void)
     check("tamper: parse rejects fs_kind=0xff",
           voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
 
-    /* bavc_kind out of range. */
+    /* bavc_kind: only VOLEITH_BAVC_STANDARD (0) exists. */
     memcpy(tampered, buf, sizeof(tampered));
+    tampered[6] = (uint8_t)VOLEITH_BAVC_HALF_TREE;
+    check("tamper: parse rejects bavc_kind=1 (unimplemented)",
+          voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
     tampered[6] = 2;
     check("tamper: parse rejects bavc_kind=2",
           voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
@@ -262,18 +269,20 @@ test_tamper_rejects(void)
     check("tamper: parse rejects flags high byte set",
           voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
 
-    /* Reserved[0] is the vole_kind discriminator (FAEST v3, header byte 10):
-     * 0 (v2) and 1 (v3 CRT) parse; values >= 2 are rejected. */
+    /* VOLE_KIND (header byte 10): 0 (v2) and 1 (v3 CRT) parse; values >= 2
+     * are rejected. */
     memcpy(tampered, buf, sizeof(tampered));
     tampered[10] = 0x01;
-    check("tamper: parse accepts reserved[0]=1 (v3 vole_kind)",
-          voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) == 0);
+    check("tamper: parse accepts vole_kind=1 (v3)",
+          voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) ==
+                  0 &&
+              parsed.vole_kind == (uint8_t)VOLEITH_VOLE_V3_CRT);
     memcpy(tampered, buf, sizeof(tampered));
     tampered[10] = 0x02;
-    check("tamper: parse rejects reserved[0] >= 2",
+    check("tamper: parse rejects vole_kind >= 2",
           voleith_proof_header_parse(&parsed, tampered, sizeof(tampered)) != 0);
 
-    /* Reserved[1..5] (bytes 11..15) must remain zero. */
+    /* RESERVED (bytes 11..15) must remain zero. */
     ok = 1;
     for (size_t i = 11; i < 16; i++) {
         memcpy(tampered, buf, sizeof(tampered));
@@ -284,7 +293,7 @@ test_tamper_rejects(void)
             break;
         }
     }
-    check("tamper: parse rejects each nonzero reserved[1..5] byte", ok);
+    check("tamper: parse rejects each nonzero reserved byte", ok);
 }
 
 /* ================================================================
@@ -368,22 +377,33 @@ test_serialize_rejects_bad_struct(void)
     h.magic[0] = 'X';
     check("serialize rejects bad magic", serialize_to_buf(buf, &h) != 0);
 
-    /* Bad version. */
-    make_header(&h, 0x02, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD,
+    /* Bad version: the 1.x value and an unassigned one. */
+    make_header(&h, VOLEITH_PROOF_FORMAT_VERSION_1X, VOLEITH_FS_SHAKE,
+                VOLEITH_BAVC_STANDARD, VOLEITH_PARAM_EM_128F);
+    check("serialize rejects the 1.x format_version",
+          serialize_to_buf(buf, &h) != 0);
+    make_header(&h, 0x03, VOLEITH_FS_SHAKE, VOLEITH_BAVC_STANDARD,
                 VOLEITH_PARAM_EM_128F);
     check("serialize rejects bad format_version",
           serialize_to_buf(buf, &h) != 0);
 
-    /* fs_kind out of range. */
-    make_header(&h, VOLEITH_PROOF_FORMAT_VERSION, 2, VOLEITH_BAVC_STANDARD,
-                VOLEITH_PARAM_EM_128F);
-    check("serialize rejects fs_kind out of range",
+    /* fs_kind other than SHAKE. */
+    make_header(&h, VOLEITH_PROOF_FORMAT_VERSION, VOLEITH_FS_GROSTL,
+                VOLEITH_BAVC_STANDARD, VOLEITH_PARAM_EM_128F);
+    check("serialize rejects fs_kind=1 (unimplemented)",
           serialize_to_buf(buf, &h) != 0);
 
-    /* bavc_kind out of range. */
-    make_header(&h, VOLEITH_PROOF_FORMAT_VERSION, VOLEITH_FS_SHAKE, 2,
-                VOLEITH_PARAM_EM_128F);
-    check("serialize rejects bavc_kind out of range",
+    /* bavc_kind other than STANDARD. */
+    make_header(&h, VOLEITH_PROOF_FORMAT_VERSION, VOLEITH_FS_SHAKE,
+                VOLEITH_BAVC_HALF_TREE, VOLEITH_PARAM_EM_128F);
+    check("serialize rejects bavc_kind=1 (unimplemented)",
+          serialize_to_buf(buf, &h) != 0);
+
+    /* vole_kind out of range. */
+    make_header(&h, VOLEITH_PROOF_FORMAT_VERSION, VOLEITH_FS_SHAKE,
+                VOLEITH_BAVC_STANDARD, VOLEITH_PARAM_EM_128F);
+    h.vole_kind = 2;
+    check("serialize rejects vole_kind out of range",
           serialize_to_buf(buf, &h) != 0);
 
     /* param_set_id out of range. */
@@ -474,7 +494,7 @@ test_check_identity(void)
     voleith_proof_header_t h;
     voleith_circuit_t *c1, *c2;
     voleith_params_t custom_params;
-    wire_id w0, w1;
+    voleith_wire_id w0, w1;
 
     /*
      * Build two distinct circuits so we can confirm a fingerprint
@@ -520,6 +540,62 @@ test_check_identity(void)
     check("check_identity: custom params with tweaked field rejected",
           voleith_proof_header_check_identity(&h, c1, &custom_params) != 0);
 
+    /*
+     * Fixed prefix naming another set.  The fingerprints still match (c1,
+     * em_128f), so only the prefix comparison can reject these.
+     */
+    h.param_set_id = VOLEITH_PARAM_EM_128S;
+    check("check_identity: wrong param_set_id rejected",
+          voleith_proof_header_check_identity(&h, c1,
+                                              &voleith_params_em_128f) != 0);
+    h.param_set_id = VOLEITH_PARAM_EM_128F;
+
+    h.vole_kind = (uint8_t)VOLEITH_VOLE_V3_CRT;
+    check("check_identity: v2 proof labelled v3 rejected",
+          voleith_proof_header_check_identity(&h, c1,
+                                              &voleith_params_em_128f) != 0);
+    h.vole_kind = (uint8_t)VOLEITH_VOLE_V2;
+
+    h.format_version = VOLEITH_PROOF_FORMAT_VERSION_1X;
+    check("check_identity: 1.x format_version rejected",
+          voleith_proof_header_check_identity(&h, c1,
+                                              &voleith_params_em_128f) != 0);
+    h.format_version = VOLEITH_PROOF_FORMAT_VERSION;
+
+    h.flags = 1;
+    check("check_identity: nonzero flags rejected",
+          voleith_proof_header_check_identity(&h, c1,
+                                              &voleith_params_em_128f) != 0);
+    h.flags = 0;
+
+    h.reserved[4] = 1;
+    check("check_identity: nonzero reserved rejected",
+          voleith_proof_header_check_identity(&h, c1,
+                                              &voleith_params_em_128f) != 0);
+    h.reserved[4] = 0;
+
+    check("check_identity: restored header accepted again",
+          voleith_proof_header_check_identity(&h, c1,
+                                              &voleith_params_em_128f) == 0);
+
+    /* A v3 header built by voleith_proof_header_init is accepted under the
+     * v3 set and rejected under its v2 twin. */
+    {
+        voleith_proof_header_t h3;
+
+        voleith_proof_header_init(&h3, &voleith_params_em_128s_v3);
+        check("check_identity v3 setup: fingerprints compute",
+              voleith_circuit_fingerprint(c1, h3.circuit_fp) == 0 &&
+                  voleith_params_fingerprint(&voleith_params_em_128s_v3,
+                                             h3.params_fp) == 0);
+        check("check_identity: v3 header accepted under the v3 set",
+              voleith_proof_header_check_identity(
+                  &h3, c1, &voleith_params_em_128s_v3) == 0);
+        check("check_identity: v3 header rejected under the v2 twin",
+              voleith_proof_header_check_identity(
+                  &h3, c1, &voleith_params_em_128s) != 0);
+    }
+
     /* NULL args rejected. */
     check("check_identity: NULL header rejected",
           voleith_proof_header_check_identity(NULL, c1,
@@ -557,10 +633,10 @@ test_proof_inspect(void)
     memset(buf + VOLEITH_PROOF_HEADER_BYTES, 0xCD,
            sizeof(buf) - VOLEITH_PROOF_HEADER_BYTES);
 
-    /* Valid v1 proof: with header_out, succeeds and populates target. */
+    /* Valid header: with header_out, succeeds and populates target. */
     proof.data = buf;
     proof.len = sizeof(buf);
-    check("inspect: valid v1 proof returns 0",
+    check("inspect: valid header returns 0",
           voleith_proof_inspect(&proof, &h_parsed) == 0);
     check("inspect: parsed header matches built header",
           h_parsed.format_version == h_built.format_version &&
@@ -593,12 +669,88 @@ test_proof_inspect(void)
           voleith_proof_inspect(&proof, &h_parsed) != 0);
     buf[0] = VOLEITH_PROOF_MAGIC_0;
 
+    /* A 1.x header is rejected by inspect. */
+    buf[4] = VOLEITH_PROOF_FORMAT_VERSION_1X;
+    check("inspect: 1.x format version rejected",
+          voleith_proof_inspect(&proof, &h_parsed) != 0);
+    buf[4] = VOLEITH_PROOF_FORMAT_VERSION;
+
     /* NULL proof and NULL proof->data rejected. */
     check("inspect: NULL proof rejected",
           voleith_proof_inspect(NULL, &h_parsed) != 0);
     voleith_proof_t empty_proof = {NULL, sizeof(buf)};
     check("inspect: NULL proof->data rejected",
           voleith_proof_inspect(&empty_proof, &h_parsed) != 0);
+}
+
+/* ================================================================
+ * Test 10: voleith_proof_header_init writes the documented bytes 0..15 for
+ * each of the twelve named sets, and voleith_proof_header_is_1x tells a
+ * format-version-1 header from a current one.
+ * ================================================================ */
+static void
+test_init_and_is_1x(void)
+{
+    static const struct {
+        const voleith_params_t *params;
+        uint8_t id;
+        uint8_t vole;
+    } sets[] = {
+        {&voleith_params_em_128f, VOLEITH_PARAM_EM_128F, 0},
+        {&voleith_params_em_128s, VOLEITH_PARAM_EM_128S, 0},
+        {&voleith_params_em_192f, VOLEITH_PARAM_EM_192F, 0},
+        {&voleith_params_em_192s, VOLEITH_PARAM_EM_192S, 0},
+        {&voleith_params_em_256f, VOLEITH_PARAM_EM_256F, 0},
+        {&voleith_params_em_256s, VOLEITH_PARAM_EM_256S, 0},
+        {&voleith_params_em_128f_v3, VOLEITH_PARAM_EM_128F, 1},
+        {&voleith_params_em_128s_v3, VOLEITH_PARAM_EM_128S, 1},
+        {&voleith_params_em_192f_v3, VOLEITH_PARAM_EM_192F, 1},
+        {&voleith_params_em_192s_v3, VOLEITH_PARAM_EM_192S, 1},
+        {&voleith_params_em_256f_v3, VOLEITH_PARAM_EM_256F, 1},
+        {&voleith_params_em_256s_v3, VOLEITH_PARAM_EM_256S, 1},
+    };
+    voleith_proof_header_t h;
+    uint8_t buf[VOLEITH_PROOF_HEADER_BYTES];
+    uint8_t want[16];
+    size_t i;
+    int ok = 1;
+
+    for (i = 0; i < sizeof(sets) / sizeof(sets[0]); i++) {
+        memset(want, 0, sizeof(want));
+        want[0] = 'T';
+        want[1] = 'L';
+        want[2] = 'O';
+        want[3] = 'S';
+        want[4] = 0x02;
+        want[7] = sets[i].id;
+        want[10] = sets[i].vole;
+
+        voleith_proof_header_init(&h, sets[i].params);
+        if (voleith_params_set_id(sets[i].params) !=
+                (voleith_param_set_id_t)sets[i].id ||
+            serialize_to_buf(buf, &h) != 0 ||
+            memcmp(buf, want, sizeof(want)) != 0) {
+            printf("  set %zu: header prefix differs\n", i);
+            ok = 0;
+        }
+    }
+    check("init: documented bytes 0..15 for all twelve named sets", ok);
+
+    /* buf holds a current header. */
+    check("is_1x: current header is not 1.x",
+          voleith_proof_header_is_1x(buf, sizeof(buf)) == 0);
+    buf[4] = VOLEITH_PROOF_FORMAT_VERSION_1X;
+    check("is_1x: version byte 0x01 is 1.x",
+          voleith_proof_header_is_1x(buf, sizeof(buf)) == 1);
+    check("is_1x: 1.x header does not parse",
+          voleith_proof_header_parse(&h, buf, sizeof(buf)) != 0);
+    check("is_1x: short input is not 1.x",
+          voleith_proof_header_is_1x(buf, VOLEITH_PROOF_HEADER_BYTES - 1) == 0);
+    check("is_1x: NULL is not 1.x",
+          voleith_proof_header_is_1x(NULL, sizeof(buf)) == 0);
+    buf[0] = 'X';
+    check("is_1x: wrong magic is not 1.x",
+          voleith_proof_header_is_1x(buf, sizeof(buf)) == 0);
 }
 
 int
@@ -614,6 +766,7 @@ main(void)
     test_serialize_size_query();
     test_check_identity();
     test_proof_inspect();
+    test_init_and_is_1x();
     printf("test_proof_header: %d/%d passed\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;
 }

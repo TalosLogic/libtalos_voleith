@@ -19,16 +19,19 @@
  * there is no AES-style last-round special case.
  *
  * The linear layer and all byte-level structural helpers are shared verbatim
- * with the frozen circuit through grostl_gf8_internal.h.  Only the norm nibble
+ * with the d7 circuit through grostl_gf8_internal.h.  Only the norm nibble
  * (the sole genuinely norm-specific byte helper) is local, mirroring how the
  * AES norm circuit keeps its own byte reference trace.
  */
 
 #include "grostl_norm_gf8_circuit.h"
+#include "grostl_gf8_node_internal.h"
 
 #include "grostl_gf8_internal.h" /* shared Grostl constants + linear layer */
+#include "../proof/circuit_fail.h"
 #include "../proof/gf8_grostl_norm_const.h" /* grostl_norm_round_const, MAX_STATE */
 #include "../core/field.h"
+#include "../core/stack_scrub.h"
 #include "../core/util.h"
 
 #include <string.h>
@@ -43,17 +46,17 @@
 
 /* One permutation (P or Q) in norm form over `npairs` round-pairs. */
 static void
-permute_norm_wires(voleith_gf8_circuit_t *c, gf8_wire_id *state, int columns,
-                   int npairs, const uint8_t shift[ROWS], int is_q)
+permute_norm_wires(voleith_gf8_circuit_t *c, voleith_gf8_wire_id *state,
+                   int columns, int npairs, const uint8_t shift[ROWS], int is_q)
 {
     unsigned int nst = (unsigned int)(ROWS * columns);
 
     for (int k = 0; k < npairs; k++) {
         uint8_t rc[GROSTL_NORM_MAX_STATE];
-        gf8_wire_id a[GROSTL_NORM_MAX_STATE];
-        gf8_wire_id packed[GROSTL_NORM_MAX_STATE / 2];
-        gf8_wire_id cw[GROSTL_NORM_MAX_STATE];
-        gf8_wire_id st[GROSTL_NORM_MAX_STATE];
+        voleith_gf8_wire_id a[GROSTL_NORM_MAX_STATE];
+        voleith_gf8_wire_id packed[GROSTL_NORM_MAX_STATE / 2];
+        voleith_gf8_wire_id cw[GROSTL_NORM_MAX_STATE];
+        voleith_gf8_wire_id st[GROSTL_NORM_MAX_STATE];
 
         /* Even-round AddRoundConstant folds in as a free XOR. */
         grostl_norm_round_const(is_q, (unsigned int)columns, (uint8_t)(2 * k),
@@ -66,12 +69,13 @@ permute_norm_wires(voleith_gf8_circuit_t *c, gf8_wire_id *state, int columns,
         for (unsigned int j = 0; j < nst / 2; j++)
             packed[j] = voleith_gf8_add_witness(c);
         for (unsigned int i = 0; i < nst; i++) {
-            gf8_wire_id nib = voleith_gf8_add_nibble(c, packed[i / 2], i % 2);
+            voleith_gf8_wire_id nib =
+                voleith_gf8_add_nibble(c, packed[i / 2], i % 2);
             cw[i] = voleith_gf8_add_norm_embed(c, nib);
-            gf8_wire_id a2 = voleith_gf8_add_square(c, a[i]);
-            gf8_wire_id a4 = voleith_gf8_add_square(c, a2);
-            gf8_wire_id a8 = voleith_gf8_add_square(c, a4);
-            gf8_wire_id a16 = voleith_gf8_add_square(c, a8);
+            voleith_gf8_wire_id a2 = voleith_gf8_add_square(c, a[i]);
+            voleith_gf8_wire_id a4 = voleith_gf8_add_square(c, a2);
+            voleith_gf8_wire_id a8 = voleith_gf8_add_square(c, a4);
+            voleith_gf8_wire_id a16 = voleith_gf8_add_square(c, a8);
             voleith_gf8_assert_product3(c, cw[i], a2, a16, a[i]);
         }
 
@@ -91,20 +95,20 @@ permute_norm_wires(voleith_gf8_circuit_t *c, gf8_wire_id *state, int columns,
 }
 
 /* ================================================================
- * Compression and output transform (same shape as the frozen circuit).
+ * Compression and output transform.
  *
  * f(h, m) = P(h XOR m) XOR Q(m) XOR h   (spec §3.2)
  * Omega(h) = trunc_n(P(h) XOR h)         (spec §3.3)
  * ================================================================ */
 
 static void
-compress_norm_wires(voleith_gf8_circuit_t *c, gf8_wire_id *h,
-                    const gf8_wire_id *m, int columns, int npairs,
+compress_norm_wires(voleith_gf8_circuit_t *c, voleith_gf8_wire_id *h,
+                    const voleith_gf8_wire_id *m, int columns, int npairs,
                     const uint8_t shift_p[ROWS], const uint8_t shift_q[ROWS])
 {
     size_t n = (size_t)(ROWS * columns);
-    gf8_wire_id p_in[STATE_BYTES_512];
-    gf8_wire_id q_in[STATE_BYTES_512];
+    voleith_gf8_wire_id p_in[STATE_BYTES_512];
+    voleith_gf8_wire_id q_in[STATE_BYTES_512];
 
     for (size_t i = 0; i < n; i++) {
         p_in[i] = voleith_gf8_add_xor(c, h[i], m[i]);
@@ -115,18 +119,18 @@ compress_norm_wires(voleith_gf8_circuit_t *c, gf8_wire_id *h,
     permute_norm_wires(c, q_in, columns, npairs, shift_q, 1);
 
     for (size_t i = 0; i < n; i++) {
-        gf8_wire_id pq = voleith_gf8_add_xor(c, p_in[i], q_in[i]);
+        voleith_gf8_wire_id pq = voleith_gf8_add_xor(c, p_in[i], q_in[i]);
         h[i] = voleith_gf8_add_xor(c, h[i], pq);
     }
 }
 
 static void
-output_transform_norm_wires(voleith_gf8_circuit_t *c, gf8_wire_id *h,
+output_transform_norm_wires(voleith_gf8_circuit_t *c, voleith_gf8_wire_id *h,
                             int columns, int npairs,
                             const uint8_t shift_p[ROWS])
 {
     size_t n = (size_t)(ROWS * columns);
-    gf8_wire_id temp[STATE_BYTES_512];
+    voleith_gf8_wire_id temp[STATE_BYTES_512];
 
     for (size_t i = 0; i < n; i++)
         temp[i] = h[i];
@@ -142,14 +146,23 @@ output_transform_norm_wires(voleith_gf8_circuit_t *c, gf8_wire_id *h,
  * ================================================================ */
 
 void
-grostl256_norm_gf8_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *msg,
-                           size_t msg_bytes, gf8_wire_id out[32])
+voleith_grostl256_norm_gf8_circuit(voleith_gf8_circuit_t *c,
+                                   const voleith_gf8_wire_id *msg,
+                                   size_t msg_bytes,
+                                   voleith_gf8_wire_id out[32])
 {
-    gf8_wire_id h[STATE_BYTES_256];
+    voleith_gf8_wire_id h[STATE_BYTES_256];
     init_iv_256_wires(c, h);
 
+    /* A length whose block count would wrap: the circuit is marked failed
+     * and the hash of the empty message is built, so that out holds wires. */
+    if (!grostl_msg_bytes_ok(msg_bytes, STATE_BYTES_256)) {
+        voleith_gf8_circuit_fail(c);
+        msg_bytes = 0;
+    }
+
     size_t n_blocks = n_blocks_for(msg_bytes, STATE_BYTES_256);
-    gf8_wire_id block[STATE_BYTES_256];
+    voleith_gf8_wire_id block[STATE_BYTES_256];
     for (size_t bi = 0; bi < n_blocks; bi++) {
         build_padded_block(c, msg, msg_bytes, bi, n_blocks, STATE_BYTES_256,
                            block);
@@ -164,14 +177,23 @@ grostl256_norm_gf8_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *msg,
 }
 
 void
-grostl512_norm_gf8_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *msg,
-                           size_t msg_bytes, gf8_wire_id out[64])
+voleith_grostl512_norm_gf8_circuit(voleith_gf8_circuit_t *c,
+                                   const voleith_gf8_wire_id *msg,
+                                   size_t msg_bytes,
+                                   voleith_gf8_wire_id out[64])
 {
-    gf8_wire_id h[STATE_BYTES_512];
+    voleith_gf8_wire_id h[STATE_BYTES_512];
     init_iv_512_wires(c, h);
 
+    /* A length whose block count would wrap: the circuit is marked failed
+     * and the hash of the empty message is built, so that out holds wires. */
+    if (!grostl_msg_bytes_ok(msg_bytes, STATE_BYTES_512)) {
+        voleith_gf8_circuit_fail(c);
+        msg_bytes = 0;
+    }
+
     size_t n_blocks = n_blocks_for(msg_bytes, STATE_BYTES_512);
-    gf8_wire_id block[STATE_BYTES_512];
+    voleith_gf8_wire_id block[STATE_BYTES_512];
     for (size_t bi = 0; bi < n_blocks; bi++) {
         build_padded_block(c, msg, msg_bytes, bi, n_blocks, STATE_BYTES_512,
                            block);
@@ -186,19 +208,19 @@ grostl512_norm_gf8_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *msg,
 }
 
 /* ================================================================
- * Fixed-input node circuits (single- and multi-block).  Same structure as
- * the frozen node circuits, with the norm compression / output transform.
+ * Fixed-input node circuits (single- and multi-block), with the norm
+ * compression / output transform.
  * ================================================================ */
 
 static void
 grostl_norm_node_impl(voleith_gf8_circuit_t *c, const uint8_t *iv,
-                      const gf8_wire_id *blocks, size_t n_blocks, int columns,
-                      int npairs, const uint8_t shift_p[ROWS],
+                      const voleith_gf8_wire_id *blocks, size_t n_blocks,
+                      int columns, int npairs, const uint8_t shift_p[ROWS],
                       const uint8_t shift_q[ROWS], size_t out_bytes,
-                      gf8_wire_id *out)
+                      voleith_gf8_wire_id *out)
 {
     size_t n = (size_t)(ROWS * columns);
-    gf8_wire_id h[STATE_BYTES_512];
+    voleith_gf8_wire_id h[STATE_BYTES_512];
 
     /* iv is public structural data: constant wires, zero VOLE slots. */
     for (size_t i = 0; i < n; i++)
@@ -215,46 +237,51 @@ grostl_norm_node_impl(voleith_gf8_circuit_t *c, const uint8_t *iv,
 }
 
 void
-grostl256_norm_gf8_node_circuit(voleith_gf8_circuit_t *c, const uint8_t iv[64],
-                                const gf8_wire_id block[64],
-                                gf8_wire_id out[32])
+voleith_grostl256_norm_gf8_node_circuit(voleith_gf8_circuit_t *c,
+                                        const uint8_t iv[64],
+                                        const voleith_gf8_wire_id block[64],
+                                        voleith_gf8_wire_id out[32])
 {
     grostl_norm_node_impl(c, iv, block, 1, COLS_256, NPAIRS_256, SHIFT_P512,
                           SHIFT_Q512, 32, out);
 }
 
 void
-grostl512_norm_gf8_node_circuit(voleith_gf8_circuit_t *c, const uint8_t iv[128],
-                                const gf8_wire_id block[128],
-                                gf8_wire_id out[64])
+voleith_grostl512_norm_gf8_node_circuit(voleith_gf8_circuit_t *c,
+                                        const uint8_t iv[128],
+                                        const voleith_gf8_wire_id block[128],
+                                        voleith_gf8_wire_id out[64])
 {
     grostl_norm_node_impl(c, iv, block, 1, COLS_512, NPAIRS_512, SHIFT_P1024,
                           SHIFT_Q1024, 64, out);
 }
 
 void
-grostl256_norm_gf8_node2_circuit(voleith_gf8_circuit_t *c, const uint8_t iv[64],
-                                 const gf8_wire_id block[128],
-                                 gf8_wire_id out[32])
+voleith_grostl256_norm_gf8_node2_circuit(voleith_gf8_circuit_t *c,
+                                         const uint8_t iv[64],
+                                         const voleith_gf8_wire_id block[128],
+                                         voleith_gf8_wire_id out[32])
 {
     grostl_norm_node_impl(c, iv, block, 2, COLS_256, NPAIRS_256, SHIFT_P512,
                           SHIFT_Q512, 32, out);
 }
 
 void
-grostl512_norm_gf8_node2_circuit(voleith_gf8_circuit_t *c,
-                                 const uint8_t iv[128],
-                                 const gf8_wire_id block[256],
-                                 gf8_wire_id out[64])
+voleith_grostl512_norm_gf8_node2_circuit(voleith_gf8_circuit_t *c,
+                                         const uint8_t iv[128],
+                                         const voleith_gf8_wire_id block[256],
+                                         voleith_gf8_wire_id out[64])
 {
     grostl_norm_node_impl(c, iv, block, 2, COLS_512, NPAIRS_512, SHIFT_P1024,
                           SHIFT_Q1024, 64, out);
 }
 
 void
-grostl256_norm_gf8_nodeN_circuit(voleith_gf8_circuit_t *c, const uint8_t iv[64],
-                                 const gf8_wire_id *blocks, size_t n_blocks,
-                                 gf8_wire_id out[32])
+voleith_grostl256_norm_gf8_nodeN_circuit(voleith_gf8_circuit_t *c,
+                                         const uint8_t iv[64],
+                                         const voleith_gf8_wire_id *blocks,
+                                         size_t n_blocks,
+                                         voleith_gf8_wire_id out[32])
 {
     grostl_norm_node_impl(c, iv, blocks, n_blocks, COLS_256, NPAIRS_256,
                           SHIFT_P512, SHIFT_Q512, 32, out);
@@ -266,26 +293,18 @@ grostl256_norm_gf8_nodeN_circuit(voleith_gf8_circuit_t *c, const uint8_t iv[64],
  * grostl_gf8_internal.h; only the norm nibble is norm-specific.
  * ================================================================ */
 
-/* 4-bit code of a^-17 in the GF(2^4) norm basis {0x01,0x50,0xb0,0x0c}
- * (matching voleith_gf8_add_norm_embed; a == 0 maps to nibble 0). */
+/*
+ * 4-bit code of a^-17 in the GF(2^4) norm basis {0x01,0x50,0xb0,0x0c}
+ * (matching voleith_gf8_add_norm_embed; a == 0 maps to nibble 0).  a is a
+ * byte of the hash state, secret when the message is: the code is read off
+ * by coordinate bits (aes_norm_nibble_byte, aes_sbox_gf8_internal.h, shared
+ * with the AES builder), with no branch on a.  Until 2.0.0 this was a search
+ * over the 16 codes that returned at the match.
+ */
 static uint8_t
 norm_nibble_byte(uint8_t a)
 {
-    static const uint8_t B[4] = {0x01, 0x50, 0xb0, 0x0c};
-    uint8_t cc = voleith_gf8_inv(a); /* a^-1 (0 if a == 0) */
-    uint8_t c17 = cc;
-    for (int i = 0; i < 4; i++) /* c^16 */
-        c17 = voleith_gf8_mul(c17, c17);
-    c17 = voleith_gf8_mul(c17, cc); /* (a^-1)^17 = a^-17 */
-    for (unsigned int n = 0; n < 16; n++) {
-        uint8_t v = 0;
-        for (int k = 0; k < 4; k++)
-            if (n & (1u << k))
-                v ^= B[k];
-        if (v == c17)
-            return (uint8_t)n;
-    }
-    return 0;
+    return aes_norm_nibble_byte(a);
 }
 
 /* One permutation (P or Q) traced over `npairs` round-pairs, appending the
@@ -336,15 +355,19 @@ permute_norm_bytes_capture(uint8_t *state, int columns, int npairs,
         memcpy(state, tmp, nst);
 
         voleith_secure_zero(a, sizeof(a));
+        voleith_secure_zero(tmp, sizeof(tmp));
     }
 }
 
-void
-grostl_norm_gf8_solve_pair(const uint8_t *state_in, unsigned int nst,
-                           unsigned int cols, const uint8_t shift[ROWS],
-                           int is_q, unsigned int odd_round,
-                           uint8_t *packed_out, uint8_t *s_tilde_out)
+VOLEITH_SECRET_BODY static void
+voleith_grostl_norm_gf8_solve_pair_body(const uint8_t *state_in,
+                                        unsigned int nst, unsigned int cols,
+                                        const uint8_t shift[ROWS], int is_q,
+                                        unsigned int odd_round,
+                                        uint8_t *packed_out,
+                                        uint8_t *s_tilde_out)
 {
+    voleith_builder_enter();
     uint8_t rc[GROSTL_NORM_MAX_STATE];
     uint8_t tmp[GROSTL_NORM_MAX_STATE];
     unsigned int i, j;
@@ -371,6 +394,20 @@ grostl_norm_gf8_solve_pair(const uint8_t *state_in, unsigned int nst,
         tmp[i] = aes_sbox_byte(tmp[i]);
     shift_bytes_bytes(tmp, (int)cols, shift);
     memcpy(s_tilde_out, tmp, nst);
+    voleith_secure_zero(tmp, sizeof(tmp));
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+void
+voleith_grostl_norm_gf8_solve_pair(const uint8_t *state_in, unsigned int nst,
+                                   unsigned int cols, const uint8_t shift[ROWS],
+                                   int is_q, unsigned int odd_round,
+                                   uint8_t *packed_out, uint8_t *s_tilde_out)
+{
+    voleith_grostl_norm_gf8_solve_pair_body(state_in, nst, cols, shift, is_q,
+                                            odd_round, packed_out, s_tilde_out);
+    voleith_builder_leave();
 }
 
 static void
@@ -419,23 +456,26 @@ output_transform_norm_bytes_capture(uint8_t *h, int columns, int npairs,
  * ================================================================ */
 
 size_t
-grostl256_norm_gf8_witness_bytes(size_t msg_bytes)
+voleith_grostl256_norm_gf8_witness_bytes(size_t msg_bytes)
 {
-    size_t n_blocks = n_blocks_for(msg_bytes, STATE_BYTES_256);
-    return msg_bytes + n_blocks * 960u + 480u;
+    return grostl_witness_bytes_for(msg_bytes, STATE_BYTES_256, 960u, 480u);
 }
 
 size_t
-grostl512_norm_gf8_witness_bytes(size_t msg_bytes)
+voleith_grostl512_norm_gf8_witness_bytes(size_t msg_bytes)
 {
-    size_t n_blocks = n_blocks_for(msg_bytes, STATE_BYTES_512);
-    return msg_bytes + n_blocks * 2688u + 1344u;
+    return grostl_witness_bytes_for(msg_bytes, STATE_BYTES_512, 2688u, 1344u);
 }
 
-void
-grostl256_norm_gf8_build_witness(const uint8_t *msg, size_t msg_bytes,
-                                 uint8_t *witness)
+VOLEITH_SECRET_BODY static void
+voleith_grostl256_norm_gf8_build_witness_body(const uint8_t *msg,
+                                              size_t msg_bytes,
+                                              uint8_t *witness)
 {
+    voleith_builder_enter();
+    /* A length whose block count would wrap: nothing is written. */
+    if (!grostl_msg_bytes_ok(msg_bytes, STATE_BYTES_256))
+        return;
     if (msg_bytes > 0)
         memcpy(witness, msg, msg_bytes);
 
@@ -461,10 +501,25 @@ grostl256_norm_gf8_build_witness(const uint8_t *msg, size_t msg_bytes,
     voleith_secure_zero(block, sizeof(block));
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 void
-grostl512_norm_gf8_build_witness(const uint8_t *msg, size_t msg_bytes,
-                                 uint8_t *witness)
+voleith_grostl256_norm_gf8_build_witness(const uint8_t *msg, size_t msg_bytes,
+                                         uint8_t *witness)
 {
+    voleith_grostl256_norm_gf8_build_witness_body(msg, msg_bytes, witness);
+    voleith_builder_leave();
+}
+
+VOLEITH_SECRET_BODY static void
+voleith_grostl512_norm_gf8_build_witness_body(const uint8_t *msg,
+                                              size_t msg_bytes,
+                                              uint8_t *witness)
+{
+    voleith_builder_enter();
+    /* A length whose block count would wrap: nothing is written. */
+    if (!grostl_msg_bytes_ok(msg_bytes, STATE_BYTES_512))
+        return;
     if (msg_bytes > 0)
         memcpy(witness, msg, msg_bytes);
 
@@ -488,6 +543,16 @@ grostl512_norm_gf8_build_witness(const uint8_t *msg, size_t msg_bytes,
 
     voleith_secure_zero(h, sizeof(h));
     voleith_secure_zero(block, sizeof(block));
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+void
+voleith_grostl512_norm_gf8_build_witness(const uint8_t *msg, size_t msg_bytes,
+                                         uint8_t *witness)
+{
+    voleith_grostl512_norm_gf8_build_witness_body(msg, msg_bytes, witness);
+    voleith_builder_leave();
 }
 
 /* ================================================================
@@ -517,76 +582,140 @@ grostl_norm_node_build_witness_impl(const uint8_t *iv, const uint8_t *blocks,
 }
 
 size_t
-grostl256_norm_gf8_node_invin_bytes(void)
+voleith_grostl256_norm_gf8_node_invin_bytes(void)
 {
     return 960u + 480u; /* 1440 */
 }
 
 size_t
-grostl512_norm_gf8_node_invin_bytes(void)
+voleith_grostl512_norm_gf8_node_invin_bytes(void)
 {
     return 2688u + 1344u; /* 4032 */
 }
 
 size_t
-grostl256_norm_gf8_node2_invin_bytes(void)
+voleith_grostl256_norm_gf8_node2_invin_bytes(void)
 {
     return 2u * 960u + 480u; /* 2400 */
 }
 
 size_t
-grostl512_norm_gf8_node2_invin_bytes(void)
+voleith_grostl512_norm_gf8_node2_invin_bytes(void)
 {
     return 2u * 2688u + 1344u; /* 6720 */
 }
 
 size_t
-grostl256_norm_gf8_nodeN_invin_bytes(size_t n_blocks)
+voleith_grostl256_norm_gf8_nodeN_invin_bytes(size_t n_blocks)
 {
     return n_blocks * 960u + 480u;
 }
 
-void
-grostl256_norm_gf8_node_build_witness(const uint8_t iv[64],
-                                      const uint8_t block[64], uint8_t *inv_out)
+VOLEITH_SECRET_BODY static void
+voleith_grostl256_norm_gf8_node_build_witness_body(const uint8_t iv[64],
+                                                   const uint8_t block[64],
+                                                   uint8_t *inv_out)
 {
+    voleith_builder_enter();
     grostl_norm_node_build_witness_impl(iv, block, 1, COLS_256, NPAIRS_256,
                                         SHIFT_P512, SHIFT_Q512, inv_out);
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 void
-grostl512_norm_gf8_node_build_witness(const uint8_t iv[128],
-                                      const uint8_t block[128],
-                                      uint8_t *inv_out)
+voleith_grostl256_norm_gf8_node_build_witness(const uint8_t iv[64],
+                                              const uint8_t block[64],
+                                              uint8_t *inv_out)
 {
+    voleith_grostl256_norm_gf8_node_build_witness_body(iv, block, inv_out);
+    voleith_builder_leave();
+}
+
+VOLEITH_SECRET_BODY static void
+voleith_grostl512_norm_gf8_node_build_witness_body(const uint8_t iv[128],
+                                                   const uint8_t block[128],
+                                                   uint8_t *inv_out)
+{
+    voleith_builder_enter();
     grostl_norm_node_build_witness_impl(iv, block, 1, COLS_512, NPAIRS_512,
                                         SHIFT_P1024, SHIFT_Q1024, inv_out);
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 void
-grostl256_norm_gf8_node2_build_witness(const uint8_t iv[64],
-                                       const uint8_t block[128],
-                                       uint8_t *inv_out)
+voleith_grostl512_norm_gf8_node_build_witness(const uint8_t iv[128],
+                                              const uint8_t block[128],
+                                              uint8_t *inv_out)
 {
+    voleith_grostl512_norm_gf8_node_build_witness_body(iv, block, inv_out);
+    voleith_builder_leave();
+}
+
+VOLEITH_SECRET_BODY static void
+voleith_grostl256_norm_gf8_node2_build_witness_body(const uint8_t iv[64],
+                                                    const uint8_t block[128],
+                                                    uint8_t *inv_out)
+{
+    voleith_builder_enter();
     grostl_norm_node_build_witness_impl(iv, block, 2, COLS_256, NPAIRS_256,
                                         SHIFT_P512, SHIFT_Q512, inv_out);
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 void
-grostl512_norm_gf8_node2_build_witness(const uint8_t iv[128],
-                                       const uint8_t block[256],
-                                       uint8_t *inv_out)
+voleith_grostl256_norm_gf8_node2_build_witness(const uint8_t iv[64],
+                                               const uint8_t block[128],
+                                               uint8_t *inv_out)
 {
+    voleith_grostl256_norm_gf8_node2_build_witness_body(iv, block, inv_out);
+    voleith_builder_leave();
+}
+
+VOLEITH_SECRET_BODY static void
+voleith_grostl512_norm_gf8_node2_build_witness_body(const uint8_t iv[128],
+                                                    const uint8_t block[256],
+                                                    uint8_t *inv_out)
+{
+    voleith_builder_enter();
     grostl_norm_node_build_witness_impl(iv, block, 2, COLS_512, NPAIRS_512,
                                         SHIFT_P1024, SHIFT_Q1024, inv_out);
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 void
-grostl256_norm_gf8_nodeN_build_witness(const uint8_t iv[64],
-                                       const uint8_t *blocks, size_t n_blocks,
-                                       uint8_t *inv_out)
+voleith_grostl512_norm_gf8_node2_build_witness(const uint8_t iv[128],
+                                               const uint8_t block[256],
+                                               uint8_t *inv_out)
 {
+    voleith_grostl512_norm_gf8_node2_build_witness_body(iv, block, inv_out);
+    voleith_builder_leave();
+}
+
+VOLEITH_SECRET_BODY static void
+voleith_grostl256_norm_gf8_nodeN_build_witness_body(const uint8_t iv[64],
+                                                    const uint8_t *blocks,
+                                                    size_t n_blocks,
+                                                    uint8_t *inv_out)
+{
+    voleith_builder_enter();
     grostl_norm_node_build_witness_impl(iv, blocks, n_blocks, COLS_256,
                                         NPAIRS_256, SHIFT_P512, SHIFT_Q512,
                                         inv_out);
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+void
+voleith_grostl256_norm_gf8_nodeN_build_witness(const uint8_t iv[64],
+                                               const uint8_t *blocks,
+                                               size_t n_blocks,
+                                               uint8_t *inv_out)
+{
+    voleith_grostl256_norm_gf8_nodeN_build_witness_body(iv, blocks, n_blocks,
+                                                        inv_out);
+    voleith_builder_leave();
 }

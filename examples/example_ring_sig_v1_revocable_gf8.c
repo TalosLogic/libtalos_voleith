@@ -34,10 +34,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "indexed_merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "ring_sig_v1_gf8.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,13 +44,13 @@
 #define INDEX_BYTES VOLEITH_RSV1_REV_INDEX_BYTES
 
 /*
- * One IMT record.  Value buffers are sized to MERKLE_VT_MAX_NODE_BYTES
+ * One IMT record.  Value buffers are sized to VOLEITH_MERKLE_VT_MAX_NODE_BYTES
  * so the struct works for any vt; only the first `value_bytes` bytes
  * (= vt->node_bytes) are meaningful.
  */
 typedef struct {
-    uint8_t value[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t next_value[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t value[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t next_value[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     uint8_t next_index[INDEX_BYTES];
 } rev_record_t;
 
@@ -190,7 +187,7 @@ main(void)
      * or AES-DM / AES-CMAC (2^64).
      */
     voleith_rs_membership_config_t cfg = {
-        .tree_hash = &voleith_node_hash_hirose,
+        .tree_hash = &voleith_node_hash_hirose_norm,
         .owf_hash = NULL,
         .sk_bytes =
             32, /* Hirose leaf takes any sk width; 32 = 256-bit secret */
@@ -233,7 +230,7 @@ main(void)
     /* 1. Enroll members                                                    */
     /* ------------------------------------------------------------------ */
     uint8_t *sks = calloc(n_members, sk_bytes);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_membership_path_t *paths = calloc(n_members, sizeof(*paths));
     uint8_t *sib_storage = calloc(n_members, depth_m * W);
     if (sks == NULL || paths == NULL || sib_storage == NULL) {
@@ -254,8 +251,8 @@ main(void)
     printf("\n");
 
     /* Compute leaf nodes for the two signers we will exercise. */
-    uint8_t leaf_revoked[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t leaf_unrevoked[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t leaf_revoked[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t leaf_unrevoked[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     if (vt->leaf_hash(sks + signer_revoked * sk_bytes, sk_bytes,
                       leaf_revoked) != 0 ||
         vt->leaf_hash(sks + signer_unrevoked * sk_bytes, sk_bytes,
@@ -268,7 +265,7 @@ main(void)
     /* 2. Empty revocation set: signer_revoked signs successfully           */
     /* ------------------------------------------------------------------ */
     rev_record_t *recs = calloc(n_recs, sizeof(*recs));
-    uint8_t v_root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t v_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     uint8_t *rev_sib = calloc(depth_r, W);
     if (recs == NULL || rev_sib == NULL) {
         fprintf(stderr, "alloc failed\n");
@@ -300,7 +297,7 @@ main(void)
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = voleith_rsv1_sign(
         &sigA, &cfg, &params, sks + signer_revoked * sk_bytes, root,
-        &paths[signer_revoked], v_root, &rev_path, m1, m1_len);
+        &paths[signer_revoked], v_root, &rev_path, m1, m1_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign (member #%zu, empty V) failed\n", signer_revoked);
@@ -309,7 +306,8 @@ main(void)
     printf("Sign:    %zu bytes in %.2f ms\n", sigA.len, elapsed_ms(t0, t1));
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    rc = voleith_rsv1_verify(&sigA, &cfg, &params, root, v_root, m1, m1_len);
+    rc = voleith_rsv1_verify(&sigA, &cfg, &params, root, v_root, m1, m1_len,
+                             NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     printf("Verify:  %s in %.2f ms\n", rc == 0 ? "PASS" : "FAIL",
            elapsed_ms(t0, t1));
@@ -341,7 +339,7 @@ main(void)
         }
         records_to_imt(recs, n_recs, imt_b);
 
-        uint8_t v_root_b[MERKLE_VT_MAX_NODE_BYTES] = {0};
+        uint8_t v_root_b[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
         if (voleith_imt_vt_build(vt, imt_b, n_recs, W, INDEX_BYTES, v_root_b) !=
             0) {
             fprintf(stderr, "imt_vt_build (revoked) failed\n");
@@ -388,7 +386,7 @@ main(void)
     clock_gettime(CLOCK_MONOTONIC, &t0);
     rc = voleith_rsv1_sign(
         &sigC, &cfg, &params, sks + signer_unrevoked * sk_bytes, root,
-        &paths[signer_unrevoked], v_root, &rev_path2, m2, m2_len);
+        &paths[signer_unrevoked], v_root, &rev_path2, m2, m2_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign (member #%zu, V revokes #%zu) failed\n",
@@ -398,7 +396,8 @@ main(void)
     printf("Sign:    %zu bytes in %.2f ms\n", sigC.len, elapsed_ms(t0, t1));
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    rc = voleith_rsv1_verify(&sigC, &cfg, &params, root, v_root, m2, m2_len);
+    rc = voleith_rsv1_verify(&sigC, &cfg, &params, root, v_root, m2, m2_len,
+                             NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     printf("Verify:  %s in %.2f ms\n", rc == 0 ? "PASS" : "FAIL",
            elapsed_ms(t0, t1));

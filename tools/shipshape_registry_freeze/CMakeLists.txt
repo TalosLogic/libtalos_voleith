@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Jason Crawford
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# shipshape_registry_freeze: regenerate the frozen crypto-v1 Tier 2a registry
+# shipshape_registry_freeze: regenerate the frozen Tier 2a registry
 # table (parsers/shipshape_registry_table.c) from the live builders in
 # parsers/shipshape_registry_build.c.  Opt-in:
 #

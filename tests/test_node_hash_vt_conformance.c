@@ -5,9 +5,9 @@
  * test_node_hash_vt_conformance.c - Branch D conformance suite.
  *
  * Parameterised suite that runs against EVERY voleith_node_hash_vt
- * uniformly (Hirose ×3, AES ×2, Grøstl ×8 = 13 vts, including the
- * two-block fixed leaves hirose_fixed96 / grostl256_fixed128 /
- * grostl512_fixed256).  Per
+ * uniformly: the eight node hashes of circuits/node_hash_vt.h, each in
+ * its norm and its d7 form (16 vts), including the two-block fixed
+ * leaves hirose_fixed96 / grostl256_fixed128 / grostl512_fixed256.  Per
  * docs/HASH_AGNOSTIC_MERKLE_DESIGN.md §8.1, each vt must pass:
  *
  *   - node_bytes and cr_bits match documented values
@@ -18,18 +18,15 @@
  *   - in-circuit leaf_circuit  ==  software leaf_hash
  *   - in-circuit inode_circuit ==  software inode_hash
  *   - domain separation: leaf_hash(x) != inode_hash(x_lo, x_hi)
- *   - depth-3 e2e via merkle_vt_gf8_path_circuit{,_secret_dir}
- *   - depth-3 e2e via merkle_vt_gf8_indexed_nonmember_circuit{,_secret_dir}
+ *   - depth-3 e2e via voleith_merkle_vt_gf8_path_circuit{,_secret_dir}
+ *   - depth-3 e2e via voleith_merkle_vt_gf8_indexed_nonmember_circuit{,_secret_dir}
  *   - tamper: corrupt one leaf inv_in byte after path e2e -> rejected
  *   - secret-dir booleanity: a non-{0,1} direction wire is rejected
  *     by the in-circuit assert_product(dir, dir, dir)
  *
- * For the 6 wrapped families (AES + Grøstl) the equivalence harness
- * already proves vt + generic ≡ fixed-hash; the conformance suite
- * keeps that coverage but also closes the Hirose ⏳ rows of the
- * completeness matrix - Hirose has no fixed-hash entry to
- * equivalence-test against, but the conformance suite runs the same
- * generic-path / generic-indexed code over the Hirose vts.
+ * Then, per node hash: the d7 form commits fewer witness bytes than
+ * the norm form, and both give the node bytes recorded from the 1.x
+ * vts before those were deleted (section 8).
  */
 
 #include "merkle_vt_gf8_circuit.h"
@@ -59,14 +56,14 @@
  * Default leaf width for the leaf-based checks (leaf-circuit-vs-sw,
  * domain separation, path e2e, booleanity).  32 bytes satisfies every
  * vt's contract uniformly:
- *   - voleith_node_hash_hirose_fixed32 REQUIRES leaf_data_bytes == 32
+ *   - voleith_node_hash_hirose_fixed32_norm REQUIRES leaf_data_bytes == 32
  *     (the circuit reads leaf_data[0..31] regardless of the passed-in
  *     size argument), so a 16-byte test input would dereference past
  *     a 16-element wire array.  32 is the only safe choice for that
  *     vt, and works fine for every other vt.
  *   - Every variable-leaf vt handles 32 bytes (1+ compression block).
  *
- * The one exception is voleith_node_hash_grostl512_fixed: its leaf is
+ * The one exception is voleith_node_hash_grostl512_fixed_norm: its leaf is
  * a 64-byte value (CR256), so it must be tested at 64 bytes.  Each vt
  * carries its own leaf_test_bytes (defaulting to this) and the
  * leaf-based checks honor it; the leaf buffers are sized at
@@ -107,7 +104,7 @@ typedef struct {
     /*
      * Per-vt list of valid leaf_data_bytes values for the
      * leaf_invin_bytes(N) sweep.  Most vts accept any non-negative N;
-     * voleith_node_hash_hirose_fixed32 hard-requires N == 32 (the
+     * voleith_node_hash_hirose_fixed32_norm hard-requires N == 32 (the
      * circuit reads 32 bytes regardless), so its sweep is just {32}.
      */
     const size_t *valid_leaf_sizes;
@@ -166,18 +163,8 @@ static const size_t LEAF_SIZES_FIXED256[] = {0, 128, 256};
  * bytes; grostl512_fixed at its native 64 (CR256).
  */
 static const vt_case_t CASES[] = {
-    {"hirose-aes-256", &voleith_node_hash_hirose, 32, 128, LEAF_SIZES_VARIABLE,
-     N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"hirose-aes-256-fixed32", &voleith_node_hash_hirose_fixed32, 32, 128,
-     LEAF_SIZES_FIXED32, N_LEAF_SIZES_FIXED32, LEAF_DATA_BYTES, 0},
-    {"aes-dm", &voleith_node_hash_aes_dm, 16, 64, LEAF_SIZES_VARIABLE,
-     N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"aes-cmac128", &voleith_node_hash_aes_cmac128, 16, 64, LEAF_SIZES_VARIABLE,
-     N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
     {"aes-dm-norm", &voleith_node_hash_aes_dm_norm, 16, 64, LEAF_SIZES_VARIABLE,
      N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"aes-cmac128-norm", &voleith_node_hash_aes_cmac128_norm, 16, 64,
-     LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
     {"hirose-aes-256-norm", &voleith_node_hash_hirose_norm, 32, 128,
      LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
     {"hirose-aes-256-fixed32-norm", &voleith_node_hash_hirose_fixed32_norm, 32,
@@ -192,11 +179,9 @@ static const vt_case_t CASES[] = {
      128, LEAF_SIZES_FIXED128, N_LEAF_SIZES_FIXED128, 128u, 0},
     {"grostl-512-fixed256-norm", &voleith_node_hash_grostl512_fixed256_norm, 64,
      256, LEAF_SIZES_FIXED256, N_LEAF_SIZES_FIXED256, 256u, 0},
-    /* Degree-7 (d7) twins (ticket N1): same node output, smaller witness. */
+    /* Degree-7 (d7) forms (ticket N1): same node output, smaller witness. */
     {"aes-dm-d7", &voleith_node_hash_aes_dm_d7, 16, 64, LEAF_SIZES_VARIABLE,
      N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"aes-cmac128-d7", &voleith_node_hash_aes_cmac128_d7, 16, 64,
-     LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
     {"hirose-aes-256-d7", &voleith_node_hash_hirose_d7, 32, 128,
      LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
     {"hirose-aes-256-fixed32-d7", &voleith_node_hash_hirose_fixed32_d7, 32, 128,
@@ -211,25 +196,6 @@ static const vt_case_t CASES[] = {
      128, LEAF_SIZES_FIXED128, N_LEAF_SIZES_FIXED128, 128u, 0},
     {"grostl-512-fixed256-d7", &voleith_node_hash_grostl512_fixed256_d7, 64,
      256, LEAF_SIZES_FIXED256, N_LEAF_SIZES_FIXED256, 256u, 0},
-    {"grostl256", &voleith_node_hash_grostl256, 32, 128, LEAF_SIZES_VARIABLE,
-     N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"grostl256_t27", &voleith_node_hash_grostl256_t27, 27, 108,
-     LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"grostl512", &voleith_node_hash_grostl512, 64, 256, LEAF_SIZES_VARIABLE,
-     N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"grostl512_t59", &voleith_node_hash_grostl512_t59, 59, 236,
-     LEAF_SIZES_VARIABLE, N_LEAF_SIZES_VARIABLE, LEAF_DATA_BYTES, 1},
-    {"grostl256-fixed", &voleith_node_hash_grostl256_fixed, 32, 128,
-     LEAF_SIZES_FIXED32, N_LEAF_SIZES_FIXED32, 32u, 0},
-    {"grostl512-fixed", &voleith_node_hash_grostl512_fixed, 64, 256,
-     LEAF_SIZES_FIXED64, N_LEAF_SIZES_FIXED64, 64u, 0},
-    /* Two-block fixed leaves, swept and leaf-tested at full capacity. */
-    {"hirose-aes-256-fixed96", &voleith_node_hash_hirose_fixed96, 32, 128,
-     LEAF_SIZES_FIXED96, N_LEAF_SIZES_FIXED96, 96u, 0},
-    {"grostl256-fixed128", &voleith_node_hash_grostl256_fixed128, 32, 128,
-     LEAF_SIZES_FIXED128, N_LEAF_SIZES_FIXED128, 128u, 0},
-    {"grostl512-fixed256", &voleith_node_hash_grostl512_fixed256, 64, 256,
-     LEAF_SIZES_FIXED256, N_LEAF_SIZES_FIXED256, 256u, 0},
 };
 #define N_CASES (sizeof(CASES) / sizeof(CASES[0]))
 
@@ -280,13 +246,14 @@ static size_t
 witness_delta_leaf(const voleith_node_hash_vt *h, size_t leaf_data_bytes)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *leaf =
-        leaf_data_bytes ? calloc(leaf_data_bytes, sizeof(gf8_wire_id)) : NULL;
+    voleith_gf8_wire_id *leaf =
+        leaf_data_bytes ? calloc(leaf_data_bytes, sizeof(voleith_gf8_wire_id))
+                        : NULL;
     for (size_t i = 0; i < leaf_data_bytes; i++)
         leaf[i] = voleith_gf8_add_witness(c);
     size_t before = voleith_gf8_circuit_witness_count(c);
 
-    gf8_wire_id out[MAX_NODE_BYTES];
+    voleith_gf8_wire_id out[MAX_NODE_BYTES];
     h->leaf_circuit(c, leaf, leaf_data_bytes, out);
     size_t after = voleith_gf8_circuit_witness_count(c);
 
@@ -299,14 +266,14 @@ static size_t
 witness_delta_inode(const voleith_node_hash_vt *h)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id left[MAX_NODE_BYTES], right[MAX_NODE_BYTES];
+    voleith_gf8_wire_id left[MAX_NODE_BYTES], right[MAX_NODE_BYTES];
     for (size_t i = 0; i < h->node_bytes; i++) {
         left[i] = voleith_gf8_add_witness(c);
         right[i] = voleith_gf8_add_witness(c);
     }
     size_t before = voleith_gf8_circuit_witness_count(c);
 
-    gf8_wire_id out[MAX_NODE_BYTES];
+    voleith_gf8_wire_id out[MAX_NODE_BYTES];
     h->inode_circuit(c, left, right, out);
     size_t after = voleith_gf8_circuit_witness_count(c);
 
@@ -347,7 +314,7 @@ check_invin_sizing(const vt_case_t *cs)
 
 static void
 eval_and_extract(voleith_gf8_circuit_t *c, const uint8_t *witness,
-                 size_t witness_bytes, const gf8_wire_id *root_wires,
+                 size_t witness_bytes, const voleith_gf8_wire_id *root_wires,
                  size_t root_count, uint8_t *root_out)
 {
     size_t nW = voleith_gf8_circuit_wire_count(c);
@@ -369,10 +336,10 @@ check_leaf_circuit_matches_sw(const vt_case_t *cs)
         data[i] = (uint8_t)(0xA0 + i);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id leaf_w[MAX_LEAF_TEST_BYTES];
+    voleith_gf8_wire_id leaf_w[MAX_LEAF_TEST_BYTES];
     for (size_t i = 0; i < lb; i++)
         leaf_w[i] = voleith_gf8_add_witness(c);
-    gf8_wire_id out_w[MAX_NODE_BYTES];
+    voleith_gf8_wire_id out_w[MAX_NODE_BYTES];
     h->leaf_circuit(c, leaf_w, lb, out_w);
 
     size_t inv = h->leaf_invin_bytes(lb);
@@ -412,12 +379,12 @@ check_inode_circuit_matches_sw(const vt_case_t *cs)
      * (memcpy L, then memcpy R) - interleaving the two declarations
      * scrambles L and R as the circuit sees them.
      */
-    gf8_wire_id L_w[MAX_NODE_BYTES], R_w[MAX_NODE_BYTES];
+    voleith_gf8_wire_id L_w[MAX_NODE_BYTES], R_w[MAX_NODE_BYTES];
     for (size_t i = 0; i < W; i++)
         L_w[i] = voleith_gf8_add_witness(c);
     for (size_t i = 0; i < W; i++)
         R_w[i] = voleith_gf8_add_witness(c);
-    gf8_wire_id out_w[MAX_NODE_BYTES];
+    voleith_gf8_wire_id out_w[MAX_NODE_BYTES];
     h->inode_circuit(c, L_w, R_w, out_w);
 
     size_t inv = h->inode_invin_bytes();
@@ -514,7 +481,7 @@ build_software_tree(const voleith_node_hash_vt *h, size_t lb,
 }
 
 /* ================================================================
- * 5. Depth-3 e2e via the generic merkle_vt_gf8_path_circuit
+ * 5. Depth-3 e2e via the generic voleith_merkle_vt_gf8_path_circuit
  * (public-dir) and *_secret_dir.  Closes the Hirose ⏳ rows uniformly.
  *
  * Inline tamper check: after the positive eval, flip one byte of the
@@ -542,27 +509,28 @@ check_path_e2e(const vt_case_t *cs, int secret_dir)
     /* Build circuit: leaf_data | path_nodes | [dirs] | (internals). */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
 
-    gf8_wire_id leaf_w[MAX_LEAF_TEST_BYTES];
+    voleith_gf8_wire_id leaf_w[MAX_LEAF_TEST_BYTES];
     for (size_t i = 0; i < lb; i++)
         leaf_w[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *path_w = calloc(DEPTH * W, sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *path_w =
+        calloc(DEPTH * W, sizeof(voleith_gf8_wire_id));
     for (size_t i = 0; i < DEPTH * W; i++)
         path_w[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id dir_w[DEPTH];
+    voleith_gf8_wire_id dir_w[DEPTH];
     if (secret_dir)
         for (size_t k = 0; k < DEPTH; k++)
             dir_w[k] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_w[MAX_NODE_BYTES];
+    voleith_gf8_wire_id root_w[MAX_NODE_BYTES];
     int rc;
     if (secret_dir)
-        rc = merkle_vt_gf8_path_circuit_secret_dir(c, h, leaf_w, lb, path_w,
-                                                   dir_w, DEPTH, root_w);
+        rc = voleith_merkle_vt_gf8_path_circuit_secret_dir(
+            c, h, leaf_w, lb, path_w, dir_w, DEPTH, root_w);
     else
-        rc = merkle_vt_gf8_path_circuit(c, h, leaf_w, lb, path_w, dirs, DEPTH,
-                                        root_w);
+        rc = voleith_merkle_vt_gf8_path_circuit(c, h, leaf_w, lb, path_w, dirs,
+                                                DEPTH, root_w);
     (void)rc;
     assert(rc == 0);
 
@@ -702,7 +670,7 @@ check_indexed_e2e(const vt_case_t *cs, int secret_dir)
     build_indexed_tree(h, root_sw, siblings, dirs);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id tgt[IDX_TARGET_BYTES], lv[IDX_TARGET_BYTES],
+    voleith_gf8_wire_id tgt[IDX_TARGET_BYTES], lv[IDX_TARGET_BYTES],
         ln[IDX_TARGET_BYTES], ni[IDX_INDEX_BYTES];
     for (size_t i = 0; i < IDX_TARGET_BYTES; i++)
         tgt[i] = voleith_gf8_add_witness(c);
@@ -713,23 +681,24 @@ check_indexed_e2e(const vt_case_t *cs, int secret_dir)
     for (size_t i = 0; i < IDX_INDEX_BYTES; i++)
         ni[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *path_w = calloc(DEPTH * W, sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *path_w =
+        calloc(DEPTH * W, sizeof(voleith_gf8_wire_id));
     for (size_t i = 0; i < DEPTH * W; i++)
         path_w[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id dir_w[DEPTH];
+    voleith_gf8_wire_id dir_w[DEPTH];
     if (secret_dir)
         for (size_t k = 0; k < DEPTH; k++)
             dir_w[k] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_w[MAX_NODE_BYTES];
+    voleith_gf8_wire_id root_w[MAX_NODE_BYTES];
     int rc;
     if (secret_dir)
-        rc = merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
+        rc = voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
             c, h, tgt, IDX_TARGET_BYTES, lv, ln, ni, IDX_INDEX_BYTES, path_w,
             dir_w, DEPTH, root_w);
     else
-        rc = merkle_vt_gf8_indexed_nonmember_circuit(
+        rc = voleith_merkle_vt_gf8_indexed_nonmember_circuit(
             c, h, tgt, IDX_TARGET_BYTES, lv, ln, ni, IDX_INDEX_BYTES, path_w,
             dirs, DEPTH, root_w);
 
@@ -831,19 +800,20 @@ check_secret_dir_booleanity(const vt_case_t *cs)
     build_software_tree(h, lb, target, leaves, root_sw, siblings, dirs);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id leaf_w[MAX_LEAF_TEST_BYTES];
+    voleith_gf8_wire_id leaf_w[MAX_LEAF_TEST_BYTES];
     for (size_t i = 0; i < lb; i++)
         leaf_w[i] = voleith_gf8_add_witness(c);
-    gf8_wire_id *path_w = calloc(DEPTH * W, sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *path_w =
+        calloc(DEPTH * W, sizeof(voleith_gf8_wire_id));
     for (size_t i = 0; i < DEPTH * W; i++)
         path_w[i] = voleith_gf8_add_witness(c);
-    gf8_wire_id dir_w[DEPTH];
+    voleith_gf8_wire_id dir_w[DEPTH];
     for (size_t k = 0; k < DEPTH; k++)
         dir_w[k] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_w[MAX_NODE_BYTES];
-    int rc = merkle_vt_gf8_path_circuit_secret_dir(c, h, leaf_w, lb, path_w,
-                                                   dir_w, DEPTH, root_w);
+    voleith_gf8_wire_id root_w[MAX_NODE_BYTES];
+    int rc = voleith_merkle_vt_gf8_path_circuit_secret_dir(
+        c, h, leaf_w, lb, path_w, dir_w, DEPTH, root_w);
     (void)rc;
     assert(rc == 0);
 
@@ -901,150 +871,270 @@ check_secret_dir_booleanity(const vt_case_t *cs)
 }
 
 /* ================================================================
- * 8. Norm vs frozen twin: smaller witness, identical node output.
+ * 8. Norm and d7 forms of one node hash: known node bytes, and the d7
+ * form commits fewer witness bytes.
  *
- * The norm vt's reduced inv_in is the whole point of the family; its
- * node output must be byte-identical to the frozen twin (same MMO /
- * CMAC construction).  The per-slot conformance checks above already
- * prove each norm vt's witness builder matches its own circuit and its
- * own software helper; this check closes the loop against the frozen
- * twin directly.
- *
- * Witness-size relation (not a loose "< frozen"): both vts emit
- * n_calls * inv_per_call, with inv_per_call = frozen_unit (frozen) /
- * norm_unit (norm).  The relation norm * frozen_unit == frozen *
- * norm_unit holds exactly (both are the same n_calls times their unit).
- * The key schedule stays frozen, so the ratio is above the clean 0.75
- * of the pure data path:
- *   AES-128 family: 160 / 200 = 0.80 (per AES call).
- *   Hirose:         388 / 500 = 0.776 (per iteration; 52 frozen KS +
- *                   2 enc of 168 vs 224).
+ * The node bytes of a hash do not depend on the form, and they have not
+ * changed since 1.x: a tree built with 1.x has the same root.  The
+ * expected values below were produced by the 1.x (unsuffixed) vts on
+ * 2026-12-20, from the last tree that contained them, where the norm
+ * and d7 vts gave the same bytes.  Inputs: leaf data 0xA0 + i for 32
+ * bytes; left child 0x10 + i and right child 0xE0 - i, node_bytes each.
+ * A mismatch means the hash changed and existing trees no longer verify.
  * ================================================================ */
 
+typedef struct {
+    const char *label;
+    const voleith_node_hash_vt *norm;
+    const voleith_node_hash_vt *d7;
+    uint8_t leaf[MAX_NODE_BYTES];
+    uint8_t inode[MAX_NODE_BYTES];
+} kat_case_t;
+
+static const kat_case_t KATS[] = {
+    {"aes-dm",
+     &voleith_node_hash_aes_dm_norm,
+     &voleith_node_hash_aes_dm_d7,
+     {
+         0x47,
+         0x78,
+         0x69,
+         0xc9,
+         0xed,
+         0xf0,
+         0x8c,
+         0xf5,
+         0x8e,
+         0x03,
+         0x87,
+         0x23,
+         0xce,
+         0xde,
+         0x0d,
+         0xd3,
+     },
+     {
+         0xaf,
+         0x57,
+         0x4e,
+         0x4e,
+         0x84,
+         0x6e,
+         0x7e,
+         0xd5,
+         0x7a,
+         0x35,
+         0xfc,
+         0x9c,
+         0xda,
+         0xf8,
+         0xa3,
+         0x1d,
+     }},
+    {"hirose",
+     &voleith_node_hash_hirose_norm,
+     &voleith_node_hash_hirose_d7,
+     {
+         0x22, 0xdd, 0x58, 0xa1, 0x82, 0x9a, 0x6d, 0x70, 0x69, 0x26, 0x03,
+         0x53, 0x39, 0xba, 0xdb, 0x96, 0x20, 0x7b, 0x83, 0x40, 0xed, 0x14,
+         0x73, 0xfb, 0x2b, 0xf0, 0x8a, 0x13, 0x9b, 0x81, 0x8f, 0x7e,
+     },
+     {
+         0x43, 0x95, 0x1a, 0xca, 0xa5, 0xb6, 0x04, 0x82, 0xd2, 0x81, 0xa0,
+         0x16, 0x30, 0x21, 0x71, 0x54, 0x90, 0xaa, 0x2e, 0x96, 0xfe, 0x51,
+         0x1e, 0x8a, 0x99, 0x05, 0xf5, 0x39, 0x3b, 0xa0, 0x9c, 0x4a,
+     }},
+    {"hirose-fixed32",
+     &voleith_node_hash_hirose_fixed32_norm,
+     &voleith_node_hash_hirose_fixed32_d7,
+     {
+         0x07, 0xfd, 0x74, 0xfb, 0x41, 0x94, 0xf1, 0x51, 0x58, 0xc7, 0xc8,
+         0x23, 0x83, 0x27, 0x37, 0x0e, 0x76, 0x0c, 0x28, 0xac, 0xe0, 0xd8,
+         0xeb, 0xed, 0x9e, 0x6b, 0xab, 0x96, 0xfd, 0xb4, 0x69, 0x26,
+     },
+     {
+         0x43, 0x95, 0x1a, 0xca, 0xa5, 0xb6, 0x04, 0x82, 0xd2, 0x81, 0xa0,
+         0x16, 0x30, 0x21, 0x71, 0x54, 0x90, 0xaa, 0x2e, 0x96, 0xfe, 0x51,
+         0x1e, 0x8a, 0x99, 0x05, 0xf5, 0x39, 0x3b, 0xa0, 0x9c, 0x4a,
+     }},
+    {"hirose-fixed96",
+     &voleith_node_hash_hirose_fixed96_norm,
+     &voleith_node_hash_hirose_fixed96_d7,
+     {
+         0xc7, 0xbc, 0xb3, 0x34, 0x85, 0xe9, 0x7c, 0x45, 0xeb, 0xf6, 0x77,
+         0x80, 0x72, 0x3c, 0x62, 0xad, 0x1e, 0x06, 0x90, 0x33, 0xf6, 0x8a,
+         0x9a, 0x70, 0x9c, 0xba, 0x0b, 0x1b, 0x1b, 0x83, 0x04, 0xf0,
+     },
+     {
+         0x43, 0x95, 0x1a, 0xca, 0xa5, 0xb6, 0x04, 0x82, 0xd2, 0x81, 0xa0,
+         0x16, 0x30, 0x21, 0x71, 0x54, 0x90, 0xaa, 0x2e, 0x96, 0xfe, 0x51,
+         0x1e, 0x8a, 0x99, 0x05, 0xf5, 0x39, 0x3b, 0xa0, 0x9c, 0x4a,
+     }},
+    {"grostl256-fixed",
+     &voleith_node_hash_grostl256_fixed_norm,
+     &voleith_node_hash_grostl256_fixed_d7,
+     {
+         0x00, 0x9a, 0x92, 0xd4, 0xaa, 0xc8, 0x07, 0xa8, 0x5c, 0x93, 0xeb,
+         0x9f, 0xc6, 0x25, 0x7f, 0x64, 0x79, 0xa7, 0x49, 0xc8, 0xc2, 0xf3,
+         0xbf, 0xee, 0x61, 0x13, 0x5b, 0x38, 0x3b, 0x78, 0x83, 0x5c,
+     },
+     {
+         0x00, 0xa9, 0x09, 0x0d, 0x17, 0x81, 0x11, 0x79, 0x2b, 0xc6, 0x4d,
+         0x9d, 0x26, 0xa3, 0xef, 0xf8, 0x6a, 0xd3, 0x85, 0xfd, 0xc2, 0xdd,
+         0x4b, 0x17, 0xc5, 0x95, 0xd0, 0xf4, 0xba, 0x1d, 0xb9, 0xf6,
+     }},
+    {"grostl512-fixed",
+     &voleith_node_hash_grostl512_fixed_norm,
+     &voleith_node_hash_grostl512_fixed_d7,
+     {
+         0x9c, 0x1f, 0x99, 0x50, 0x5e, 0x11, 0xf6, 0x6f, 0xc0, 0x34, 0x79,
+         0xc1, 0xb2, 0xaa, 0xac, 0x7f, 0x99, 0xa1, 0x71, 0x5e, 0x59, 0x37,
+         0xe1, 0x20, 0xd7, 0x21, 0x2e, 0xb3, 0x97, 0x2a, 0x2a, 0xe9, 0xcf,
+         0x97, 0x22, 0xd3, 0xbf, 0x6a, 0x85, 0x50, 0x55, 0x91, 0x1d, 0x43,
+         0xed, 0x4c, 0x55, 0x14, 0x1c, 0x1e, 0xea, 0x89, 0xc8, 0x44, 0x7c,
+         0x58, 0x08, 0x79, 0xf4, 0x42, 0x9f, 0xca, 0x52, 0xa2,
+     },
+     {
+         0x90, 0x5b, 0x92, 0xf0, 0x24, 0x5b, 0x0e, 0x4d, 0xc0, 0xb2, 0x7d,
+         0xf1, 0xae, 0xe4, 0x7f, 0x19, 0x39, 0xb8, 0xef, 0x1d, 0x28, 0xb7,
+         0x63, 0x65, 0x96, 0x58, 0xe1, 0x9e, 0xdd, 0xb3, 0xaf, 0x3f, 0xbd,
+         0x01, 0x14, 0xe5, 0xee, 0xde, 0x60, 0x06, 0xef, 0xbd, 0x7b, 0x9d,
+         0x64, 0xd6, 0x19, 0xfa, 0xd1, 0x90, 0x1d, 0x64, 0x22, 0x31, 0xd2,
+         0x4c, 0x88, 0xcc, 0x79, 0xa8, 0xb5, 0x6a, 0xff, 0xab,
+     }},
+    {"grostl256-fixed128",
+     &voleith_node_hash_grostl256_fixed128_norm,
+     &voleith_node_hash_grostl256_fixed128_d7,
+     {
+         0x8c, 0x4f, 0x4d, 0x84, 0xe3, 0x8c, 0x4d, 0xc9, 0x59, 0x0b, 0x74,
+         0x1d, 0x8a, 0x8e, 0x05, 0x16, 0x2d, 0xd1, 0x16, 0x1d, 0x37, 0x32,
+         0xb0, 0x20, 0x05, 0x0e, 0x6d, 0xdb, 0xb5, 0x1e, 0xdc, 0x53,
+     },
+     {
+         0x00, 0xa9, 0x09, 0x0d, 0x17, 0x81, 0x11, 0x79, 0x2b, 0xc6, 0x4d,
+         0x9d, 0x26, 0xa3, 0xef, 0xf8, 0x6a, 0xd3, 0x85, 0xfd, 0xc2, 0xdd,
+         0x4b, 0x17, 0xc5, 0x95, 0xd0, 0xf4, 0xba, 0x1d, 0xb9, 0xf6,
+     }},
+    {"grostl512-fixed256",
+     &voleith_node_hash_grostl512_fixed256_norm,
+     &voleith_node_hash_grostl512_fixed256_d7,
+     {
+         0xc7, 0x7f, 0x99, 0x18, 0x3e, 0x4f, 0x5f, 0xd2, 0x77, 0xbc, 0x80,
+         0x57, 0xa1, 0xf3, 0x13, 0x63, 0x77, 0xdc, 0x96, 0xfa, 0xe7, 0xae,
+         0x15, 0xe1, 0x1d, 0xd2, 0x36, 0x6c, 0x55, 0x45, 0xf6, 0x8a, 0x26,
+         0x78, 0x85, 0x55, 0x65, 0xc2, 0x08, 0xaa, 0xb5, 0x58, 0x02, 0xd8,
+         0x41, 0x6f, 0x52, 0xa0, 0x1d, 0xe4, 0xe2, 0x4c, 0xef, 0x82, 0xd0,
+         0xe8, 0xcc, 0x7f, 0x71, 0xe8, 0x38, 0x09, 0x26, 0x9e,
+     },
+     {
+         0x90, 0x5b, 0x92, 0xf0, 0x24, 0x5b, 0x0e, 0x4d, 0xc0, 0xb2, 0x7d,
+         0xf1, 0xae, 0xe4, 0x7f, 0x19, 0x39, 0xb8, 0xef, 0x1d, 0x28, 0xb7,
+         0x63, 0x65, 0x96, 0x58, 0xe1, 0x9e, 0xdd, 0xb3, 0xaf, 0x3f, 0xbd,
+         0x01, 0x14, 0xe5, 0xee, 0xde, 0x60, 0x06, 0xef, 0xbd, 0x7b, 0x9d,
+         0x64, 0xd6, 0x19, 0xfa, 0xd1, 0x90, 0x1d, 0x64, 0x22, 0x31, 0xd2,
+         0x4c, 0x88, 0xcc, 0x79, 0xa8, 0xb5, 0x6a, 0xff, 0xab,
+     }},
+};
+#define N_KATS (sizeof(KATS) / sizeof(KATS[0]))
+
 static void
-check_norm_vs_frozen(const char *label, const voleith_node_hash_vt *norm,
-                     const voleith_node_hash_vt *frozen, size_t frozen_unit,
-                     size_t norm_unit)
+check_forms(const kat_case_t *k)
 {
+    const voleith_node_hash_vt *norm = k->norm, *d7 = k->d7;
     char name[192];
 
-    printf("  %s vs %s\n", norm->name, frozen->name);
+    printf("  %s vs %s\n", d7->name, norm->name);
 
-    snprintf(name, sizeof(name), "[%s] node_bytes / cr_bits match frozen twin",
-             label);
-    check(name, norm->node_bytes == frozen->node_bytes &&
-                    norm->cr_bits == frozen->cr_bits);
+    snprintf(name, sizeof(name), "[%s] node_bytes / cr_bits match", k->label);
+    check(name,
+          d7->node_bytes == norm->node_bytes && d7->cr_bits == norm->cr_bits);
 
-    /* inode: smaller, exact norm_unit/frozen_unit relation. */
-    size_t fi = frozen->inode_invin_bytes();
+    /* inode: d7 strictly smaller than norm. */
+    size_t di = d7->inode_invin_bytes();
     size_t ni = norm->inode_invin_bytes();
-    snprintf(name, sizeof(name),
-             "[%s] inode inv_in norm=%zu < frozen=%zu (%zu/%zu)", label, ni, fi,
-             norm_unit, frozen_unit);
-    check(name, ni < fi && ni * frozen_unit == fi * norm_unit);
+    snprintf(name, sizeof(name), "[%s] inode inv_in d7=%zu < norm=%zu",
+             k->label, di, ni);
+    check(name, di < ni);
 
-    /* leaf: smaller, exact relation across the sweep. */
-    for (size_t k = 0; k < N_LEAF_SIZES_VARIABLE; k++) {
-        size_t N = LEAF_SIZES_VARIABLE[k];
-        size_t fl = frozen->leaf_invin_bytes(N);
+    /* leaf: d7 strictly smaller across the sizes the hash accepts. */
+    for (size_t j = 0; j < N_LEAF_SIZES_VARIABLE; j++) {
+        size_t N = LEAF_SIZES_VARIABLE[j];
+        if (norm->leaf_block_bytes != 0 && N > norm->leaf_block_bytes)
+            continue;
+        size_t dl = d7->leaf_invin_bytes(N);
         size_t nl = norm->leaf_invin_bytes(N);
         snprintf(name, sizeof(name),
-                 "[%s] leaf inv_in (N=%zu) norm=%zu < frozen=%zu (%zu/%zu)",
-                 label, N, nl, fl, norm_unit, frozen_unit);
-        check(name, nl < fl && nl * frozen_unit == fl * norm_unit);
+                 "[%s] leaf inv_in (N=%zu) d7=%zu < norm=%zu", k->label, N, dl,
+                 nl);
+        check(name, dl < nl);
     }
 
-    /* Output parity: leaf_hash and inode_hash equal the frozen twin. */
+    /* Known answers, both forms. */
     uint8_t data[LEAF_DATA_BYTES];
     for (size_t i = 0; i < LEAF_DATA_BYTES; i++)
         data[i] = (uint8_t)(0xA0 + i);
-    uint8_t norm_leaf[MAX_NODE_BYTES], froz_leaf[MAX_NODE_BYTES];
-    MUST_OK(norm->leaf_hash(data, LEAF_DATA_BYTES, norm_leaf));
-    MUST_OK(frozen->leaf_hash(data, LEAF_DATA_BYTES, froz_leaf));
-    snprintf(name, sizeof(name), "[%s] leaf_hash == frozen twin", label);
-    check(name, memcmp(norm_leaf, froz_leaf, norm->node_bytes) == 0);
+    uint8_t norm_out[MAX_NODE_BYTES], d7_out[MAX_NODE_BYTES];
+    MUST_OK(norm->leaf_hash(data, LEAF_DATA_BYTES, norm_out));
+    MUST_OK(d7->leaf_hash(data, LEAF_DATA_BYTES, d7_out));
+    snprintf(name, sizeof(name), "[%s] norm leaf_hash == known answer",
+             k->label);
+    check(name, memcmp(norm_out, k->leaf, norm->node_bytes) == 0);
+    snprintf(name, sizeof(name), "[%s] d7 leaf_hash == known answer", k->label);
+    check(name, memcmp(d7_out, k->leaf, d7->node_bytes) == 0);
 
     uint8_t L[MAX_NODE_BYTES], R[MAX_NODE_BYTES];
     for (size_t i = 0; i < norm->node_bytes; i++) {
         L[i] = (uint8_t)(0x10 + i);
         R[i] = (uint8_t)(0xE0 - i);
     }
-    uint8_t norm_inode[MAX_NODE_BYTES], froz_inode[MAX_NODE_BYTES];
-    MUST_OK(norm->inode_hash(L, R, norm_inode));
-    MUST_OK(frozen->inode_hash(L, R, froz_inode));
-    snprintf(name, sizeof(name), "[%s] inode_hash == frozen twin", label);
-    check(name, memcmp(norm_inode, froz_inode, norm->node_bytes) == 0);
+    MUST_OK(norm->inode_hash(L, R, norm_out));
+    MUST_OK(d7->inode_hash(L, R, d7_out));
+    snprintf(name, sizeof(name), "[%s] norm inode_hash == known answer",
+             k->label);
+    check(name, memcmp(norm_out, k->inode, norm->node_bytes) == 0);
+    snprintf(name, sizeof(name), "[%s] d7 inode_hash == known answer",
+             k->label);
+    check(name, memcmp(d7_out, k->inode, d7->node_bytes) == 0);
 }
 
 /* ================================================================
- * 8b. d7 twin: smaller witness than BOTH the norm and frozen twins,
- * identical node output.
+ * 9. Stack bound of the indexed circuit (CIR-2).  Both entry points
+ * return -1, and build nothing, when the leaf record (2 * target_bytes
+ * + index_bytes wires) exceeds the stack-array bound
+ * VOLEITH_STACK_BUF_MAX / sizeof(voleith_gf8_wire_id) (= 4096 / 4 =
+ * 1024 with the current settings).
  *
- * The d7 vt's reduced inv_in is the point of the family.  Unlike the
- * norm twin (clean integer ratio), the d7 witness ratio is not asserted
- * exactly here; the acceptance criterion is simply that d7 < norm for
- * every inv_in slot, with byte-identical node output to the frozen
- * twin.  The per-slot conformance checks above already prove each d7
- * vt's witness builder matches its own circuit and software helper.
+ * The inputs are large enough that the bound check fires before any of
+ * target / low_value / low_next / next_index / path is dereferenced, so
+ * single-wire dummies are sufficient.
  * ================================================================ */
 
 static void
-check_d7_vs_twins(const char *label, const voleith_node_hash_vt *d7,
-                  const voleith_node_hash_vt *norm,
-                  const voleith_node_hash_vt *frozen)
+check_indexed_stack_bound(void)
 {
-    char name[192];
+    /* target_bytes = 600 -> leaf record = 2*600 + 1 = 1201 > 1024 */
+    const size_t HUGE_TGT = 600;
+    const voleith_node_hash_vt *h = &voleith_node_hash_aes_dm_norm;
+    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
+    voleith_gf8_wire_id dummy_w = voleith_gf8_add_witness(c);
+    uint8_t dummy_dir = 0;
+    voleith_gf8_wire_id root[MAX_NODE_BYTES];
 
-    printf("  %s vs %s / %s\n", d7->name, norm->name, frozen->name);
+    int rc_pub = voleith_merkle_vt_gf8_indexed_nonmember_circuit(
+        c, h, &dummy_w, HUGE_TGT, &dummy_w, &dummy_w, &dummy_w, 1, &dummy_w,
+        &dummy_dir, 1, root);
+    check("CIR-2: indexed non-member circuit returns -1 above the stack "
+          "bound",
+          rc_pub == -1);
 
-    snprintf(name, sizeof(name),
-             "[%s] node_bytes / cr_bits match norm + frozen twins", label);
-    check(name, d7->node_bytes == norm->node_bytes &&
-                    d7->cr_bits == norm->cr_bits &&
-                    d7->node_bytes == frozen->node_bytes &&
-                    d7->cr_bits == frozen->cr_bits);
+    int rc_sec = voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
+        c, h, &dummy_w, HUGE_TGT, &dummy_w, &dummy_w, &dummy_w, 1, &dummy_w,
+        &dummy_w, 1, root);
+    check("CIR-2: indexed non-member circuit (secret dir) returns -1 above "
+          "the stack bound",
+          rc_sec == -1);
 
-    /* inode: d7 strictly smaller than both norm and frozen. */
-    size_t di = d7->inode_invin_bytes();
-    size_t ni = norm->inode_invin_bytes();
-    size_t fi = frozen->inode_invin_bytes();
-    snprintf(name, sizeof(name),
-             "[%s] inode inv_in d7=%zu < norm=%zu < frozen=%zu", label, di, ni,
-             fi);
-    check(name, di < ni && ni < fi);
-
-    /* leaf: d7 strictly smaller than both across the sweep. */
-    for (size_t k = 0; k < N_LEAF_SIZES_VARIABLE; k++) {
-        size_t N = LEAF_SIZES_VARIABLE[k];
-        size_t dl = d7->leaf_invin_bytes(N);
-        size_t nl = norm->leaf_invin_bytes(N);
-        size_t fl = frozen->leaf_invin_bytes(N);
-        snprintf(name, sizeof(name),
-                 "[%s] leaf inv_in (N=%zu) d7=%zu < norm=%zu < frozen=%zu",
-                 label, N, dl, nl, fl);
-        check(name, dl < nl && nl < fl);
-    }
-
-    /* Output parity: leaf_hash and inode_hash equal the frozen twin. */
-    uint8_t data[LEAF_DATA_BYTES];
-    for (size_t i = 0; i < LEAF_DATA_BYTES; i++)
-        data[i] = (uint8_t)(0xA0 + i);
-    uint8_t d7_leaf[MAX_NODE_BYTES], froz_leaf[MAX_NODE_BYTES];
-    MUST_OK(d7->leaf_hash(data, LEAF_DATA_BYTES, d7_leaf));
-    MUST_OK(frozen->leaf_hash(data, LEAF_DATA_BYTES, froz_leaf));
-    snprintf(name, sizeof(name), "[%s] leaf_hash == frozen twin", label);
-    check(name, memcmp(d7_leaf, froz_leaf, d7->node_bytes) == 0);
-
-    uint8_t L[MAX_NODE_BYTES], R[MAX_NODE_BYTES];
-    for (size_t i = 0; i < d7->node_bytes; i++) {
-        L[i] = (uint8_t)(0x10 + i);
-        R[i] = (uint8_t)(0xE0 - i);
-    }
-    uint8_t d7_inode[MAX_NODE_BYTES], froz_inode[MAX_NODE_BYTES];
-    MUST_OK(d7->inode_hash(L, R, d7_inode));
-    MUST_OK(frozen->inode_hash(L, R, froz_inode));
-    snprintf(name, sizeof(name), "[%s] inode_hash == frozen twin", label);
-    check(name, memcmp(d7_inode, froz_inode, d7->node_bytes) == 0);
+    voleith_gf8_circuit_free(c);
 }
 
 /* ================================================================
@@ -1076,72 +1166,12 @@ main(void)
     for (size_t i = 0; i < N_CASES; i++)
         run_vt_case(&CASES[i]);
 
-    printf("\n--- norm vs frozen twin ---\n");
-    /* AES family: 200 (frozen) / 160 (norm) inv_in per AES-128 call. */
-    check_norm_vs_frozen("aes-dm-norm", &voleith_node_hash_aes_dm_norm,
-                         &voleith_node_hash_aes_dm, 200, 160);
-    check_norm_vs_frozen("aes-cmac128-norm",
-                         &voleith_node_hash_aes_cmac128_norm,
-                         &voleith_node_hash_aes_cmac128, 200, 160);
-    /* Hirose: 500 (frozen) / 388 (norm) inv_in per iteration. */
-    check_norm_vs_frozen("hirose-aes-256-norm", &voleith_node_hash_hirose_norm,
-                         &voleith_node_hash_hirose, 500, 388);
-    check_norm_vs_frozen("hirose-aes-256-fixed32-norm",
-                         &voleith_node_hash_hirose_fixed32_norm,
-                         &voleith_node_hash_hirose_fixed32, 500, 388);
-    check_norm_vs_frozen("hirose-aes-256-fixed96-norm",
-                         &voleith_node_hash_hirose_fixed96_norm,
-                         &voleith_node_hash_hirose_fixed96, 500, 388);
-    /* Grøstl: clean 0.75 (no key schedule), expressed as 4 (frozen) / 3
-     * (norm): every witness = n_pairs * per-pair, norm per-pair = 0.75
-     * frozen, so norm * 4 == frozen * 3. */
-    check_norm_vs_frozen("grostl-256-fixed-norm",
-                         &voleith_node_hash_grostl256_fixed_norm,
-                         &voleith_node_hash_grostl256_fixed, 4, 3);
-    check_norm_vs_frozen("grostl-512-fixed-norm",
-                         &voleith_node_hash_grostl512_fixed_norm,
-                         &voleith_node_hash_grostl512_fixed, 4, 3);
-    check_norm_vs_frozen("grostl-256-fixed128-norm",
-                         &voleith_node_hash_grostl256_fixed128_norm,
-                         &voleith_node_hash_grostl256_fixed128, 4, 3);
-    check_norm_vs_frozen("grostl-512-fixed256-norm",
-                         &voleith_node_hash_grostl512_fixed256_norm,
-                         &voleith_node_hash_grostl512_fixed256, 4, 3);
+    printf("\n--- norm and d7 forms: sizes and known answers ---\n");
+    for (size_t i = 0; i < N_KATS; i++)
+        check_forms(&KATS[i]);
 
-    printf("\n--- d7 vs norm / frozen twins ---\n");
-    check_d7_vs_twins("aes-dm-d7", &voleith_node_hash_aes_dm_d7,
-                      &voleith_node_hash_aes_dm_norm,
-                      &voleith_node_hash_aes_dm);
-    check_d7_vs_twins("aes-cmac128-d7", &voleith_node_hash_aes_cmac128_d7,
-                      &voleith_node_hash_aes_cmac128_norm,
-                      &voleith_node_hash_aes_cmac128);
-    check_d7_vs_twins("hirose-aes-256-d7", &voleith_node_hash_hirose_d7,
-                      &voleith_node_hash_hirose_norm,
-                      &voleith_node_hash_hirose);
-    check_d7_vs_twins("hirose-aes-256-fixed32-d7",
-                      &voleith_node_hash_hirose_fixed32_d7,
-                      &voleith_node_hash_hirose_fixed32_norm,
-                      &voleith_node_hash_hirose_fixed32);
-    check_d7_vs_twins("hirose-aes-256-fixed96-d7",
-                      &voleith_node_hash_hirose_fixed96_d7,
-                      &voleith_node_hash_hirose_fixed96_norm,
-                      &voleith_node_hash_hirose_fixed96);
-    check_d7_vs_twins("grostl-256-fixed-d7",
-                      &voleith_node_hash_grostl256_fixed_d7,
-                      &voleith_node_hash_grostl256_fixed_norm,
-                      &voleith_node_hash_grostl256_fixed);
-    check_d7_vs_twins("grostl-512-fixed-d7",
-                      &voleith_node_hash_grostl512_fixed_d7,
-                      &voleith_node_hash_grostl512_fixed_norm,
-                      &voleith_node_hash_grostl512_fixed);
-    check_d7_vs_twins("grostl-256-fixed128-d7",
-                      &voleith_node_hash_grostl256_fixed128_d7,
-                      &voleith_node_hash_grostl256_fixed128_norm,
-                      &voleith_node_hash_grostl256_fixed128);
-    check_d7_vs_twins("grostl-512-fixed256-d7",
-                      &voleith_node_hash_grostl512_fixed256_d7,
-                      &voleith_node_hash_grostl512_fixed256_norm,
-                      &voleith_node_hash_grostl512_fixed256);
+    printf("\n--- indexed circuit stack bound ---\n");
+    check_indexed_stack_bound();
 
     printf("\n%d / %d tests passed\n", total_pass, total_tests);
     return (total_pass == total_tests) ? 0 : 1;

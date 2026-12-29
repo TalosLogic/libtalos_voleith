@@ -76,12 +76,14 @@ size_t voleith_perm_gf16_n_switches(size_t n);
  *
  * Adds S(n) MUX (mul) gates and S(n) free booleanity asserts.  For n == 1 the
  * single wire passes through (out_wires[0] = in_wires[0]); no gates.  Errors
- * (allocation / limits) surface via voleith_gf16_circuit_ok().
+ * (an invalid argument, allocation, limits) surface via
+ * voleith_gf16_circuit_ok(); out_wires[] of a block that was not built holds
+ * VOLEITH_GF16_WIRE_ID_INVALID.
  */
 void voleith_perm_gf16_circuit(voleith_gf16_circuit_t *c,
-                               const gf16_wire_id *in_wires,
-                               const gf16_wire_id *ctrl_wires,
-                               gf16_wire_id *out_wires, size_t n);
+                               const voleith_gf16_wire_id *in_wires,
+                               const voleith_gf16_wire_id *ctrl_wires,
+                               voleith_gf16_wire_id *out_wires, size_t n);
 
 /*
  * Derive the S(n) control bits realizing the permutation perm (out[i] =
@@ -104,15 +106,5 @@ void voleith_perm_gf16_circuit(voleith_gf16_circuit_t *c,
  * allocation failure.
  */
 int voleith_perm_gf16_route(const size_t *perm, size_t n, uint16_t *bits_out);
-
-/*
- * Variable-time REFERENCE router, IDENTICAL contract to
- * voleith_perm_gf16_route but using a data-dependent BFS coloring.  It is a
- * TEST ORACLE ONLY (its timing leaks the permutation); never call it on a
- * secret permutation.  Exposed so tests can cross-check the constant-time
- * router against an independent implementation.
- */
-int voleith_perm_gf16_route_reference(const size_t *perm, size_t n,
-                                      uint16_t *bits_out);
 
 #endif /* VOLEITH_PERMUTATION_GF16_CIRCUIT_H */

@@ -22,10 +22,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "aes_cmac_gf8_circuit.h"
-#include "node_hash_vt.h"
-#include "rs_gf8.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,10 +46,13 @@ main(void)
      * move from 128-bit to 256-bit strength:
      *
      *   128-bit (default):
-     *     &voleith_node_hash_hirose          sk_bytes 16  params em_128f
-     *     &voleith_node_hash_grostl256_fixed sk_bytes 16  params em_128f
+     *     &voleith_node_hash_hirose_norm          sk_bytes 16  params em_128f
+     *     &voleith_node_hash_grostl256_fixed_norm sk_bytes 16  params em_128f
      *   256-bit:
-     *     &voleith_node_hash_grostl512_fixed sk_bytes 32  params em_256f
+     *     &voleith_node_hash_grostl512_fixed_norm sk_bytes 32  params em_256f
+     *
+     * These are the _norm vts, for the v2 parameter sets named here; a v3
+     * set (em_128f_v3, ...) takes the _d7 vt of the same hash.
      *
      * The node hash sets the Merkle collision resistance (Hirose-AES-256
      * and Grostl-256 = 2^128, Grostl-512 = 2^256); the param set sets the
@@ -61,7 +61,7 @@ main(void)
      * AES-CMAC, so sk_bytes must be 16 (AES-128) or 32 (AES-256).
      * =================================================================
      */
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_norm;
     const size_t sk_bytes = 16;
     voleith_params_t params = voleith_params_em_128f;
 
@@ -88,7 +88,7 @@ main(void)
 
     /* 1. Enroll. */
     uint8_t *sks = calloc(n_members, sk_bytes);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_path_t *paths = calloc(n_members, sizeof(*paths));
     uint8_t *sib = calloc(n_members, depth_m * W);
     if (sks == NULL || paths == NULL || sib == NULL) {
@@ -110,7 +110,8 @@ main(void)
         scope_a[i] = (uint8_t)(0x90 + i);
         scope_b[i] = (uint8_t)(0x11 + i);
     }
-    size_t cmac_wbytes = aes_cmac_gf8_witness_bytes(sk_bytes, scope_bytes);
+    size_t cmac_wbytes =
+        voleith_aes_cmac_norm_gf8_witness_bytes(sk_bytes, scope_bytes);
     uint8_t *cmac_tmp = malloc(cmac_wbytes);
     uint8_t Ta[16], Tb[16];
     if (cmac_tmp == NULL) {
@@ -118,10 +119,13 @@ main(void)
         return 1;
     }
     const uint8_t *sk = sks + signer * sk_bytes;
-    aes_cmac_gf8_build_witness(sk, sk_bytes, scope_a, scope_bytes, cmac_tmp,
-                               Ta);
-    aes_cmac_gf8_build_witness(sk, sk_bytes, scope_b, scope_bytes, cmac_tmp,
-                               Tb);
+    if (voleith_aes_cmac_norm_gf8_build_witness(
+            sk, sk_bytes, scope_a, scope_bytes, cmac_tmp, Ta) != 0 ||
+        voleith_aes_cmac_norm_gf8_build_witness(
+            sk, sk_bytes, scope_b, scope_bytes, cmac_tmp, Tb) != 0) {
+        fprintf(stderr, "nullifier computation failed\n");
+        return 1;
+    }
 
     /* 3. Sign: twice under scope A, once under scope B. */
     const uint8_t m1[] = "transfer #1 in epoch A";
@@ -139,7 +143,7 @@ main(void)
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = voleith_rs_sign(&sig_a1, &cfg, &params, sk, NULL, &path, &pub, m1,
-                             sizeof(m1) - 1);
+                             sizeof(m1) - 1, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign A1 failed\n");
@@ -149,7 +153,7 @@ main(void)
            elapsed_ms(t0, t1));
 
     if (voleith_rs_sign(&sig_a2, &cfg, &params, sk, NULL, &path, &pub, m2,
-                        sizeof(m2) - 1) != 0) {
+                        sizeof(m2) - 1, NULL, NULL) != 0) {
         fprintf(stderr, "sign A2 failed\n");
         return 1;
     }
@@ -158,7 +162,7 @@ main(void)
     pub.scope = scope_b;
     pub.nullifier = Tb;
     if (voleith_rs_sign(&sig_b, &cfg, &params, sk, NULL, &path, &pub, m1,
-                        sizeof(m1) - 1) != 0) {
+                        sizeof(m1) - 1, NULL, NULL) != 0) {
         fprintf(stderr, "sign B failed\n");
         return 1;
     }
@@ -166,13 +170,14 @@ main(void)
     /* Verify all three. */
     pub.scope = scope_a;
     pub.nullifier = Ta;
-    int va1 =
-        voleith_rs_verify(&sig_a1, &cfg, &params, &pub, m1, sizeof(m1) - 1);
-    int va2 =
-        voleith_rs_verify(&sig_a2, &cfg, &params, &pub, m2, sizeof(m2) - 1);
+    int va1 = voleith_rs_verify(&sig_a1, &cfg, &params, &pub, m1,
+                                sizeof(m1) - 1, NULL);
+    int va2 = voleith_rs_verify(&sig_a2, &cfg, &params, &pub, m2,
+                                sizeof(m2) - 1, NULL);
     pub.scope = scope_b;
     pub.nullifier = Tb;
-    int vb = voleith_rs_verify(&sig_b, &cfg, &params, &pub, m1, sizeof(m1) - 1);
+    int vb = voleith_rs_verify(&sig_b, &cfg, &params, &pub, m1, sizeof(m1) - 1,
+                               NULL);
     printf("Verify:  A1=%s A2=%s B=%s\n", va1 == 0 ? "PASS" : "FAIL",
            va2 == 0 ? "PASS" : "FAIL", vb == 0 ? "PASS" : "FAIL");
     ok = ok && va1 == 0 && va2 == 0 && vb == 0;

@@ -16,8 +16,9 @@
  *   2. The SOFTWARE opener (voleith_rs_opener_argus_verify) accepts that tuple
  *      and rejects a tampered s.
  *   3. A full in-circuit VOLEitH proof of the syndrome relation over the same
- *      (support, s) proves and verifies through the public prove_v2 / verify_v2
- *      pipeline at opening degree d = idx_bits (> 2).
+ *      (support, s) proves and verifies through the public prove / verify
+ *      pipeline at opening degree d = idx_bits (> 2), on em_128f_v3.  A v2 set
+ *      proves the baseline degree only (test_v2_degree_limit).
  *
  * Both halves accepting the same tuple is the end-to-end agreement between the
  * degree-d gadget and the shipped opener.  Labelled `slow`: the straightforward
@@ -28,7 +29,7 @@
 
 #include "gf8_circuit.h"
 #include "gf8_proof.h"
-#include "proof.h"        /* voleith_params_em_128f, voleith_proof_t */
+#include "proof.h"        /* voleith_params_em_128f_v3, voleith_proof_t */
 #include "proof_header.h" /* VOLEITH_PROOF_HEADER_BYTES */
 #include "../proof/rs_opener_argus_gf8.h"
 
@@ -148,8 +149,9 @@ main(void)
         uint32_t p = pp->p, n0 = pp->n0, t = pp->t, idx_bits = pp->idx_bits;
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
         size_t nib = (size_t)t * idx_bits;
-        gf8_wire_id *idx_w = malloc(nib * sizeof(gf8_wire_id));
-        gf8_wire_id *s_w = malloc((size_t)p * sizeof(gf8_wire_id));
+        voleith_gf8_wire_id *idx_w = malloc(nib * sizeof(voleith_gf8_wire_id));
+        voleith_gf8_wire_id *s_w =
+            malloc((size_t)p * sizeof(voleith_gf8_wire_id));
         uint8_t *witness = malloc(nib);
         uint8_t *instance = malloc(p);
 
@@ -163,6 +165,9 @@ main(void)
             s_w[j] = voleith_gf8_add_instance(c);
             instance[j] = (uint8_t)((s[j >> 3] >> (j & 7u)) & 1u);
         }
+        /* An index wire must be a bit by construction: w * w = w. */
+        for (size_t bi = 0; bi < nib; bi++)
+            voleith_gf8_assert_product(c, idx_w[bi], idx_w[bi], idx_w[bi]);
         voleith_gf8_assert_syndrome(c, idx_w, s_w, t, idx_bits, p, n0, M);
         free(idx_w);
         free(s_w);
@@ -170,27 +175,25 @@ main(void)
         check("qs_degree == idx_bits (in-circuit d>2)",
               voleith_gf8_circuit_qs_degree(c) == idx_bits);
 
-        const voleith_params_t *params = &voleith_params_em_128f;
+        const voleith_params_t *params = &voleith_params_em_128f_v3;
         uint8_t fs_seed[16];
         memset(fs_seed, 0x4e, sizeof(fs_seed));
         voleith_proof_t proof;
         memset(&proof, 0, sizeof(proof));
 
         printf("  proving in-circuit syndrome (real p, reference prover)...\n");
-        check("in-circuit prove_v2 succeeds",
-              voleith_gf8_prove_v2(&proof, params, c, witness, nib, instance, p,
-                                   fs_seed, sizeof(fs_seed)) == 0);
-        check("in-circuit verify_v2 accepts",
-              voleith_gf8_verify_v2(&proof, params, c, instance, p, fs_seed,
-                                    sizeof(fs_seed)) == 0);
-        check("proof_byte_size_circuit matches",
-              voleith_gf8_proof_byte_size_circuit(params, c) == proof.len);
+        check("in-circuit prove succeeds",
+              voleith_gf8_prove(&proof, params, c, witness, nib, instance, p,
+                                fs_seed, sizeof(fs_seed), NULL, NULL) == 0);
+        check("in-circuit verify accepts",
+              voleith_gf8_verify(&proof, params, c, instance, p, fs_seed,
+                                 sizeof(fs_seed), NULL) == 0);
 
         /* Tampered public s at verify must reject (instance binding). */
         instance[0] ^= 1u;
-        check("in-circuit verify_v2 rejects tampered public s",
-              voleith_gf8_verify_v2(&proof, params, c, instance, p, fs_seed,
-                                    sizeof(fs_seed)) != 0);
+        check("in-circuit verify rejects tampered public s",
+              voleith_gf8_verify(&proof, params, c, instance, p, fs_seed,
+                                 sizeof(fs_seed), NULL) != 0);
         instance[0] ^= 1u;
 
         voleith_proof_free(&proof);

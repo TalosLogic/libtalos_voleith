@@ -36,29 +36,31 @@
  * with a raw-word reader, not by ss_next_token().
  */
 typedef enum {
-    SS_TOK_EOL = 0,  /* no more tokens on the current line */
-    SS_TOK_WIRE,     /* %ident */
-    SS_TOK_PATH,     /* ident('/'ident)+  (two or more segments) */
-    SS_TOK_WORD,     /* bare ident: opcode, keyword, type, single segment */
-    SS_TOK_BYTE_LIT, /* 0xHH  -> byte_val */
-    SS_TOK_INT_LIT,  /* decimal, no leading zero  -> int_val */
-    SS_TOK_ARROW,    /* -> */
-    SS_TOK_COLON,    /* : */
-    SS_TOK_COMMA,    /* , */
-    SS_TOK_LPAREN,   /* ( */
-    SS_TOK_RPAREN,   /* ) */
-    SS_TOK_LBRACKET, /* [ */
-    SS_TOK_RBRACKET, /* ] */
-    SS_TOK_LBRACE,   /* { */
-    SS_TOK_RBRACE,   /* } */
-    SS_TOK_PLUSPLUS, /* ++ */
+    SS_TOK_EOL = 0,   /* no more tokens on the current line */
+    SS_TOK_WIRE,      /* %ident */
+    SS_TOK_PATH,      /* ident('/'ident)+  (two or more segments) */
+    SS_TOK_WORD,      /* bare ident: opcode, keyword, type, single segment */
+    SS_TOK_BYTE_LIT,  /* 0xHH  -> byte_val */
+    SS_TOK_INT_LIT,   /* decimal, no leading zero  -> int_val */
+    SS_TOK_ARROW,     /* -> */
+    SS_TOK_COLON,     /* : */
+    SS_TOK_COMMA,     /* , */
+    SS_TOK_LPAREN,    /* ( */
+    SS_TOK_RPAREN,    /* ) */
+    SS_TOK_LBRACKET,  /* [ */
+    SS_TOK_RBRACKET,  /* ] */
+    SS_TOK_LBRACE,    /* { */
+    SS_TOK_RBRACE,    /* } */
+    SS_TOK_PLUSPLUS,  /* ++ */
+    SS_TOK_BYTES_LIT, /* 0x and four or more hex digits, an even number */
 } ss_tok_kind_t;
 
 /*
  * One token.  `lex` points into the lexer's line buffer and is valid only
  * until the next ss_read_line() call; `len` is the lexeme length.  byte_val
  * is set for SS_TOK_BYTE_LIT, int_val for SS_TOK_INT_LIT; both are 0
- * otherwise.
+ * otherwise.  The bytes of an SS_TOK_BYTES_LIT are its lexeme past the "0x",
+ * two hex digits each, (len - 2) / 2 of them.
  */
 typedef struct {
     ss_tok_kind_t kind;

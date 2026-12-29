@@ -2,38 +2,36 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_merkle_vt_gf8_norm.c - Phase 5 norm-vs-frozen tree harness.
+ * test_merkle_vt_gf8_norm.c - norm-vs-d7 tree harness.
  *
- * The vt-parametric Merkle (merkle_vt_gf8_path_circuit) and indexed
- * Merkle (merkle_vt_gf8_indexed_nonmember_circuit) entry points already
- * take a voleith_node_hash_vt * directly, so a consumer selects the norm
- * node hash simply by passing the norm vt pointer in place of the frozen
- * one.  This harness proves that selection is correct and that the win is
- * slots-only: for each (frozen, norm) twin it builds BOTH trees on an
+ * The vt-parametric Merkle (voleith_merkle_vt_gf8_path_circuit) and indexed
+ * Merkle (voleith_merkle_vt_gf8_indexed_nonmember_circuit) entry points take
+ * a voleith_node_hash_vt * directly, so a consumer selects the form of a
+ * node hash by passing the norm vt (v2 parameter sets) or the d7 vt (v3
+ * parameter sets).  For each node hash this harness builds BOTH trees on an
  * identical external-wire layout, at representative depths, and asserts
  *
- *   1. Root parity: the norm tree's root equals the frozen tree's root
- *      and the software-computed root, byte for byte (the output is
- *      defined to be identical; a wrong norm gadget fails here).
- *   2. Slot reduction: the norm circuit carries fewer witness slots than
- *      the frozen circuit, and the reduction holds the exact per-vt ratio
- *      (norm_inv * frozen_unit == frozen_inv * norm_unit) across the whole
- *      tree (leaf + depth inodes).
- *   3. Verify-linearity spot check: the norm circuit's constraint and
- *      multiplication counts are no greater than the frozen twin's, so
- *      verify time (linear in constraints, not witnesses) does not grow.
- *      Both counts are printed so the flat-vs-better relationship is
- *      visible per depth.
+ *   1. Root parity: the d7 tree's root equals the norm tree's root and
+ *      the software-computed root, byte for byte (the output is defined
+ *      to be identical; a wrong gadget fails here).
+ *   2. Slot reduction: the d7 circuit carries fewer witness slots than
+ *      the norm circuit, and the reduction holds the exact per-hash ratio
+ *      (d7_inv * norm_unit == norm_inv * d7_unit) across the whole tree
+ *      (leaf + depth inodes).
+ *   3. The two circuits have the same number of multiplication gates
+ *      (the path mux only).  The constraint counts are printed and not
+ *      compared: voleith_gf8_circuit_constraint_count does not count the
+ *      degree-7 tables.
  *   4. Tamper: flipping the first inv_in byte makes each circuit reject.
  *
  * Both tree types are driven public-dir and secret-dir.  Indexed
  * non-membership is exercised only for the variable-leaf vts (the fixed-
  * leaf vts carry supports_indexed = 0, matching the conformance suite).
  *
- * Mirrors the conventions of test_node_hash_vt_conformance.c and
- * test_merkle_vt_gf8_equivalence.c: eval-satisfaction (no QuickSilver
- * prove/verify) and no fingerprint goldens; correctness is pinned by root
- * parity against the frozen twin and the software oracle.
+ * Mirrors the conventions of test_node_hash_vt_conformance.c:
+ * eval-satisfaction (no QuickSilver prove/verify) and no fingerprint
+ * goldens; correctness is pinned by root parity between the two forms and
+ * against the software oracle.
  */
 
 #include "merkle_vt_gf8_circuit.h"
@@ -84,48 +82,46 @@ check(const char *what, int cond)
 }
 
 /* ================================================================
- * Frozen / norm twin pairings.  frozen_unit / norm_unit express the
- * per-inverse slot ratio (norm = norm_unit/frozen_unit of frozen);
- * the same values the conformance suite's check_norm_vs_frozen uses.
+ * Norm / d7 pairings.  norm_unit / d7_unit express the per-hash slot
+ * ratio (d7 = d7_unit/norm_unit of norm): 160 / 120 witness bytes per
+ * AES-128 call, 388 / 276 per Hirose iteration, 3 / 2 for Grøstl.
  * ================================================================ */
 
 typedef struct {
     const char *label;
-    const voleith_node_hash_vt *frozen;
     const voleith_node_hash_vt *norm;
+    const voleith_node_hash_vt *d7;
     size_t leaf_bytes; /* membership leaf-data width to test with */
     int supports_indexed;
-    size_t frozen_unit;
     size_t norm_unit;
-} norm_pair_t;
+    size_t d7_unit;
+} form_pair_t;
 
-static const norm_pair_t PAIRS[] = {
-    {"aes-dm", &voleith_node_hash_aes_dm, &voleith_node_hash_aes_dm_norm, 16, 1,
-     200, 160},
-    {"aes-cmac128", &voleith_node_hash_aes_cmac128,
-     &voleith_node_hash_aes_cmac128_norm, 16, 1, 200, 160},
-    {"hirose-aes-256", &voleith_node_hash_hirose,
-     &voleith_node_hash_hirose_norm, 16, 1, 500, 388},
-    {"hirose-fixed32", &voleith_node_hash_hirose_fixed32,
-     &voleith_node_hash_hirose_fixed32_norm, 16, 0, 500, 388},
-    {"hirose-fixed96", &voleith_node_hash_hirose_fixed96,
-     &voleith_node_hash_hirose_fixed96_norm, 96, 0, 500, 388},
-    {"grostl256-fixed", &voleith_node_hash_grostl256_fixed,
-     &voleith_node_hash_grostl256_fixed_norm, 32, 0, 4, 3},
-    {"grostl512-fixed", &voleith_node_hash_grostl512_fixed,
-     &voleith_node_hash_grostl512_fixed_norm, 64, 0, 4, 3},
-    {"grostl256-fixed128", &voleith_node_hash_grostl256_fixed128,
-     &voleith_node_hash_grostl256_fixed128_norm, 128, 0, 4, 3},
-    {"grostl512-fixed256", &voleith_node_hash_grostl512_fixed256,
-     &voleith_node_hash_grostl512_fixed256_norm, 256, 0, 4, 3},
+static const form_pair_t PAIRS[] = {
+    {"aes-dm", &voleith_node_hash_aes_dm_norm, &voleith_node_hash_aes_dm_d7, 16,
+     1, 160, 120},
+    {"hirose-aes-256", &voleith_node_hash_hirose_norm,
+     &voleith_node_hash_hirose_d7, 16, 1, 388, 276},
+    {"hirose-fixed32", &voleith_node_hash_hirose_fixed32_norm,
+     &voleith_node_hash_hirose_fixed32_d7, 16, 0, 388, 276},
+    {"hirose-fixed96", &voleith_node_hash_hirose_fixed96_norm,
+     &voleith_node_hash_hirose_fixed96_d7, 96, 0, 388, 276},
+    {"grostl256-fixed", &voleith_node_hash_grostl256_fixed_norm,
+     &voleith_node_hash_grostl256_fixed_d7, 32, 0, 3, 2},
+    {"grostl512-fixed", &voleith_node_hash_grostl512_fixed_norm,
+     &voleith_node_hash_grostl512_fixed_d7, 64, 0, 3, 2},
+    {"grostl256-fixed128", &voleith_node_hash_grostl256_fixed128_norm,
+     &voleith_node_hash_grostl256_fixed128_d7, 128, 0, 3, 2},
+    {"grostl512-fixed256", &voleith_node_hash_grostl512_fixed256_norm,
+     &voleith_node_hash_grostl512_fixed256_d7, 256, 0, 3, 2},
 };
 #define N_PAIRS (sizeof(PAIRS) / sizeof(PAIRS[0]))
 
 /* ================================================================
  * Software oracle: build a depth-D tree over 2^D leaves and emit the
  * root plus the target leaf's sibling path and direction bits.  The
- * frozen and norm vts produce identical hashes, so either drives it;
- * callers pass the frozen vt.
+ * norm and d7 vts produce identical hashes, so either drives it;
+ * callers pass the norm vt.
  * ================================================================ */
 
 static void
@@ -212,41 +208,42 @@ build_path_witness(const voleith_node_hash_vt *h, const uint8_t *leaf_data,
 static void
 build_path_circuit(voleith_gf8_circuit_t *c, const voleith_node_hash_vt *h,
                    size_t leaf_bytes, size_t depth, int secret_dir,
-                   const uint8_t *dirs_public, gf8_wire_id *root_w)
+                   const uint8_t *dirs_public, voleith_gf8_wire_id *root_w)
 {
     size_t W = h->node_bytes;
-    gf8_wire_id leaf_w[MAX_LEAF_BYTES];
+    voleith_gf8_wire_id leaf_w[MAX_LEAF_BYTES];
     for (size_t i = 0; i < leaf_bytes; i++)
         leaf_w[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *path_w = calloc(depth * W, sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *path_w =
+        calloc(depth * W, sizeof(voleith_gf8_wire_id));
     for (size_t i = 0; i < depth * W; i++)
         path_w[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id dir_w[MAX_DEPTH];
+    voleith_gf8_wire_id dir_w[MAX_DEPTH];
     if (secret_dir) {
         for (size_t k = 0; k < depth; k++)
             dir_w[k] = voleith_gf8_add_witness(c);
-        MUST_OK(merkle_vt_gf8_path_circuit_secret_dir(
+        MUST_OK(voleith_merkle_vt_gf8_path_circuit_secret_dir(
             c, h, leaf_w, leaf_bytes, path_w, dir_w, depth, root_w));
     } else {
-        MUST_OK(merkle_vt_gf8_path_circuit(c, h, leaf_w, leaf_bytes, path_w,
-                                           dirs_public, depth, root_w));
+        MUST_OK(voleith_merkle_vt_gf8_path_circuit(
+            c, h, leaf_w, leaf_bytes, path_w, dirs_public, depth, root_w));
     }
     free(path_w);
 }
 
 /* ================================================================
- * Membership: build frozen and norm trees on the same layout and
+ * Membership: build norm and d7 trees on the same layout and
  * compare.
  * ================================================================ */
 
 static void
-run_membership(const norm_pair_t *p, size_t depth, int secret_dir)
+run_membership(const form_pair_t *p, size_t depth, int secret_dir)
 {
-    const voleith_node_hash_vt *F = p->frozen;
-    const voleith_node_hash_vt *N = p->norm;
-    size_t W = F->node_bytes;
+    const voleith_node_hash_vt *NORM = p->norm;
+    const voleith_node_hash_vt *D7 = p->d7;
+    size_t W = NORM->node_bytes;
     size_t lb = p->leaf_bytes;
     size_t n_leaves = (size_t)1u << depth;
     size_t target = n_leaves / 2; /* in range for every depth (>=1) */
@@ -263,94 +260,82 @@ run_membership(const norm_pair_t *p, size_t depth, int secret_dir)
     uint8_t root_sw[MAX_NODE_BYTES];
     uint8_t *siblings = calloc(depth, W);
     uint8_t dirs[MAX_DEPTH];
-    build_software_tree(F, depth, lb, leaves, target, root_sw, siblings, dirs);
+    build_software_tree(NORM, depth, lb, leaves, target, root_sw, siblings,
+                        dirs);
 
-    voleith_gf8_circuit_t *cF = voleith_gf8_circuit_new();
     voleith_gf8_circuit_t *cN = voleith_gf8_circuit_new();
-    gf8_wire_id rootF[MAX_NODE_BYTES], rootN[MAX_NODE_BYTES];
-    build_path_circuit(cF, F, lb, depth, secret_dir, dirs, rootF);
-    build_path_circuit(cN, N, lb, depth, secret_dir, dirs, rootN);
+    voleith_gf8_circuit_t *cD = voleith_gf8_circuit_new();
+    voleith_gf8_wire_id rootN[MAX_NODE_BYTES], rootD[MAX_NODE_BYTES];
+    build_path_circuit(cN, NORM, lb, depth, secret_dir, dirs, rootN);
+    build_path_circuit(cD, D7, lb, depth, secret_dir, dirs, rootD);
 
     /* Slot reduction: external wires are identical, so the witness-count
      * delta is entirely inv_in; it must shrink at the exact per-vt ratio. */
     size_t external = lb + depth * W + (secret_dir ? depth : 0);
-    size_t wF = voleith_gf8_circuit_witness_count(cF);
     size_t wN = voleith_gf8_circuit_witness_count(cN);
-    size_t invF = wF - external;
+    size_t wD = voleith_gf8_circuit_witness_count(cD);
     size_t invN = wN - external;
+    size_t invD = wD - external;
     snprintf(name, sizeof(name),
-             "[%s d=%zu %s] norm inv_in=%zu < frozen inv_in=%zu", p->label,
-             depth, secret_dir ? "sec" : "pub", invN, invF);
-    check(name, invN < invF);
+             "[%s d=%zu %s] d7 inv_in=%zu < norm inv_in=%zu", p->label, depth,
+             secret_dir ? "sec" : "pub", invD, invN);
+    check(name, invD < invN);
     snprintf(name, sizeof(name),
              "[%s d=%zu %s] slot ratio holds (%zu*%zu == %zu*%zu)", p->label,
-             depth, secret_dir ? "sec" : "pub", invN, p->frozen_unit, invF,
-             p->norm_unit);
-    check(name, invN * p->frozen_unit == invF * p->norm_unit);
+             depth, secret_dir ? "sec" : "pub", invD, p->norm_unit, invN,
+             p->d7_unit);
+    check(name, invD * p->norm_unit == invN * p->d7_unit);
 
-    /* Verify-linearity spot check: verify cost tracks constraints/muls, not
-     * witnesses, so the norm twin must be no costlier to verify. */
-    size_t kF = voleith_gf8_circuit_constraint_count(cF);
+    /* The two forms have the same multiplication gates (the path mux). */
     size_t kN = voleith_gf8_circuit_constraint_count(cN);
-    size_t mF = voleith_gf8_circuit_mul_count(cF);
+    size_t kD = voleith_gf8_circuit_constraint_count(cD);
     size_t mN = voleith_gf8_circuit_mul_count(cN);
-    printf("      verify-cost: constraints frozen=%zu norm=%zu | mul "
-           "frozen=%zu norm=%zu\n",
-           kF, kN, mF, mN);
-    snprintf(name, sizeof(name),
-             "[%s d=%zu %s] norm constraint_count <= frozen", p->label, depth,
-             secret_dir ? "sec" : "pub");
-    check(name, kN <= kF);
-    snprintf(name, sizeof(name), "[%s d=%zu %s] norm mul_count <= frozen",
-             p->label, depth, secret_dir ? "sec" : "pub");
-    check(name, mN <= mF);
+    size_t mD = voleith_gf8_circuit_mul_count(cD);
+    printf("      constraints (d7 tables not counted) norm=%zu d7=%zu | mul "
+           "norm=%zu d7=%zu\n",
+           kN, kD, mN, mD);
+    snprintf(name, sizeof(name), "[%s d=%zu %s] mul_count equal", p->label,
+             depth, secret_dir ? "sec" : "pub");
+    check(name, mD == mN);
 
     /* Build each twin's own witness; both satisfy, roots agree and match
      * the software oracle. */
-    uint8_t *witF = calloc(wF > 0 ? wF : 1, 1);
     uint8_t *witN = calloc(wN > 0 ? wN : 1, 1);
-    build_path_witness(F, leaves + target * lb, lb, depth, siblings, dirs,
-                       secret_dir, witF);
-    build_path_witness(N, leaves + target * lb, lb, depth, siblings, dirs,
+    uint8_t *witD = calloc(wD > 0 ? wD : 1, 1);
+    build_path_witness(NORM, leaves + target * lb, lb, depth, siblings, dirs,
                        secret_dir, witN);
+    build_path_witness(D7, leaves + target * lb, lb, depth, siblings, dirs,
+                       secret_dir, witD);
 
-    size_t nWF = voleith_gf8_circuit_wire_count(cF);
     size_t nWN = voleith_gf8_circuit_wire_count(cN);
-    uint8_t *wvF = calloc(nWF > 0 ? nWF : 1, 1);
+    size_t nWD = voleith_gf8_circuit_wire_count(cD);
     uint8_t *wvN = calloc(nWN > 0 ? nWN : 1, 1);
+    uint8_t *wvD = calloc(nWD > 0 ? nWD : 1, 1);
 
-    int okF = voleith_gf8_circuit_eval(cF, witF, NULL, wvF);
     int okN = voleith_gf8_circuit_eval(cN, witN, NULL, wvN);
-    snprintf(name, sizeof(name), "[%s d=%zu %s] frozen satisfied", p->label,
-             depth, secret_dir ? "sec" : "pub");
-    check(name, okF == 1);
+    int okD = voleith_gf8_circuit_eval(cD, witD, NULL, wvD);
     snprintf(name, sizeof(name), "[%s d=%zu %s] norm satisfied", p->label,
              depth, secret_dir ? "sec" : "pub");
     check(name, okN == 1);
+    snprintf(name, sizeof(name), "[%s d=%zu %s] d7 satisfied", p->label, depth,
+             secret_dir ? "sec" : "pub");
+    check(name, okD == 1);
 
-    int eq_FN = 1, eq_sw = 1;
+    int eq_ND = 1, eq_sw = 1;
     for (size_t i = 0; i < W; i++) {
-        if (wvF[rootF[i]] != wvN[rootN[i]])
-            eq_FN = 0;
-        if (wvN[rootN[i]] != root_sw[i])
+        if (wvN[rootN[i]] != wvD[rootD[i]])
+            eq_ND = 0;
+        if (wvD[rootD[i]] != root_sw[i])
             eq_sw = 0;
     }
-    snprintf(name, sizeof(name), "[%s d=%zu %s] norm root == frozen root",
-             p->label, depth, secret_dir ? "sec" : "pub");
-    check(name, eq_FN);
-    snprintf(name, sizeof(name), "[%s d=%zu %s] norm root == software root",
+    snprintf(name, sizeof(name), "[%s d=%zu %s] d7 root == norm root", p->label,
+             depth, secret_dir ? "sec" : "pub");
+    check(name, eq_ND);
+    snprintf(name, sizeof(name), "[%s d=%zu %s] d7 root == software root",
              p->label, depth, secret_dir ? "sec" : "pub");
     check(name, eq_sw);
 
     /* Tamper the first inv_in byte of each witness; both must reject. */
-    if (external < wF) {
-        witF[external] ^= 0x01;
-        int bad = voleith_gf8_circuit_eval(cF, witF, NULL, wvF);
-        snprintf(name, sizeof(name), "[%s d=%zu %s] frozen tamper rejected",
-                 p->label, depth, secret_dir ? "sec" : "pub");
-        check(name, bad == 0);
-        witF[external] ^= 0x01;
-    }
     if (external < wN) {
         witN[external] ^= 0x01;
         int bad = voleith_gf8_circuit_eval(cN, witN, NULL, wvN);
@@ -359,15 +344,23 @@ run_membership(const norm_pair_t *p, size_t depth, int secret_dir)
         check(name, bad == 0);
         witN[external] ^= 0x01;
     }
+    if (external < wD) {
+        witD[external] ^= 0x01;
+        int bad = voleith_gf8_circuit_eval(cD, witD, NULL, wvD);
+        snprintf(name, sizeof(name), "[%s d=%zu %s] d7 tamper rejected",
+                 p->label, depth, secret_dir ? "sec" : "pub");
+        check(name, bad == 0);
+        witD[external] ^= 0x01;
+    }
 
-    free(wvF);
     free(wvN);
-    free(witF);
+    free(wvD);
     free(witN);
+    free(witD);
     free(siblings);
     free(leaves);
-    voleith_gf8_circuit_free(cF);
     voleith_gf8_circuit_free(cN);
+    voleith_gf8_circuit_free(cD);
 }
 
 /* ================================================================
@@ -421,10 +414,10 @@ build_indexed_tree(const voleith_node_hash_vt *h, size_t depth,
 static void
 build_indexed_circuit(voleith_gf8_circuit_t *c, const voleith_node_hash_vt *h,
                       size_t depth, int secret_dir, const uint8_t *dirs_public,
-                      gf8_wire_id *root_w)
+                      voleith_gf8_wire_id *root_w)
 {
     size_t W = h->node_bytes;
-    gf8_wire_id tgt[IDX_TARGET_BYTES], lv[IDX_TARGET_BYTES],
+    voleith_gf8_wire_id tgt[IDX_TARGET_BYTES], lv[IDX_TARGET_BYTES],
         ln[IDX_TARGET_BYTES], ni[IDX_INDEX_BYTES];
     for (size_t i = 0; i < IDX_TARGET_BYTES; i++)
         tgt[i] = voleith_gf8_add_witness(c);
@@ -435,19 +428,20 @@ build_indexed_circuit(voleith_gf8_circuit_t *c, const voleith_node_hash_vt *h,
     for (size_t i = 0; i < IDX_INDEX_BYTES; i++)
         ni[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *path_w = calloc(depth * W, sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *path_w =
+        calloc(depth * W, sizeof(voleith_gf8_wire_id));
     for (size_t i = 0; i < depth * W; i++)
         path_w[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id dir_w[MAX_DEPTH];
+    voleith_gf8_wire_id dir_w[MAX_DEPTH];
     if (secret_dir) {
         for (size_t k = 0; k < depth; k++)
             dir_w[k] = voleith_gf8_add_witness(c);
-        MUST_OK(merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
+        MUST_OK(voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
             c, h, tgt, IDX_TARGET_BYTES, lv, ln, ni, IDX_INDEX_BYTES, path_w,
             dir_w, depth, root_w));
     } else {
-        MUST_OK(merkle_vt_gf8_indexed_nonmember_circuit(
+        MUST_OK(voleith_merkle_vt_gf8_indexed_nonmember_circuit(
             c, h, tgt, IDX_TARGET_BYTES, lv, ln, ni, IDX_INDEX_BYTES, path_w,
             dirs_public, depth, root_w));
     }
@@ -494,11 +488,11 @@ build_indexed_witness(const voleith_node_hash_vt *h, size_t depth,
 }
 
 static void
-run_indexed(const norm_pair_t *p, size_t depth, int secret_dir)
+run_indexed(const form_pair_t *p, size_t depth, int secret_dir)
 {
-    const voleith_node_hash_vt *F = p->frozen;
-    const voleith_node_hash_vt *N = p->norm;
-    size_t W = F->node_bytes;
+    const voleith_node_hash_vt *NORM = p->norm;
+    const voleith_node_hash_vt *D7 = p->d7;
+    size_t W = NORM->node_bytes;
     char name[192];
 
     printf("  %-20s depth=%zu %s indexed\n", p->label, depth,
@@ -507,88 +501,76 @@ run_indexed(const norm_pair_t *p, size_t depth, int secret_dir)
     uint8_t root_sw[MAX_NODE_BYTES];
     uint8_t *siblings = calloc(depth, W);
     uint8_t dirs[MAX_DEPTH];
-    build_indexed_tree(F, depth, root_sw, siblings, dirs);
+    build_indexed_tree(NORM, depth, root_sw, siblings, dirs);
 
-    voleith_gf8_circuit_t *cF = voleith_gf8_circuit_new();
     voleith_gf8_circuit_t *cN = voleith_gf8_circuit_new();
-    gf8_wire_id rootF[MAX_NODE_BYTES], rootN[MAX_NODE_BYTES];
-    build_indexed_circuit(cF, F, depth, secret_dir, dirs, rootF);
-    build_indexed_circuit(cN, N, depth, secret_dir, dirs, rootN);
+    voleith_gf8_circuit_t *cD = voleith_gf8_circuit_new();
+    voleith_gf8_wire_id rootN[MAX_NODE_BYTES], rootD[MAX_NODE_BYTES];
+    build_indexed_circuit(cN, NORM, depth, secret_dir, dirs, rootN);
+    build_indexed_circuit(cD, D7, depth, secret_dir, dirs, rootD);
 
     /* external = target(1) + lv(1) + ln(1) + ni(1) + path + [dirs]. */
     size_t external = IDX_LEAF_DATA_BYTES + IDX_TARGET_BYTES + depth * W +
                       (secret_dir ? depth : 0);
-    size_t wF = voleith_gf8_circuit_witness_count(cF);
     size_t wN = voleith_gf8_circuit_witness_count(cN);
-    size_t invF = wF - external;
+    size_t wD = voleith_gf8_circuit_witness_count(cD);
     size_t invN = wN - external;
+    size_t invD = wD - external;
     snprintf(name, sizeof(name),
-             "[%s d=%zu %s idx] norm inv_in=%zu < frozen inv_in=%zu", p->label,
-             depth, secret_dir ? "sec" : "pub", invN, invF);
-    check(name, invN < invF);
+             "[%s d=%zu %s idx] d7 inv_in=%zu < norm inv_in=%zu", p->label,
+             depth, secret_dir ? "sec" : "pub", invD, invN);
+    check(name, invD < invN);
     snprintf(name, sizeof(name),
              "[%s d=%zu %s idx] slot ratio holds (%zu*%zu == %zu*%zu)",
-             p->label, depth, secret_dir ? "sec" : "pub", invN, p->frozen_unit,
-             invF, p->norm_unit);
-    check(name, invN * p->frozen_unit == invF * p->norm_unit);
+             p->label, depth, secret_dir ? "sec" : "pub", invD, p->norm_unit,
+             invN, p->d7_unit);
+    check(name, invD * p->norm_unit == invN * p->d7_unit);
 
-    size_t kF = voleith_gf8_circuit_constraint_count(cF);
     size_t kN = voleith_gf8_circuit_constraint_count(cN);
-    size_t mF = voleith_gf8_circuit_mul_count(cF);
+    size_t kD = voleith_gf8_circuit_constraint_count(cD);
     size_t mN = voleith_gf8_circuit_mul_count(cN);
-    printf("      verify-cost: constraints frozen=%zu norm=%zu | mul "
-           "frozen=%zu norm=%zu\n",
-           kF, kN, mF, mN);
-    snprintf(name, sizeof(name),
-             "[%s d=%zu %s idx] norm constraint_count <= frozen", p->label,
+    size_t mD = voleith_gf8_circuit_mul_count(cD);
+    printf("      constraints (d7 tables not counted) norm=%zu d7=%zu | mul "
+           "norm=%zu d7=%zu\n",
+           kN, kD, mN, mD);
+    snprintf(name, sizeof(name), "[%s d=%zu %s idx] mul_count equal", p->label,
              depth, secret_dir ? "sec" : "pub");
-    check(name, kN <= kF);
-    snprintf(name, sizeof(name), "[%s d=%zu %s idx] norm mul_count <= frozen",
-             p->label, depth, secret_dir ? "sec" : "pub");
-    check(name, mN <= mF);
+    check(name, mD == mN);
 
-    uint8_t *witF = calloc(wF > 0 ? wF : 1, 1);
     uint8_t *witN = calloc(wN > 0 ? wN : 1, 1);
-    build_indexed_witness(F, depth, siblings, dirs, secret_dir, witF);
-    build_indexed_witness(N, depth, siblings, dirs, secret_dir, witN);
+    uint8_t *witD = calloc(wD > 0 ? wD : 1, 1);
+    build_indexed_witness(NORM, depth, siblings, dirs, secret_dir, witN);
+    build_indexed_witness(D7, depth, siblings, dirs, secret_dir, witD);
 
-    size_t nWF = voleith_gf8_circuit_wire_count(cF);
     size_t nWN = voleith_gf8_circuit_wire_count(cN);
-    uint8_t *wvF = calloc(nWF > 0 ? nWF : 1, 1);
+    size_t nWD = voleith_gf8_circuit_wire_count(cD);
     uint8_t *wvN = calloc(nWN > 0 ? nWN : 1, 1);
+    uint8_t *wvD = calloc(nWD > 0 ? nWD : 1, 1);
 
-    int okF = voleith_gf8_circuit_eval(cF, witF, NULL, wvF);
     int okN = voleith_gf8_circuit_eval(cN, witN, NULL, wvN);
-    snprintf(name, sizeof(name), "[%s d=%zu %s idx] frozen satisfied", p->label,
-             depth, secret_dir ? "sec" : "pub");
-    check(name, okF == 1);
+    int okD = voleith_gf8_circuit_eval(cD, witD, NULL, wvD);
     snprintf(name, sizeof(name), "[%s d=%zu %s idx] norm satisfied", p->label,
              depth, secret_dir ? "sec" : "pub");
     check(name, okN == 1);
+    snprintf(name, sizeof(name), "[%s d=%zu %s idx] d7 satisfied", p->label,
+             depth, secret_dir ? "sec" : "pub");
+    check(name, okD == 1);
 
-    int eq_FN = 1, eq_sw = 1;
+    int eq_ND = 1, eq_sw = 1;
     for (size_t i = 0; i < W; i++) {
-        if (wvF[rootF[i]] != wvN[rootN[i]])
-            eq_FN = 0;
-        if (wvN[rootN[i]] != root_sw[i])
+        if (wvN[rootN[i]] != wvD[rootD[i]])
+            eq_ND = 0;
+        if (wvD[rootD[i]] != root_sw[i])
             eq_sw = 0;
     }
-    snprintf(name, sizeof(name), "[%s d=%zu %s idx] norm root == frozen root",
+    snprintf(name, sizeof(name), "[%s d=%zu %s idx] d7 root == norm root",
              p->label, depth, secret_dir ? "sec" : "pub");
-    check(name, eq_FN);
-    snprintf(name, sizeof(name), "[%s d=%zu %s idx] norm root == software root",
+    check(name, eq_ND);
+    snprintf(name, sizeof(name), "[%s d=%zu %s idx] d7 root == software root",
              p->label, depth, secret_dir ? "sec" : "pub");
     check(name, eq_sw);
 
     /* Tamper the first inv_in byte of each witness; both must reject. */
-    if (external < wF) {
-        witF[external] ^= 0x01;
-        int bad = voleith_gf8_circuit_eval(cF, witF, NULL, wvF);
-        snprintf(name, sizeof(name), "[%s d=%zu %s idx] frozen tamper rejected",
-                 p->label, depth, secret_dir ? "sec" : "pub");
-        check(name, bad == 0);
-        witF[external] ^= 0x01;
-    }
     if (external < wN) {
         witN[external] ^= 0x01;
         int bad = voleith_gf8_circuit_eval(cN, witN, NULL, wvN);
@@ -597,20 +579,28 @@ run_indexed(const norm_pair_t *p, size_t depth, int secret_dir)
         check(name, bad == 0);
         witN[external] ^= 0x01;
     }
+    if (external < wD) {
+        witD[external] ^= 0x01;
+        int bad = voleith_gf8_circuit_eval(cD, witD, NULL, wvD);
+        snprintf(name, sizeof(name), "[%s d=%zu %s idx] d7 tamper rejected",
+                 p->label, depth, secret_dir ? "sec" : "pub");
+        check(name, bad == 0);
+        witD[external] ^= 0x01;
+    }
 
-    free(wvF);
     free(wvN);
-    free(witF);
+    free(wvD);
     free(witN);
+    free(witD);
     free(siblings);
-    voleith_gf8_circuit_free(cF);
     voleith_gf8_circuit_free(cN);
+    voleith_gf8_circuit_free(cD);
 }
 
 int
 main(void)
 {
-    printf("=== Merkle vt norm-vs-frozen (Phase 5) ===\n");
+    printf("=== Merkle vt d7-vs-norm (Phase 5) ===\n");
 
     for (size_t i = 0; i < N_PAIRS; i++) {
         for (size_t d = 0; d < N_DEPTHS; d++) {

@@ -3,38 +3,25 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * test_rs_opener_v3_gf8.c - R1: the V5 designated opener under the FAEST v3 CRT
- * prover, best-v2 vs best-v3.
+ * prover.
  *
- * rs_gf8 already dispatches v2/v3 by params->vole_kind (voleith_gf8_prove_v2 is
- * the length-validated API revision, NOT FAEST v2: it forwards to the
- * dispatching voleith_gf8_prove).  So R1 is validation, not routing.  This test
- * signs + verifies a full opener signature in each family's BEST configuration
- * and records the proof sizes:
- *   - v2: the norm node hash (the smallest v2-compatible S-box; the value-form
- *     norm family is rejected under v3);
- *   - v3: the degree-7 (d7) node hash (the smallest, zero-form, v3-only S-box).
- *
- * Why best-vs-best is the fair comparison here: the opener's syndrome assert
- * pins the circuit degree at idx_bits (d=15 at lambda128, d=17 at lambda256) in
- * BOTH families (voleith_gf8_assert_syndrome raises max_qs_degree to idx_bits),
- * so moving norm->d7 does NOT raise the degree - it only shrinks the witness.
- * There is thus no "degree-increase penalty" on the v2 side that v3 has to beat;
- * the comparison isolates the d7 witness reduction against v3's format overhead
- * at that fixed degree (measured separately: v3 ~ -1 KB at lambda128,
- * ~ +12 KB at lambda256 for the same circuit).  Size is RECORDED, not asserted:
- * whether v3 nets smaller at lambda256 depends on whether the Grostl-d7 witness
- * cut exceeds that +12 KB.
+ * rs_gf8 dispatches by params->vole_kind.  The opener's syndrome and less-than
+ * constraints put the circuit at degree idx_bits or above (d=15 at lambda128,
+ * d=17 at lambda256), which a v2 set does not prove (test_v2_degree_limit), so
+ * the opener runs on v3 sets only.  This test signs + verifies a full opener
+ * signature with the degree-7 (d7) node hash and records the proof sizes, and
+ * checks that the same signature and the same signing inputs are refused on the
+ * matching v2 set.  The opener KDF/OTP hash has one form, degree 7.
  *
  * Security-level pairing: the opener set carries its OWN lambda (QC-MDPC
- * strength), independent of the proof soundness lambda (em_128f vs em_256f); a
- * coherent config matches them, so the 128-bit opener runs under em_128f* and
- * the 256-bit opener under em_256f*.  Slow (full opener proofs; lambda256 is
- * minutes each, and the d7-OTP section adds a second lambda256 proof in a later
- * batch, so expect two lambda256 proofs in series).
+ * strength), independent of the proof soundness lambda; a coherent config
+ * matches them, so the 128-bit opener runs under em_128f_v3 and the 256-bit
+ * opener under em_256f_v3.  Slow (full opener proofs; the lambda256 one takes
+ * minutes).
  *
- * Also times single-threaded voleith_rs_sign vs pooled voleith_rs_sign_ex
- * (opts=NULL, physical cores) at lambda128: the prover is single-threaded by
- * default, so the pool is the primary lever for sub-second opener signing.
+ * Also times voleith_rs_sign single-threaded (opts NULL) against a worker
+ * pool at lambda128: the prover is single-threaded by default, so the pool is
+ * the primary lever for sub-second opener signing.
  */
 
 /*
@@ -58,8 +45,8 @@
 
 /*
  * VOLEITH_TEST_THREADS is defined by the build only when VOLEITH_THREADS is on
- * (the same switch that lets ichor link pthreads).  With it, the four
- * independent size-comparison proofs run concurrently, one worker thread each,
+ * (the same switch that lets ichor link pthreads).  With it, the two
+ * independent proofs run concurrently, one worker thread each,
  * and check() guards the shared tally with a mutex; without it (the serial,
  * pthread-free build) the proofs run inline and the guard is a no-op.
  */
@@ -105,21 +92,21 @@ check(const char *name, int cond)
  * Build a 4-member opener ring (leaf = OWF(sk || id) via `vt`), seal member 0,
  * sign + verify under `params`.  On success writes the proof length to
  * *len_out.  Widths derive from the opener set (key_bytes = lambda/8) and the
- * node hash (node_bytes).  `tag` labels the checks.  otp_d7 sets
- * cfg.opener_otp_d7 (0 frozen OTP/KDF, 1 the v3 degree-7 twin).  pool_nthreads
- * == 0 signs via the single-threaded voleith_rs_sign; pool_nthreads > 0 signs
- * via the pooled voleith_rs_sign_ex with that fixed worker count (so the test's
- * core footprint is bounded and matches its CTest PROCESSORS declaration).  The
+ * node hash (node_bytes).  `tag` labels the checks.  pool_nthreads
+ * == 0 signs single-threaded (opts NULL); pool_nthreads > 0 signs with a pool
+ * of that fixed worker count (so the test's core footprint is bounded and
+ * matches its CTest PROCESSORS declaration).  The
  * sign wall-time is written to *ms_out when non-NULL.  Asserts the proof signs
- * and verifies, and returns 0 on success.  When sig_out != NULL the signature
+ * and verifies, that verifying it and signing the same inputs on the v2 set of
+ * the same level both fail, and returns 0 on success.  When sig_out != NULL the signature
  * is transferred to it (caller frees) instead of freed here, so the caller can
  * compare proof bytes across worker counts.
  */
 static int
 opener_prove(const char *tag, voleith_rs_opener_argus_set_t set,
              const voleith_node_hash_vt *vt, const voleith_params_t *params,
-             int otp_d7, size_t *len_out, unsigned int pool_nthreads,
-             double *ms_out, voleith_rs_sig_t *sig_out)
+             size_t *len_out, unsigned int pool_nthreads, double *ms_out,
+             voleith_rs_sig_t *sig_out)
 {
     const voleith_rs_opener_argus_params_t *op =
         voleith_rs_opener_argus_params(set);
@@ -178,7 +165,6 @@ opener_prove(const char *tag, voleith_rs_opener_argus_set_t set,
     cfg.opener_set = set;
     cfg.opener_pk = M;
     cfg.opener_pk_bytes = Mlen;
-    cfg.opener_otp_d7 = otp_d7;
 
     if (voleith_rs_opener_seal(&cfg, rnd, kb, ids, kb, support, s, tagb) != 0) {
         check("opener seal", 0);
@@ -222,11 +208,11 @@ opener_prove(const char *tag, voleith_rs_opener_argus_set_t set,
         if (pool_nthreads > 0u) {
             voleith_threading_opts_t opts = {pool_nthreads, NULL};
 
-            signed_ok = voleith_rs_sign_ex(&sig, &cfg, params, sks, NULL, &path,
-                                           &pub, m, m_len, &opts) == 0;
+            signed_ok = voleith_rs_sign(&sig, &cfg, params, sks, NULL, &path,
+                                        &pub, m, m_len, &opts, NULL) == 0;
         } else {
             signed_ok = voleith_rs_sign(&sig, &cfg, params, sks, NULL, &path,
-                                        &pub, m, m_len) == 0;
+                                        &pub, m, m_len, NULL, NULL) == 0;
         }
         if (ms_out != NULL)
             *ms_out = now_ms() - t0;
@@ -235,7 +221,25 @@ opener_prove(const char *tag, voleith_rs_opener_argus_set_t set,
     check(nm, signed_ok);
     if (signed_ok) {
         snprintf(nm, sizeof(nm), "%s: verify accepts", tag);
-        check(nm, voleith_rs_verify(&sig, &cfg, params, &pub, m, m_len) == 0);
+        check(nm,
+              voleith_rs_verify(&sig, &cfg, params, &pub, m, m_len, NULL) == 0);
+
+        /* The opener is v3-only: the v2 set of the same level refuses the
+         * signature at verify and the same inputs at sign. */
+        {
+            const voleith_params_t *v2 = (params == &voleith_params_em_256f_v3)
+                                             ? &voleith_params_em_256f
+                                             : &voleith_params_em_128f;
+            voleith_rs_sig_t sig_v2 = {NULL, 0};
+
+            snprintf(nm, sizeof(nm), "%s: verify on the v2 set rejected", tag);
+            check(nm, voleith_rs_verify(&sig, &cfg, v2, &pub, m, m_len, NULL) ==
+                          -1);
+            snprintf(nm, sizeof(nm), "%s: sign on the v2 set rejected", tag);
+            check(nm, voleith_rs_sign(&sig_v2, &cfg, v2, sks, NULL, &path, &pub,
+                                      m, m_len, NULL, NULL) == -1);
+            voleith_rs_sig_free(&sig_v2);
+        }
         if (len_out != NULL)
             *len_out = sig.len;
         if (sig_out != NULL) {
@@ -262,8 +266,8 @@ done:
 }
 
 /*
- * One size-comparison proof, run on its own worker thread.  The four proofs
- * (two lambda levels x {v2 norm, v3 d7}) are mutually independent (disjoint
+ * One proof, run on its own worker thread.  The proofs of a batch (one per
+ * lambda level) are mutually independent (disjoint
  * buffers, read-only const params / CRT tables), so they run concurrently; each
  * proof itself stays single-threaded.  Wall time is then the single longest
  * proof (the lambda256 one), not the serial sum, without depending on how well
@@ -275,7 +279,6 @@ typedef struct {
     voleith_rs_opener_argus_set_t set;
     const voleith_node_hash_vt *vt;
     const voleith_params_t *params;
-    int otp_d7;
     size_t len;
     int ok;
 } proof_job_t;
@@ -285,8 +288,8 @@ proof_worker(void *arg)
 {
     proof_job_t *j = arg;
 
-    j->ok = opener_prove(j->tag, j->set, j->vt, j->params, j->otp_d7, &j->len,
-                         0u, NULL, NULL) == 0;
+    j->ok = opener_prove(j->tag, j->set, j->vt, j->params, &j->len, 0u, NULL,
+                         NULL) == 0;
     return NULL;
 }
 
@@ -321,47 +324,6 @@ run_jobs(proof_job_t *jobs, unsigned int n)
 #endif
 }
 
-/*
- * Compute the cfg-fingerprint of a minimal opener config for `set` at the given
- * opener_otp_d7, into fp.  The membership vt / depths are fixed and irrelevant
- * to the OTP selector; only opener_otp_d7 varies between calls, so a difference
- * in fp isolates the selector's fingerprint binding.  Returns 0 on success.
- */
-static int
-otp_fingerprint(voleith_rs_opener_argus_set_t set, int otp_d7,
-                uint8_t fp[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES])
-{
-    const voleith_rs_opener_argus_params_t *op =
-        voleith_rs_opener_argus_params(set);
-    voleith_rs_config_t cfg;
-    size_t Mlen, i;
-    uint8_t *M;
-    int rc;
-
-    if (op == NULL)
-        return -1;
-    Mlen = (size_t)(op->n0 - 1u) * op->block_bytes;
-    M = malloc(Mlen ? Mlen : 1u);
-    if (M == NULL)
-        return -1;
-    for (i = 0; i < Mlen; i++)
-        M[i] = (uint8_t)(0x9eu * (unsigned)i + 0x37u);
-
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_hirose_norm;
-    cfg.membership.sk_bytes = op->key_bytes;
-    cfg.membership.depth_m = DEPTH_M;
-    cfg.enable_opener = 1;
-    cfg.opener_set = set;
-    cfg.opener_pk = M;
-    cfg.opener_pk_bytes = Mlen;
-    cfg.opener_otp_d7 = otp_d7;
-
-    rc = voleith_rs_config_fingerprint(&cfg, fp);
-    free(M);
-    return rc;
-}
-
 int
 main(void)
 {
@@ -369,122 +331,37 @@ main(void)
      * NODE HASH = the membership tree hash (cfg.membership.tree_hash), chosen
      * for the level's collision resistance: lambda128 -> Hirose (32B, 2^128 CR;
      * AES-DM's ~2^64 CR is inadequate), lambda256 -> Grostl-512 (64B, 2^256 CR;
-     * the only 256-bit-CR node hash).  v2 uses the norm twin, v3 the d7 twin.
+     * the only 256-bit-CR node hash).  v3 uses the d7 twin.
      *
-     * OTP HASH = the opener KDF (support -> OTP key).  These four jobs pin it to
-     * the FROZEN twin (cfg.opener_otp_d7 == 0: aes128_gf8_circuit at lambda128,
-     * grostl256_gf8_nodeN_circuit at lambda256) in BOTH families, so the v2-vs-v3
-     * delta here isolates the d7 MEMBERSHIP tree saving.  The separate "d7 OTP"
-     * section below flips cfg.opener_otp_d7 on and measures the additional
-     * OTP-hash saving against these frozen-OTP v3 proofs.
+     * OTP HASH = the opener KDF (support -> OTP key): AES-DM at lambda128,
+     * Grostl-256 at lambda256, both on the degree-7 S-box form (the only one).
      */
-    proof_job_t jobs[4] = {
-        {"lambda128 v2 (norm Hirose/em_128f)",
-         VOLEITH_RS_OPENER_ARGUS_SET_128_5, &voleith_node_hash_hirose_norm,
-         &voleith_params_em_128f, 0, 0u, 0},
+    proof_job_t jobs[2] = {
         {"lambda128 v3 (d7 Hirose/em_128f_v3)",
          VOLEITH_RS_OPENER_ARGUS_SET_128_5, &voleith_node_hash_hirose_d7,
-         &voleith_params_em_128f_v3, 0, 0u, 0},
-        {"lambda256 v2 (norm Grostl-512/em_256f)",
-         VOLEITH_RS_OPENER_ARGUS_SET_256_5,
-         &voleith_node_hash_grostl512_fixed_norm, &voleith_params_em_256f, 0,
-         0u, 0},
+         &voleith_params_em_128f_v3, 0u, 0},
         {"lambda256 v3 (d7 Grostl-512/em_256f_v3)",
          VOLEITH_RS_OPENER_ARGUS_SET_256_5,
-         &voleith_node_hash_grostl512_fixed_d7, &voleith_params_em_256f_v3, 0,
-         0u, 0},
+         &voleith_node_hash_grostl512_fixed_d7, &voleith_params_em_256f_v3, 0u,
+         0},
     };
 
-    printf(
-        "test_rs_opener_v3_gf8 (R1: designated opener, best v2 vs best v3)\n");
+    printf("test_rs_opener_v3_gf8 (R1: designated opener on v3 sets)\n");
 
-    run_jobs(jobs,
-             4u); /* Option A: the four independent proofs concurrently. */
+    run_jobs(jobs, 2u); /* the two independent proofs concurrently. */
 
-    /* Size comparison per lambda level, printed in deterministic order. */
-    if (jobs[0].ok && jobs[1].ok)
-        printf("-- lambda128 opener (set 128_5): norm Hirose/em_128f vs "
-               "d7 Hirose/em_128f_v3 --\n"
-               "   best v2 (norm) %zu bytes | best v3 (d7) %zu bytes | "
-               "v3 - v2 = %+ld\n",
-               jobs[0].len, jobs[1].len, (long)jobs[1].len - (long)jobs[0].len);
-    if (jobs[2].ok && jobs[3].ok)
-        printf("-- lambda256 opener (set 256_5): norm Grostl-512/em_256f vs "
-               "d7 Grostl-512/em_256f_v3 --\n"
-               "   best v2 (norm) %zu bytes | best v3 (d7) %zu bytes | "
-               "v3 - v2 = %+ld\n",
-               jobs[2].len, jobs[3].len, (long)jobs[3].len - (long)jobs[2].len);
-
-    /*
-     * d7 OTP (cfg.opener_otp_d7 = 1): the opener KDF/OTP hash on its degree-7
-     * twin.  d7 proves under v2 or v3, but the smaller witness only translates
-     * into a smaller PROOF under v3, so these two positives run under em_*_v3
-     * (membership d7 too, the fully-d7 config) and must come out SMALLER than
-     * the frozen-OTP v3 proofs above (jobs[1], jobs[3]).  Both run concurrently
-     * (<= 2 cores, within the PROCESSORS 4 budget); the lambda256 one dominates
-     * the wall time.
-     */
-    {
-        proof_job_t d7jobs[2] = {
-            {"lambda128 d7 OTP (d7 Hirose/em_128f_v3)",
-             VOLEITH_RS_OPENER_ARGUS_SET_128_5, &voleith_node_hash_hirose_d7,
-             &voleith_params_em_128f_v3, 1, 0u, 0},
-            {"lambda256 d7 OTP (d7 Grostl-512/em_256f_v3)",
-             VOLEITH_RS_OPENER_ARGUS_SET_256_5,
-             &voleith_node_hash_grostl512_fixed_d7, &voleith_params_em_256f_v3,
-             1, 0u, 0},
-        };
-
-        run_jobs(d7jobs, 2u);
-
-        if (jobs[1].ok && d7jobs[0].ok)
-            printf("-- lambda128 OTP (set 128_5, em_128f_v3): frozen %zu bytes "
-                   "vs d7 %zu bytes | d7 - frozen = %+ld --\n",
-                   jobs[1].len, d7jobs[0].len,
-                   (long)d7jobs[0].len - (long)jobs[1].len);
-        if (jobs[3].ok && d7jobs[1].ok)
-            printf("-- lambda256 OTP (set 256_5, em_256f_v3): frozen %zu bytes "
-                   "vs d7 %zu bytes | d7 - frozen = %+ld --\n",
-                   jobs[3].len, d7jobs[1].len,
-                   (long)d7jobs[1].len - (long)jobs[3].len);
-
-        if (jobs[1].ok && d7jobs[0].ok)
-            check("lambda128 d7 OTP proof smaller than frozen OTP",
-                  d7jobs[0].len < jobs[1].len);
-        if (jobs[3].ok && d7jobs[1].ok)
-            check("lambda256 d7 OTP proof smaller than frozen OTP",
-                  d7jobs[1].len < jobs[3].len);
-    }
-
-    /* OTP selector cfg-fingerprint binding (no proving, both levels): the d7
-     * fingerprint must differ from the frozen one, and the frozen fingerprint
-     * must be reproducible (unchanged by the selector being off). */
-    {
-        uint8_t fp0a[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
-        uint8_t fp0b[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
-        uint8_t fp1[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
-
-        if (otp_fingerprint(VOLEITH_RS_OPENER_ARGUS_SET_128_5, 0, fp0a) == 0 &&
-            otp_fingerprint(VOLEITH_RS_OPENER_ARGUS_SET_128_5, 0, fp0b) == 0 &&
-            otp_fingerprint(VOLEITH_RS_OPENER_ARGUS_SET_128_5, 1, fp1) == 0) {
-            check("fp 128_5: frozen OTP deterministic",
-                  memcmp(fp0a, fp0b, sizeof(fp0a)) == 0);
-            check("fp 128_5: d7 OTP differs from frozen",
-                  memcmp(fp0a, fp1, sizeof(fp0a)) != 0);
-        } else {
-            check("fp 128_5: fingerprint computed", 0);
-        }
-        if (otp_fingerprint(VOLEITH_RS_OPENER_ARGUS_SET_256_5, 0, fp0a) == 0 &&
-            otp_fingerprint(VOLEITH_RS_OPENER_ARGUS_SET_256_5, 1, fp1) == 0)
-            check("fp 256_5: d7 OTP differs from frozen",
-                  memcmp(fp0a, fp1, sizeof(fp0a)) != 0);
-        else
-            check("fp 256_5: fingerprint computed", 0);
-    }
+    if (jobs[0].ok)
+        printf("-- lambda128 opener (set 128_5), d7 Hirose/em_128f_v3: %zu "
+               "bytes --\n",
+               jobs[0].len);
+    if (jobs[1].ok)
+        printf("-- lambda256 opener (set 256_5), d7 Grostl-512/em_256f_v3: "
+               "%zu bytes --\n",
+               jobs[1].len);
 
     /*
      * Threading A/B at lambda128 (d7 Hirose under em_128f_v3): single-threaded
-     * voleith_rs_sign vs pooled voleith_rs_sign_ex.  Runs after the concurrent
+     * voleith_rs_sign vs the same call with a pool.  Runs after the concurrent
      * block has joined, so the whole test never exceeds its CTest PROCESSORS
      * budget (4): the pool is capped to 4 workers.  The proof bytes must be
      * byte-identical (the pool, incl. the threaded syndrome accumulate, is
@@ -500,10 +377,10 @@ main(void)
         printf("-- threading A/B (lambda128, d7 Hirose, em_128f_v3) --\n");
         opener_prove("single-thread", VOLEITH_RS_OPENER_ARGUS_SET_128_5,
                      &voleith_node_hash_hirose_d7, &voleith_params_em_128f_v3,
-                     0, &len, 0u, &ms_single, &sig_single);
+                     &len, 0u, &ms_single, &sig_single);
         opener_prove("pooled (4 workers)", VOLEITH_RS_OPENER_ARGUS_SET_128_5,
                      &voleith_node_hash_hirose_d7, &voleith_params_em_128f_v3,
-                     0, &len, 4u, &ms_pool, &sig_pool);
+                     &len, 4u, &ms_pool, &sig_pool);
         printf("   sign wall: single %.1f ms | pooled %.1f ms | speedup "
                "%.2fx\n",
                ms_single, ms_pool, ms_pool > 0.0 ? ms_single / ms_pool : 0.0);

@@ -11,8 +11,8 @@
  * (vole_kind == VOLEITH_VOLE_V3_CRT) commit / reconstruct path uses it to
  * fetch the moduli + assembled tables for a param set, keeping BAVC, VOLE and
  * CRT on the same tau: a v3 params struct carries the v3 tau (e.g. 17 for
- * EM-128f), params_to_id maps it to the id, and this selects the matching CRT
- * tables (also built at that tau).
+ * EM-128f), voleith_params_set_id maps it to the id, and this selects the
+ * matching CRT tables (also built at that tau).
  */
 
 #ifndef VOLEITH_PROOF_CRT_PARAMS_H
@@ -34,5 +34,24 @@ vcrt_set_t voleith_param_set_to_vcrt(voleith_param_set_id_t id);
  * the id is out of range.
  */
 const vcrt_paramvole_t *voleith_paramvole_for_id(voleith_param_set_id_t id);
+
+/*
+ * N4 (SEC-8): the largest consistency-hash input length ell' the v3 proof
+ * may use at a given w_grind (the VOLEITH_V3_MAX_HASH_ROWS_W* values, see
+ * proof.h).  Returns 0 for a w_grind with no derived limit, which the check
+ * below treats as "reject": only 6, 7 and 8 occur in the CRT tables.
+ */
+size_t voleith_crt_max_hash_rows(unsigned int w_grind);
+
+/*
+ * N4 (SEC-8): 0 if a v3 proof with `ell` committed elements of `elem_bits`
+ * bits each (prefix included) and QuickSilver degree `dzk` is within the
+ * limit, i.e. ell * elem_bits + dzk - 1 <= voleith_crt_max_hash_rows(w),
+ * with w read from the CRT tables in force; -1 otherwise.  Called by the
+ * three v3 commit paths and the three v3 reconstruct paths before any
+ * allocation sized by ell.  Does not overflow for any ell.
+ */
+int voleith_crt_length_check(const vcrt_paramvole_t *pv, size_t ell,
+                             unsigned int elem_bits, unsigned int dzk);
 
 #endif /* VOLEITH_PROOF_CRT_PARAMS_H */

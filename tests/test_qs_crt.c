@@ -58,15 +58,15 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     gf2x_t ga, gb, gm, gr;
     unsigned int k;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
-    gf2x_zero(&gm);
-    gf2x_setbit(&gm, lambda);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_zero(&gm);
+    voleith_gf2x_setbit(&gm, lambda);
     for (k = 0; k < 12u; k++)
         if ((red >> k) & 1u)
-            gf2x_setbit(&gm, k);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+            voleith_gf2x_setbit(&gm, k);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 static void
@@ -86,11 +86,11 @@ run(unsigned int lambda)
 
     /* Circuit: wa, wb witnesses; wc instance; assert (wa AND wb) == wc. */
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id wa = voleith_circuit_add_witness(c);
-    wire_id wb = voleith_circuit_add_witness(c);
-    wire_id wc = voleith_circuit_add_instance(c);
-    wire_id wand = voleith_circuit_add_and(c, wa, wb);
-    wire_id diff = voleith_circuit_add_xor(c, wand, wc);
+    voleith_wire_id wa = voleith_circuit_add_witness(c);
+    voleith_wire_id wb = voleith_circuit_add_witness(c);
+    voleith_wire_id wc = voleith_circuit_add_instance(c);
+    voleith_wire_id wand = voleith_circuit_add_and(c, wa, wb);
+    voleith_wire_id diff = voleith_circuit_add_xor(c, wand, wc);
     unsigned int a_bit = 1, b_bit = 1;
 
     size_t ell = voleith_qs_ell(c);

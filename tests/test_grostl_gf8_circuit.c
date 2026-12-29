@@ -2,15 +2,15 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_grostl_gf8_circuit.c - Tests for circuits/grostl_gf8_circuit.
+ * test_grostl_gf8_circuit.c - Tests for circuits/grostl_norm_gf8_circuit.
+ * The d7 circuit has its own file, test_grostl_d7_gf8_circuit.c.
  *
  * Validates:
- *   - Mul-gate count and witness-byte count match the design doc.
+ *   - Mul-gate count and witness-byte count.
  *   - Witness builder + circuit-evaluation produces digests
  *     byte-identical to the NIST-KAT-validated software path in
  *     core/grostl.c.
- *   - All circuit constraints (the assert_product checks inside
- *     each aes_gf8_sbox) are satisfied by the constructed witness.
+ *   - All circuit constraints are satisfied by the constructed witness.
  *
  * Spot-checks at four message shapes (empty, sub-block, exact one
  * block, exact two blocks) for Grøstl-256, plus the analogous
@@ -18,7 +18,6 @@
  * core/grostl.c.
  */
 
-#include "../circuits/grostl_gf8_circuit.h"
 #include "../circuits/grostl_norm_gf8_circuit.h"
 #include "../core/grostl.h"
 #include "../proof/gf8_circuit.h"
@@ -28,21 +27,20 @@
 #include <string.h>
 
 /*
- * Golden fingerprints of the norm S-box Grostl circuits (new twins).  Capture
- * once from a build of this commit: run the test, copy the bytes printed under
- * the matching "... norm circuit fingerprint:" line, and replace the
- * placeholder.  Until pinned, the all-zero placeholder prints a NOTE and the
- * golden assert is skipped.
+ * Golden fingerprints of the norm S-box Grostl circuits.  To re-pin: run
+ * the test, copy the bytes printed under the matching "... norm circuit
+ * fingerprint:" line, and replace the list.  An all-zero list prints a NOTE
+ * and the golden assert is skipped.
  */
 #ifndef GROSTL256_NORM_GF8_FP_GOLDEN_BYTES
 #define GROSTL256_NORM_GF8_FP_GOLDEN_BYTES                                     \
-    0x4c, 0x32, 0x77, 0x81, 0xd8, 0xa1, 0xe9, 0x63, 0x68, 0xf5, 0xc0, 0x25,    \
-        0x33, 0x4c, 0x06, 0xd8
+    0xbf, 0x89, 0x47, 0x3f, 0xbf, 0x3e, 0x25, 0xba, 0x39, 0x26, 0xcb, 0x04,    \
+        0xc4, 0x96, 0xdb, 0xfa
 #endif
 #ifndef GROSTL512_NORM_GF8_FP_GOLDEN_BYTES
 #define GROSTL512_NORM_GF8_FP_GOLDEN_BYTES                                     \
-    0x18, 0x61, 0x14, 0xe2, 0x11, 0xe2, 0xfe, 0x76, 0x3f, 0x17, 0x3d, 0xbd,    \
-        0x93, 0xd0, 0x71, 0xf7
+    0xde, 0x17, 0x98, 0x32, 0xcf, 0x67, 0x84, 0x5a, 0xbb, 0x8b, 0x40, 0xd2,    \
+        0x77, 0x4c, 0xcb, 0x49
 #endif
 
 static int tests_run = 0;
@@ -93,64 +91,51 @@ fill_random(uint8_t *buf, size_t n)
  * Helpers: build, build-witness, evaluate.
  * ================================================================ */
 
-/* Build a Grøstl-256 circuit hashing `msg_bytes` of caller-witness
- * message data; return the circuit and the 32 output wire IDs. */
+/* Build a Grøstl-256 (or -512) norm circuit hashing `msg_bytes` of
+ * caller-witness message data; return the circuit and the output wire
+ * IDs.  The eval helpers return 1 when the witness satisfies the circuit
+ * and 0 otherwise. */
 static voleith_gf8_circuit_t *
-build_grostl256_circuit(size_t msg_bytes, gf8_wire_id out[32])
+build_grostl256_circuit(size_t msg_bytes, voleith_gf8_wire_id out[32])
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *msg_wires =
+    voleith_gf8_wire_id *msg_wires =
         (msg_bytes > 0) ? malloc(msg_bytes * sizeof(*msg_wires)) : NULL;
     for (size_t i = 0; i < msg_bytes; i++)
         msg_wires[i] = voleith_gf8_add_witness(c);
-    grostl256_gf8_circuit(c, msg_wires, msg_bytes, out);
+    voleith_grostl256_norm_gf8_circuit(c, msg_wires, msg_bytes, out);
     free(msg_wires);
     return c;
 }
 
 static voleith_gf8_circuit_t *
-build_grostl512_circuit(size_t msg_bytes, gf8_wire_id out[64])
+build_grostl512_circuit(size_t msg_bytes, voleith_gf8_wire_id out[64])
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *msg_wires =
+    voleith_gf8_wire_id *msg_wires =
         (msg_bytes > 0) ? malloc(msg_bytes * sizeof(*msg_wires)) : NULL;
     for (size_t i = 0; i < msg_bytes; i++)
         msg_wires[i] = voleith_gf8_add_witness(c);
-    grostl512_gf8_circuit(c, msg_wires, msg_bytes, out);
+    voleith_grostl512_norm_gf8_circuit(c, msg_wires, msg_bytes, out);
     free(msg_wires);
     return c;
 }
 
-/* Evaluate a Grøstl-256 circuit, returning the 32 output bytes and
- * a constraint-satisfaction flag.  Returns 1 on success, 0 on
- * constraint failure, -1 on alloc error. */
 static int
 eval_grostl256(const uint8_t *msg, size_t msg_bytes, uint8_t md[32])
 {
-    gf8_wire_id out[32];
+    voleith_gf8_wire_id out[32];
     voleith_gf8_circuit_t *c = build_grostl256_circuit(msg_bytes, out);
-    if (!c)
-        return -1;
-
-    size_t wbytes = grostl256_gf8_witness_bytes(msg_bytes);
+    size_t wbytes = voleith_grostl256_norm_gf8_witness_bytes(msg_bytes);
     uint8_t *witness = malloc(wbytes);
-    if (!witness) {
-        voleith_gf8_circuit_free(c);
-        return -1;
-    }
-    grostl256_gf8_build_witness(msg, msg_bytes, witness);
+    voleith_grostl256_norm_gf8_build_witness(msg, msg_bytes, witness);
 
     size_t n_wires = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n_wires, 1);
-    if (!vals) {
-        free(witness);
-        voleith_gf8_circuit_free(c);
-        return -1;
-    }
-    int ok = voleith_gf8_circuit_eval(c, witness, NULL, vals);
-
-    for (int i = 0; i < 32; i++)
-        md[i] = vals[out[i]];
+    int ok = vals && voleith_gf8_circuit_eval(c, witness, NULL, vals) == 1;
+    if (ok)
+        for (int i = 0; i < 32; i++)
+            md[i] = vals[out[i]];
 
     free(vals);
     free(witness);
@@ -161,30 +146,18 @@ eval_grostl256(const uint8_t *msg, size_t msg_bytes, uint8_t md[32])
 static int
 eval_grostl512(const uint8_t *msg, size_t msg_bytes, uint8_t md[64])
 {
-    gf8_wire_id out[64];
+    voleith_gf8_wire_id out[64];
     voleith_gf8_circuit_t *c = build_grostl512_circuit(msg_bytes, out);
-    if (!c)
-        return -1;
-
-    size_t wbytes = grostl512_gf8_witness_bytes(msg_bytes);
+    size_t wbytes = voleith_grostl512_norm_gf8_witness_bytes(msg_bytes);
     uint8_t *witness = malloc(wbytes);
-    if (!witness) {
-        voleith_gf8_circuit_free(c);
-        return -1;
-    }
-    grostl512_gf8_build_witness(msg, msg_bytes, witness);
+    voleith_grostl512_norm_gf8_build_witness(msg, msg_bytes, witness);
 
     size_t n_wires = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n_wires, 1);
-    if (!vals) {
-        free(witness);
-        voleith_gf8_circuit_free(c);
-        return -1;
-    }
-    int ok = voleith_gf8_circuit_eval(c, witness, NULL, vals);
-
-    for (int i = 0; i < 64; i++)
-        md[i] = vals[out[i]];
+    int ok = vals && voleith_gf8_circuit_eval(c, witness, NULL, vals) == 1;
+    if (ok)
+        for (int i = 0; i < 64; i++)
+            md[i] = vals[out[i]];
 
     free(vals);
     free(witness);
@@ -193,14 +166,14 @@ eval_grostl512(const uint8_t *msg, size_t msg_bytes, uint8_t md[64])
 }
 
 /* ================================================================
- * S-box / VOLE-slot count and witness-byte count tests.
+ * VOLE-slot count and witness-byte count tests.
  *
- * Grøstl's S-box gadget (via aes_gf8_sbox) uses Proposition 6.4:
- * one add_witness for inv_in plus two assert_product constraints -
- * no add_mul calls.  So voleith_gf8_circuit_mul_count() is 0; the
- * S-box slot count lives in the witness count.  voleith_gf8_qs_ell()
- * = n_witness + n_mul reports the formal proof-system "ell"; for
- * Grøstl that's just n_witness (= msg_bytes + n_sboxes).
+ * The norm data path has no add_mul calls, so
+ * voleith_gf8_circuit_mul_count() is 0 and the cost lives in the witness
+ * count.  voleith_gf8_qs_ell() = n_witness + n_mul reports the formal
+ * proof-system "ell"; for Grøstl that is just n_witness (= msg_bytes +
+ * the slots the circuit adds).  The circuit adds 960 slots per block and
+ * 480 for the output transform (Grøstl-256), 2688 and 1344 (Grøstl-512).
  * ================================================================ */
 
 static void
@@ -223,26 +196,26 @@ test_sbox_count_grostl256(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char name[80];
         snprintf(name, sizeof(name),
-                 "Grøstl-256 S-box count: msg=%zuB -> %zu blocks",
+                 "Grøstl-256 slot count: msg=%zuB -> %zu blocks",
                  cases[i].msg_bytes, cases[i].expected_n_blocks);
         TEST(name);
 
-        gf8_wire_id out[32];
+        voleith_gf8_wire_id out[32];
         voleith_gf8_circuit_t *c =
             build_grostl256_circuit(cases[i].msg_bytes, out);
 
-        /* S-box gadget has no add_mul calls; n_mul must be 0. */
+        /* No add_mul calls; n_mul must be 0. */
         size_t mul = voleith_gf8_circuit_mul_count(c);
-        /* S-box count = total witness wires minus the msg wires the
+        /* Slot count = total witness wires minus the msg wires the
          * caller declared up front. */
         size_t n_sboxes =
             voleith_gf8_circuit_witness_count(c) - cases[i].msg_bytes;
-        size_t expected = cases[i].expected_n_blocks * 1280u + 640u;
+        size_t expected = cases[i].expected_n_blocks * 960u + 480u;
 
         if (mul == 0 && n_sboxes == expected) {
             PASS();
         } else {
-            printf("FAIL: n_mul=%zu n_sboxes=%zu expected sboxes=%zu\n", mul,
+            printf("FAIL: n_mul=%zu n_slots=%zu expected slots=%zu\n", mul,
                    n_sboxes, expected);
         }
 
@@ -267,23 +240,23 @@ test_sbox_count_grostl512(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         char name[80];
         snprintf(name, sizeof(name),
-                 "Grøstl-512 S-box count: msg=%zuB -> %zu blocks",
+                 "Grøstl-512 slot count: msg=%zuB -> %zu blocks",
                  cases[i].msg_bytes, cases[i].expected_n_blocks);
         TEST(name);
 
-        gf8_wire_id out[64];
+        voleith_gf8_wire_id out[64];
         voleith_gf8_circuit_t *c =
             build_grostl512_circuit(cases[i].msg_bytes, out);
 
         size_t mul = voleith_gf8_circuit_mul_count(c);
         size_t n_sboxes =
             voleith_gf8_circuit_witness_count(c) - cases[i].msg_bytes;
-        size_t expected = cases[i].expected_n_blocks * 3584u + 1792u;
+        size_t expected = cases[i].expected_n_blocks * 2688u + 1344u;
 
         if (mul == 0 && n_sboxes == expected) {
             PASS();
         } else {
-            printf("FAIL: n_mul=%zu n_sboxes=%zu expected sboxes=%zu\n", mul,
+            printf("FAIL: n_mul=%zu n_slots=%zu expected slots=%zu\n", mul,
                    n_sboxes, expected);
         }
 
@@ -295,9 +268,9 @@ static void
 test_witness_bytes(void)
 {
     /* witness_bytes(msg) must equal the total number of witness wires
-     * the prover commits to: msg_bytes (caller-declared) + inv_in for
-     * every S-box (added internally).  Same as qs_ell since the
-     * S-box gadget contributes no add_mul gates. */
+     * the prover commits to: msg_bytes (caller-declared) + the slots
+     * the circuit adds internally.  Same as qs_ell since the circuit
+     * contributes no add_mul gates. */
     TEST("witness_bytes formula matches qs_ell across message sizes");
 
     int fail = 0;
@@ -305,8 +278,8 @@ test_witness_bytes(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         size_t mb = cases[i];
 
-        size_t w256 = grostl256_gf8_witness_bytes(mb);
-        gf8_wire_id out256[32];
+        size_t w256 = voleith_grostl256_norm_gf8_witness_bytes(mb);
+        voleith_gf8_wire_id out256[32];
         voleith_gf8_circuit_t *c256 = build_grostl256_circuit(mb, out256);
         size_t expected256 = voleith_gf8_qs_ell(c256);
         if (w256 != expected256) {
@@ -316,8 +289,8 @@ test_witness_bytes(void)
         }
         voleith_gf8_circuit_free(c256);
 
-        size_t w512 = grostl512_gf8_witness_bytes(mb);
-        gf8_wire_id out512[64];
+        size_t w512 = voleith_grostl512_norm_gf8_witness_bytes(mb);
+        voleith_gf8_wire_id out512[64];
         voleith_gf8_circuit_t *c512 = build_grostl512_circuit(mb, out512);
         size_t expected512 = voleith_gf8_qs_ell(c512);
         if (w512 != expected512) {
@@ -664,80 +637,10 @@ test_differential_random(void)
 }
 
 /* ================================================================
- * Norm S-box Grostl: same hash, 75% witness.  Output parity (vs software and
- * the NIST KATs), VOLE-slot counts, witness/invin sizes, node-circuit parity
- * against the frozen node circuits, and fingerprint pins.
+ * Output parity on more shapes, witness size against qs_ell, degree, and
+ * fingerprint pins.  The node circuits are tested in
+ * test_grostl_fixed_node_circuit.c and test_node_hash_fixed_multiblock_gf8.c.
  * ================================================================ */
-
-static voleith_gf8_circuit_t *
-build_grostl256_norm_circuit(size_t msg_bytes, gf8_wire_id out[32])
-{
-    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *msg_wires =
-        (msg_bytes > 0) ? malloc(msg_bytes * sizeof(*msg_wires)) : NULL;
-    for (size_t i = 0; i < msg_bytes; i++)
-        msg_wires[i] = voleith_gf8_add_witness(c);
-    grostl256_norm_gf8_circuit(c, msg_wires, msg_bytes, out);
-    free(msg_wires);
-    return c;
-}
-
-static voleith_gf8_circuit_t *
-build_grostl512_norm_circuit(size_t msg_bytes, gf8_wire_id out[64])
-{
-    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *msg_wires =
-        (msg_bytes > 0) ? malloc(msg_bytes * sizeof(*msg_wires)) : NULL;
-    for (size_t i = 0; i < msg_bytes; i++)
-        msg_wires[i] = voleith_gf8_add_witness(c);
-    grostl512_norm_gf8_circuit(c, msg_wires, msg_bytes, out);
-    free(msg_wires);
-    return c;
-}
-
-static int
-eval_grostl256_norm(const uint8_t *msg, size_t msg_bytes, uint8_t md[32])
-{
-    gf8_wire_id out[32];
-    voleith_gf8_circuit_t *c = build_grostl256_norm_circuit(msg_bytes, out);
-    size_t wbytes = grostl256_norm_gf8_witness_bytes(msg_bytes);
-    uint8_t *witness = malloc(wbytes);
-    grostl256_norm_gf8_build_witness(msg, msg_bytes, witness);
-
-    size_t n_wires = voleith_gf8_circuit_wire_count(c);
-    uint8_t *vals = calloc(n_wires, 1);
-    int ok = vals && voleith_gf8_circuit_eval(c, witness, NULL, vals) == 1;
-    if (ok)
-        for (int i = 0; i < 32; i++)
-            md[i] = vals[out[i]];
-
-    free(vals);
-    free(witness);
-    voleith_gf8_circuit_free(c);
-    return ok;
-}
-
-static int
-eval_grostl512_norm(const uint8_t *msg, size_t msg_bytes, uint8_t md[64])
-{
-    gf8_wire_id out[64];
-    voleith_gf8_circuit_t *c = build_grostl512_norm_circuit(msg_bytes, out);
-    size_t wbytes = grostl512_norm_gf8_witness_bytes(msg_bytes);
-    uint8_t *witness = malloc(wbytes);
-    grostl512_norm_gf8_build_witness(msg, msg_bytes, witness);
-
-    size_t n_wires = voleith_gf8_circuit_wire_count(c);
-    uint8_t *vals = calloc(n_wires, 1);
-    int ok = vals && voleith_gf8_circuit_eval(c, witness, NULL, vals) == 1;
-    if (ok)
-        for (int i = 0; i < 64; i++)
-            md[i] = vals[out[i]];
-
-    free(vals);
-    free(witness);
-    voleith_gf8_circuit_free(c);
-    return ok;
-}
 
 static void
 check_norm_fp(const char *name, voleith_gf8_circuit_t *c,
@@ -772,7 +675,7 @@ check_norm_fp(const char *name, voleith_gf8_circuit_t *c,
 static void
 test_grostl256_norm(void)
 {
-    /* Output parity vs software, same shapes as the frozen circuit. */
+    /* Output parity vs software. */
     struct {
         size_t n;
         const char *label;
@@ -789,7 +692,7 @@ test_grostl256_norm(void)
         uint8_t msg[200];
         fill_random(msg, shapes[s].n);
         uint8_t md_c[32], md_s[32];
-        int ok = eval_grostl256_norm(msg, shapes[s].n, md_c);
+        int ok = eval_grostl256(msg, shapes[s].n, md_c);
         voleith_grostl256(md_s, msg, shapes[s].n);
         if (ok && memcmp(md_c, md_s, 32) == 0)
             PASS();
@@ -798,21 +701,18 @@ test_grostl256_norm(void)
                    memcmp(md_c, md_s, 32) == 0);
     }
 
-    /* Witness count is 75% of the frozen circuit's S-box witness. */
-    TEST("Grostl-256 norm: witness size 75% of frozen, matches qs_ell");
+    TEST("Grostl-256 norm: witness size matches qs_ell, 0 mul, degree 2");
     {
         int fail = 0;
         size_t cases[] = {0, 3, 64, 128, 200};
         for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
             size_t mb = cases[i];
-            size_t wn = grostl256_norm_gf8_witness_bytes(mb);
-            size_t wf = grostl256_gf8_witness_bytes(mb);
-            gf8_wire_id out[32];
-            voleith_gf8_circuit_t *c = build_grostl256_norm_circuit(mb, out);
+            size_t wn = voleith_grostl256_norm_gf8_witness_bytes(mb);
+            voleith_gf8_wire_id out[32];
+            voleith_gf8_circuit_t *c = build_grostl256_circuit(mb, out);
             if (wn != voleith_gf8_qs_ell(c) ||
                 voleith_gf8_circuit_mul_count(c) != 0 ||
-                voleith_gf8_circuit_qs_degree(c) != 2 ||
-                (wn - mb) * 4u != (wf - mb) * 3u)
+                voleith_gf8_circuit_qs_degree(c) != 2)
                 fail = 1;
             voleith_gf8_circuit_free(c);
         }
@@ -822,8 +722,8 @@ test_grostl256_norm(void)
             PASS();
     }
 
-    gf8_wire_id out[32];
-    voleith_gf8_circuit_t *c = build_grostl256_norm_circuit(64, out);
+    voleith_gf8_wire_id out[32];
+    voleith_gf8_circuit_t *c = build_grostl256_circuit(64, out);
     static const uint8_t GOLDEN[16] = {GROSTL256_NORM_GF8_FP_GOLDEN_BYTES};
     check_norm_fp("Grostl-256 norm circuit fingerprint", c, GOLDEN);
     voleith_gf8_circuit_free(c);
@@ -851,7 +751,7 @@ test_grostl512_norm(void)
         uint8_t msg[256];
         fill_random(msg, shapes[s].n);
         uint8_t md_c[64], md_s[64];
-        int ok = eval_grostl512_norm(msg, shapes[s].n, md_c);
+        int ok = eval_grostl512(msg, shapes[s].n, md_c);
         voleith_grostl512(md_s, msg, shapes[s].n);
         if (ok && memcmp(md_c, md_s, 64) == 0)
             PASS();
@@ -860,19 +760,17 @@ test_grostl512_norm(void)
                    memcmp(md_c, md_s, 64) == 0);
     }
 
-    TEST("Grostl-512 norm: witness size 75% of frozen, matches qs_ell");
+    TEST("Grostl-512 norm: witness size matches qs_ell, 0 mul");
     {
         int fail = 0;
         size_t cases[] = {0, 3, 128, 256};
         for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
             size_t mb = cases[i];
-            size_t wn = grostl512_norm_gf8_witness_bytes(mb);
-            size_t wf = grostl512_gf8_witness_bytes(mb);
-            gf8_wire_id out[64];
-            voleith_gf8_circuit_t *c = build_grostl512_norm_circuit(mb, out);
+            size_t wn = voleith_grostl512_norm_gf8_witness_bytes(mb);
+            voleith_gf8_wire_id out[64];
+            voleith_gf8_circuit_t *c = build_grostl512_circuit(mb, out);
             if (wn != voleith_gf8_qs_ell(c) ||
-                voleith_gf8_circuit_mul_count(c) != 0 ||
-                (wn - mb) * 4u != (wf - mb) * 3u)
+                voleith_gf8_circuit_mul_count(c) != 0)
                 fail = 1;
             voleith_gf8_circuit_free(c);
         }
@@ -882,186 +780,80 @@ test_grostl512_norm(void)
             PASS();
     }
 
-    gf8_wire_id out[64];
-    voleith_gf8_circuit_t *c = build_grostl512_norm_circuit(128, out);
+    voleith_gf8_wire_id out[64];
+    voleith_gf8_circuit_t *c = build_grostl512_circuit(128, out);
     static const uint8_t GOLDEN[16] = {GROSTL512_NORM_GF8_FP_GOLDEN_BYTES};
     check_norm_fp("Grostl-512 norm circuit fingerprint", c, GOLDEN);
     voleith_gf8_circuit_free(c);
 }
 
-/* Node-circuit output parity: the norm node circuit must produce the same
- * digest as the frozen node circuit (both via circuit-eval), and its inv_in
- * witness must be 75% of the frozen node's. */
-static int
-eval_node256(int norm, const uint8_t iv[64], const uint8_t *blocks,
-             size_t n_blocks, uint8_t md[32])
+/*
+ * The norm-form witness builders write, for every S-box input of the hash
+ * state, a 4-bit code (the norm nibble).  Until 2.0.0 the builder found it
+ * with a search over the 16 codes that returned at the match, so its time
+ * depended on the state, which is secret when the message is.  It now reads
+ * the code off four coordinate bits.  The witness bytes must not change:
+ * the digests below were recorded from the library before that change,
+ * over messages whose lengths cover zero, one and several blocks and both
+ * sides of the padding boundary.
+ */
+static uint64_t wd_rng;
+
+static uint8_t
+wd_byte(void)
 {
-    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    size_t blk_bytes = n_blocks * 64;
-    gf8_wire_id *bw = malloc(blk_bytes * sizeof(*bw));
-    gf8_wire_id out[32];
-    for (size_t i = 0; i < blk_bytes; i++)
-        bw[i] = voleith_gf8_add_witness(c);
-
-    size_t invin;
-    if (norm) {
-        if (n_blocks == 1)
-            grostl256_norm_gf8_node_circuit(c, iv, bw, out);
-        else
-            grostl256_norm_gf8_node2_circuit(c, iv, bw, out);
-        invin = (n_blocks == 1) ? grostl256_norm_gf8_node_invin_bytes()
-                                : grostl256_norm_gf8_node2_invin_bytes();
-    } else {
-        if (n_blocks == 1)
-            grostl256_gf8_node_circuit(c, iv, bw, out);
-        else
-            grostl256_gf8_node2_circuit(c, iv, bw, out);
-        invin = (n_blocks == 1) ? grostl256_gf8_node_invin_bytes()
-                                : grostl256_gf8_node2_invin_bytes();
-    }
-
-    uint8_t *witness = malloc(blk_bytes + invin);
-    memcpy(witness, blocks, blk_bytes);
-    if (norm) {
-        if (n_blocks == 1)
-            grostl256_norm_gf8_node_build_witness(iv, blocks,
-                                                  witness + blk_bytes);
-        else
-            grostl256_norm_gf8_node2_build_witness(iv, blocks,
-                                                   witness + blk_bytes);
-    } else {
-        if (n_blocks == 1)
-            grostl256_gf8_node_build_witness(iv, blocks, witness + blk_bytes);
-        else
-            grostl256_gf8_node2_build_witness(iv, blocks, witness + blk_bytes);
-    }
-
-    size_t nw = voleith_gf8_circuit_wire_count(c);
-    uint8_t *vals = calloc(nw, 1);
-    int ok = vals && voleith_gf8_circuit_eval(c, witness, NULL, vals) == 1;
-    if (ok)
-        for (int i = 0; i < 32; i++)
-            md[i] = vals[out[i]];
-
-    free(vals);
-    free(witness);
-    free(bw);
-    voleith_gf8_circuit_free(c);
-    return ok;
+    wd_rng ^= wd_rng << 13;
+    wd_rng ^= wd_rng >> 7;
+    wd_rng ^= wd_rng << 17;
+    return (uint8_t)(wd_rng >> 24);
 }
 
-static int
-eval_node512(int norm, const uint8_t iv[128], const uint8_t *blocks,
-             size_t n_blocks, uint8_t md[64])
+static uint64_t
+wd_fnv(uint64_t h, const uint8_t *p, size_t n)
 {
-    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    size_t blk_bytes = n_blocks * 128;
-    gf8_wire_id *bw = malloc(blk_bytes * sizeof(*bw));
-    gf8_wire_id out[64];
-    for (size_t i = 0; i < blk_bytes; i++)
-        bw[i] = voleith_gf8_add_witness(c);
-
-    size_t invin;
-    if (norm) {
-        if (n_blocks == 1)
-            grostl512_norm_gf8_node_circuit(c, iv, bw, out);
-        else
-            grostl512_norm_gf8_node2_circuit(c, iv, bw, out);
-        invin = (n_blocks == 1) ? grostl512_norm_gf8_node_invin_bytes()
-                                : grostl512_norm_gf8_node2_invin_bytes();
-    } else {
-        if (n_blocks == 1)
-            grostl512_gf8_node_circuit(c, iv, bw, out);
-        else
-            grostl512_gf8_node2_circuit(c, iv, bw, out);
-        invin = (n_blocks == 1) ? grostl512_gf8_node_invin_bytes()
-                                : grostl512_gf8_node2_invin_bytes();
+    for (size_t i = 0; i < n; i++) {
+        h ^= p[i];
+        h *= 0x100000001b3ull;
     }
-
-    uint8_t *witness = malloc(blk_bytes + invin);
-    memcpy(witness, blocks, blk_bytes);
-    if (norm) {
-        if (n_blocks == 1)
-            grostl512_norm_gf8_node_build_witness(iv, blocks,
-                                                  witness + blk_bytes);
-        else
-            grostl512_norm_gf8_node2_build_witness(iv, blocks,
-                                                   witness + blk_bytes);
-    } else {
-        if (n_blocks == 1)
-            grostl512_gf8_node_build_witness(iv, blocks, witness + blk_bytes);
-        else
-            grostl512_gf8_node2_build_witness(iv, blocks, witness + blk_bytes);
-    }
-
-    size_t nw = voleith_gf8_circuit_wire_count(c);
-    uint8_t *vals = calloc(nw, 1);
-    int ok = vals && voleith_gf8_circuit_eval(c, witness, NULL, vals) == 1;
-    if (ok)
-        for (int i = 0; i < 64; i++)
-            md[i] = vals[out[i]];
-
-    free(vals);
-    free(witness);
-    free(bw);
-    voleith_gf8_circuit_free(c);
-    return ok;
+    return h;
 }
 
 static void
-test_node_parity(void)
+test_norm_witness_digest(void)
 {
-    uint8_t iv256[64], iv512[128], blk256[128], blk512[256];
-    fill_random(iv256, 64);
-    fill_random(iv512, 128);
-    fill_random(blk256, 128);
-    fill_random(blk512, 256);
+    static const size_t len256[] = {0, 1, 31, 32, 55, 56, 64, 100, 200};
+    static const size_t len512[] = {0, 1, 63, 64, 111, 112, 128, 200, 300};
+    static uint8_t msg[512], wit[1u << 16];
+    uint64_t h256 = 0xcbf29ce484222325ull, h512 = 0xcbf29ce484222325ull;
 
-    struct {
-        int is512;
-        size_t nb;
-        const char *label;
-    } cases[] = {
-        {0, 1, "Grostl-256 norm node vs frozen"},
-        {0, 2, "Grostl-256 norm node2 vs frozen"},
-        {1, 1, "Grostl-512 norm node vs frozen"},
-        {1, 2, "Grostl-512 norm node2 vs frozen"},
-    };
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        TEST(cases[i].label);
-        int ok;
-        if (!cases[i].is512) {
-            uint8_t a[32], b[32];
-            ok = eval_node256(1, iv256, blk256, cases[i].nb, a) &&
-                 eval_node256(0, iv256, blk256, cases[i].nb, b) &&
-                 memcmp(a, b, 32) == 0;
-        } else {
-            uint8_t a[64], b[64];
-            ok = eval_node512(1, iv512, blk512, cases[i].nb, a) &&
-                 eval_node512(0, iv512, blk512, cases[i].nb, b) &&
-                 memcmp(a, b, 64) == 0;
-        }
-        if (ok)
-            PASS();
-        else
-            FAIL("node digest mismatch");
+    wd_rng = 0x243f6a8885a308d3ull;
+    for (size_t i = 0; i < sizeof(len256) / sizeof(len256[0]); i++) {
+        size_t n = len256[i];
+
+        for (size_t k = 0; k < n; k++)
+            msg[k] = wd_byte();
+        voleith_grostl256_norm_gf8_build_witness(msg, n, wit);
+        h256 = wd_fnv(h256, wit, voleith_grostl256_norm_gf8_witness_bytes(n));
+    }
+    for (size_t i = 0; i < sizeof(len512) / sizeof(len512[0]); i++) {
+        size_t n = len512[i];
+
+        for (size_t k = 0; k < n; k++)
+            msg[k] = wd_byte();
+        voleith_grostl512_norm_gf8_build_witness(msg, n, wit);
+        h512 = wd_fnv(h512, wit, voleith_grostl512_norm_gf8_witness_bytes(n));
     }
 
-    /* inv_in sizes are 75% of the frozen node witnesses. */
-    TEST("node inv_in sizes are 75% of frozen");
-    if (grostl256_norm_gf8_node_invin_bytes() * 4u ==
-            grostl256_gf8_node_invin_bytes() * 3u &&
-        grostl256_norm_gf8_node2_invin_bytes() * 4u ==
-            grostl256_gf8_node2_invin_bytes() * 3u &&
-        grostl512_norm_gf8_node_invin_bytes() * 4u ==
-            grostl512_gf8_node_invin_bytes() * 3u &&
-        grostl512_norm_gf8_node2_invin_bytes() * 4u ==
-            grostl512_gf8_node2_invin_bytes() * 3u &&
-        grostl256_norm_gf8_nodeN_invin_bytes(3) * 4u ==
-            grostl256_gf8_nodeN_invin_bytes(3) * 3u)
+    TEST("grostl256 norm witness bytes unchanged (digest)");
+    if (h256 == 0x4314414edbc7a373ull)
         PASS();
     else
-        FAIL("node inv_in size mismatch");
+        FAIL("digest");
+    TEST("grostl512 norm witness bytes unchanged (digest)");
+    if (h512 == 0xfe8d6264656a7eaaull)
+        PASS();
+    else
+        FAIL("digest");
 }
 
 int
@@ -1070,7 +862,7 @@ main(void)
     printf("grostl_gf8_circuit tests\n");
     printf("========================\n");
 
-    printf("\n  S-box / VOLE-slot counts\n");
+    printf("\n  VOLE-slot counts\n");
     test_sbox_count_grostl256();
     test_sbox_count_grostl512();
     test_witness_bytes();
@@ -1087,10 +879,12 @@ main(void)
     printf("\n  Random differential\n");
     test_differential_random();
 
-    printf("\n  Norm S-box twins\n");
+    printf("\n  More shapes, sizes and fingerprint pins\n");
     test_grostl256_norm();
     test_grostl512_norm();
-    test_node_parity();
+
+    printf("\n  Norm witness bytes\n");
+    test_norm_witness_digest();
 
     printf("\n%d/%d tests passed\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;

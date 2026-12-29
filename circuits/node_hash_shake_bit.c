@@ -42,6 +42,8 @@
 #include "node_hash_bit_vt.h"
 #include "keccak_sponge_circuit.h"
 #include "keccak_circuit.h"
+#include "circuit_fail.h"
+#include "../core/util.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -60,34 +62,54 @@
  * preimage (already including the 1-byte domain suffix).  Excludes the
  * sponge's external message prefix (see node_hash_bit_vt.h).
  */
+/*
+ * A leaf length for which leaf_data_bytes + 1 and its bit count do not wrap.
+ * At SIZE_MAX the buffer was allocated with malloc(0) and then written.
+ */
+static int
+nh_bit_leaf_len_ok(size_t leaf_data_bytes)
+{
+    return leaf_data_bytes <= SIZE_MAX / 8u - 1u;
+}
+
 static size_t
 nh_bit_state_bytes(voleith_keccak_fn_t fn, size_t msg_bytes, size_t out_bits)
 {
     size_t perms = voleith_keccak_sponge_perms(fn, msg_bytes * 8u, out_bits);
 
-    return perms * (size_t)KECCAK_PERM_WITNESS_BYTES;
+    return perms * (size_t)VOLEITH_KECCAK_PERM_WITNESS_BYTES;
 }
 
 /*
  * Emit a node hash into the circuit: absorb `parts` (one array for a
  * leaf, two for an inode) followed by the domain suffix, then squeeze
- * out_bits into `out`.  No-op on allocation failure, matching the
- * sponge's convention.
+ * out_bits into `out`.  On allocation failure nothing is added, `out` is
+ * filled with VOLEITH_WIRE_ID_INVALID and the circuit's ok flag is cleared.
  */
 static void
 nh_bit_node_circuit(voleith_circuit_t *c, voleith_keccak_fn_t fn,
-                    const wire_id *part0, size_t part0_bits,
-                    const wire_id *part1, size_t part1_bits, uint8_t dom,
-                    size_t out_bits, wire_id *out)
+                    const voleith_wire_id *part0, size_t part0_bits,
+                    const voleith_wire_id *part1, size_t part1_bits,
+                    uint8_t dom, size_t out_bits, voleith_wire_id *out)
 {
-    wire_id *msg;
-    size_t msg_bits, off, i;
+    voleith_wire_id *msg;
+    size_t msg_bits = 0, off, i;
     unsigned int k;
 
-    msg_bits = part0_bits + part1_bits + 8u;
-    msg = calloc(msg_bits, sizeof(wire_id));
-    if (msg == NULL)
+    /* The sum is tested before it is made: a wrapped count would allocate
+     * a short array and the copies below would write past it. */
+    msg = NULL;
+    if (part0_bits <= SIZE_MAX - 8u &&
+        part1_bits <= SIZE_MAX - 8u - part0_bits) {
+        msg_bits = part0_bits + part1_bits + 8u;
+        msg = calloc(msg_bits, sizeof(voleith_wire_id));
+    }
+    if (msg == NULL) {
+        for (i = 0; i < out_bits; i++)
+            out[i] = VOLEITH_WIRE_ID_INVALID;
+        voleith_circuit_fail(c);
         return;
+    }
 
     off = 0;
     for (i = 0; i < part0_bits; i++)
@@ -112,18 +134,23 @@ nh_bit_build_states(voleith_keccak_fn_t fn, const uint8_t *msg,
 {
     uint8_t *tmp;
     size_t full;
+    int rc;
 
     full = voleith_keccak_sponge_witness_bytes(fn, msg_bytes * 8u, out_bits);
     tmp = malloc(full);
     if (tmp == NULL)
         return -1;
 
-    voleith_keccak_sponge_build_witness(fn, msg, msg_bytes * 8u, out_bits, tmp);
+    rc = voleith_keccak_sponge_build_witness(fn, msg, msg_bytes * 8u, out_bits,
+                                             tmp);
     /* Drop the external message prefix; keep only the committed states. */
-    memcpy(inv_out, tmp + msg_bytes, full - msg_bytes);
+    if (rc == 0)
+        memcpy(inv_out, tmp + msg_bytes, full - msg_bytes);
 
+    /* tmp holds the preimage and every sponge state. */
+    voleith_secure_zero(tmp, full);
     free(tmp);
-    return 0;
+    return rc;
 }
 
 /*
@@ -158,18 +185,22 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
     if (tmp == NULL)
         return -1;
 
-    voleith_keccak_sponge_build_witness(fn, msg, msg_bytes * 8u, out_bytes * 8u,
-                                        tmp);
+    if (voleith_keccak_sponge_build_witness(fn, msg, msg_bytes * 8u,
+                                            out_bytes * 8u, tmp) != 0) {
+        free(tmp);
+        return -1; /* nothing was written */
+    }
     /*
      * out_bytes <= rate, so there is no extra squeeze permutation and the
      * output lives in the last absorb permutation's st24.  Offset = message
      * prefix + (perms - 1) whole permutation blocks + the first three
      * committed states (st6/st12/st18) of the last block.
      */
-    off = msg_bytes + (perms - 1u) * (size_t)KECCAK_PERM_WITNESS_BYTES +
-          3u * (size_t)KECCAK_STATE_BYTES;
+    off = msg_bytes + (perms - 1u) * (size_t)VOLEITH_KECCAK_PERM_WITNESS_BYTES +
+          3u * (size_t)VOLEITH_KECCAK_STATE_BYTES;
     memcpy(out, tmp + off, out_bytes);
 
+    voleith_secure_zero(tmp, full);
     free(tmp);
     return 0;
 }
@@ -186,20 +217,20 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
  * ================================================================ */
 
 #define NH_BIT_DEFINE(SUFFIX, FN, NODEB, CRBITS, LEAFCAP, NAME)                \
-    _Static_assert((NODEB) <= NODE_HASH_BIT_VT_MAX_NODE_BYTES,                 \
+    _Static_assert((NODEB) <= VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES,         \
                    #SUFFIX " node_bytes exceeds the bit-vt max");              \
                                                                                \
     static void SUFFIX##_leaf_circuit(                                         \
-        voleith_circuit_t *c, const wire_id *leaf_data, size_t leaf_data_bits, \
-        wire_id *out_node)                                                     \
+        voleith_circuit_t *c, const voleith_wire_id *leaf_data,                \
+        size_t leaf_data_bits, voleith_wire_id *out_node)                      \
     {                                                                          \
         nh_bit_node_circuit(c, (FN), leaf_data, leaf_data_bits, NULL, 0u,      \
                             NH_BIT_DOM_LEAF, (NODEB)*8u, out_node);            \
     }                                                                          \
                                                                                \
     static void SUFFIX##_inode_circuit(                                        \
-        voleith_circuit_t *c, const wire_id *left, const wire_id *right,       \
-        wire_id *out_node)                                                     \
+        voleith_circuit_t *c, const voleith_wire_id *left,                     \
+        const voleith_wire_id *right, voleith_wire_id *out_node)               \
     {                                                                          \
         nh_bit_node_circuit(c, (FN), left, (NODEB)*8u, right, (NODEB)*8u,      \
                             NH_BIT_DOM_INODE, (NODEB)*8u, out_node);           \
@@ -207,6 +238,8 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
                                                                                \
     static size_t SUFFIX##_leaf_invin_bytes(size_t leaf_data_bytes)            \
     {                                                                          \
+        if (!nh_bit_leaf_len_ok(leaf_data_bytes))                              \
+            return 0; /* the builders refuse this length */                    \
         return nh_bit_state_bytes((FN), leaf_data_bytes + 1u, (NODEB)*8u);     \
     }                                                                          \
                                                                                \
@@ -220,6 +253,8 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
     {                                                                          \
         uint8_t *msg;                                                          \
         int rc;                                                                \
+        if (!nh_bit_leaf_len_ok(leaf_data_bytes))                              \
+            return -1;                                                         \
         msg = malloc(leaf_data_bytes + 1u);                                    \
         if (msg == NULL)                                                       \
             return -1;                                                         \
@@ -228,6 +263,7 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
         msg[leaf_data_bytes] = NH_BIT_DOM_LEAF;                                \
         rc = nh_bit_build_states((FN), msg, leaf_data_bytes + 1u, (NODEB)*8u,  \
                                  inv_out);                                     \
+        voleith_secure_zero(msg, leaf_data_bytes + 1u);                        \
         free(msg);                                                             \
         return rc;                                                             \
     }                                                                          \
@@ -236,11 +272,14 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
         const uint8_t *left, const uint8_t *right, uint8_t *inv_out)           \
     {                                                                          \
         uint8_t msg[2u * (NODEB) + 1u];                                        \
+        int rc;                                                                \
         memcpy(msg, left, (NODEB));                                            \
         memcpy(msg + (NODEB), right, (NODEB));                                 \
         msg[2u * (NODEB)] = NH_BIT_DOM_INODE;                                  \
-        return nh_bit_build_states((FN), msg, 2u * (NODEB) + 1u, (NODEB)*8u,   \
-                                   inv_out);                                   \
+        rc = nh_bit_build_states((FN), msg, 2u * (NODEB) + 1u, (NODEB)*8u,     \
+                                 inv_out);                                     \
+        voleith_secure_zero(msg, sizeof(msg));                                 \
+        return rc;                                                             \
     }                                                                          \
                                                                                \
     static int SUFFIX##_leaf_hash(const uint8_t *leaf_data,                    \
@@ -248,6 +287,8 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
     {                                                                          \
         uint8_t *msg;                                                          \
         int rc;                                                                \
+        if (!nh_bit_leaf_len_ok(leaf_data_bytes))                              \
+            return -1;                                                         \
         msg = malloc(leaf_data_bytes + 1u);                                    \
         if (msg == NULL)                                                       \
             return -1;                                                         \
@@ -255,6 +296,7 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
             memcpy(msg, leaf_data, leaf_data_bytes);                           \
         msg[leaf_data_bytes] = NH_BIT_DOM_LEAF;                                \
         rc = nh_bit_oracle((FN), msg, leaf_data_bytes + 1u, out, (NODEB));     \
+        voleith_secure_zero(msg, leaf_data_bytes + 1u);                        \
         free(msg);                                                             \
         return rc;                                                             \
     }                                                                          \
@@ -263,10 +305,13 @@ nh_bit_oracle(voleith_keccak_fn_t fn, const uint8_t *msg, size_t msg_bytes,
                                    uint8_t *out)                               \
     {                                                                          \
         uint8_t msg[2u * (NODEB) + 1u];                                        \
+        int rc;                                                                \
         memcpy(msg, left, (NODEB));                                            \
         memcpy(msg + (NODEB), right, (NODEB));                                 \
         msg[2u * (NODEB)] = NH_BIT_DOM_INODE;                                  \
-        return nh_bit_oracle((FN), msg, 2u * (NODEB) + 1u, out, (NODEB));      \
+        rc = nh_bit_oracle((FN), msg, 2u * (NODEB) + 1u, out, (NODEB));        \
+        voleith_secure_zero(msg, sizeof(msg));                                 \
+        return rc;                                                             \
     }                                                                          \
                                                                                \
     const voleith_node_hash_bit_vt voleith_node_hash_bit_##SUFFIX = {          \

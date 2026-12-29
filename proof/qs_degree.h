@@ -19,6 +19,15 @@
 #define VOLEITH_QS_DEGREE_H
 
 #define VOLEITH_QS_D_MAX 32u
+
+/*
+ * Highest degree a v2 parameter set proves (vole_kind VOLEITH_VOLE_V2).  d=2 is
+ * the layout FAEST v2 specifies, which FAEST calls degree 3; it covers MUL
+ * gates, the assert family and the norm S-box constraints.  The v2 prover and
+ * verifier reject a circuit above it, in all three fields; such a circuit must
+ * use a v3 set.  VOLEITH_QS_D_MAX stays the bound for v3.
+ */
+#define VOLEITH_QS_D_V2 2u
 #define VOLEITH_QS_COEFFS_MAX (VOLEITH_QS_D_MAX + 1u) /* a_0..a_d */
 
 #endif /* VOLEITH_QS_DEGREE_H */

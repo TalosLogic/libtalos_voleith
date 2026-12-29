@@ -12,7 +12,7 @@
  * (owf_hash) and internal-NODE hash (tree_hash) be chosen independently.  For
  * each (leaf, node) configuration the same proof is produced repeatedly,
  * varying only the worker-thread count passed through
- * voleith_gf8_prove_v2_ex's threading options; the emitted proof is
+ * voleith_gf8_prove's threading options; the emitted proof is
  * byte-identical at every thread count (the test suite asserts that), so this
  * program only measures wall-clock prove time.
  *
@@ -33,14 +33,7 @@
  * macOS keeps __DARWIN_C_LEVEL above the guard that would otherwise hide
  * snprintf in <stdio.h>. */
 #define _POSIX_C_SOURCE 200112L
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "ring_sig_v1_gf8.h"
-#include "rs_membership_gf8.h"
-#include "rs_membership_gf8_circuit.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -77,7 +70,7 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
     printf("    [%s]  witness %zu B, mul gates %zu, proof %zu B\n", label,
            voleith_gf8_circuit_witness_count(c),
            voleith_gf8_circuit_mul_count(c),
-           voleith_gf8_proof_byte_size(params, ell));
+           voleith_gf8_proof_byte_size(params, c));
     printf("      %-10s %10s %10s %9s\n", "workers", "min(ms)", "median(ms)",
            "speedup");
 
@@ -89,9 +82,8 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
 
         for (int w = 0; w < BENCH_WARMUP; w++) {
             voleith_proof_t p = {0};
-            if (voleith_gf8_prove_v2_ex(&p, params, c, witness, wlen, instance,
-                                        ilen, label, strlen(label),
-                                        &opts) != 0) {
+            if (voleith_gf8_prove(&p, params, c, witness, wlen, instance, ilen,
+                                  label, strlen(label), &opts, NULL) != 0) {
                 fprintf(stderr, "%s: prove failed (warmup, n=%u)\n", label, nt);
                 return 1;
             }
@@ -100,9 +92,8 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
         for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
             voleith_proof_t p = {0};
             uint64_t t0 = bench_now_ns();
-            int rc =
-                voleith_gf8_prove_v2_ex(&p, params, c, witness, wlen, instance,
-                                        ilen, label, strlen(label), &opts);
+            int rc = voleith_gf8_prove(&p, params, c, witness, wlen, instance,
+                                       ilen, label, strlen(label), &opts, NULL);
             uint64_t t1 = bench_now_ns();
             if (rc != 0) {
                 fprintf(stderr, "%s: prove failed (n=%u)\n", label, nt);
@@ -110,8 +101,8 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
             }
             samples[i] = (double)(t1 - t0) / 1e6;
             if (i == BENCH_PROVE_ITERS - 1 &&
-                voleith_gf8_verify_v2(&p, params, c, instance, ilen, label,
-                                      strlen(label)) != 0)
+                voleith_gf8_verify(&p, params, c, instance, ilen, label,
+                                   strlen(label), NULL) != 0)
                 verify_ok = 0;
             voleith_proof_free(&p);
         }

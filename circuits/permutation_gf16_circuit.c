@@ -18,9 +18,9 @@
  * CONSTANT-TIME ROUTING.  The permutation is SECRET key material, so the
  * production router (voleith_perm_gf16_route) is constant-time: its memory
  * access pattern and control flow depend only on n (public), never on the
- * permutation values.  A variable-time reference router
- * (voleith_perm_gf16_route_reference) is kept for tests as a routing oracle
- * ONLY and must never run on a secret permutation.
+ * permutation values.  (The variable-time reference router that the tests
+ * cross-check it against is in tests/test_permutation_gf16_circuit.c, not in
+ * the library.)
  */
 
 #include "permutation_gf16_circuit.h"
@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "circuit_fail.h"
 #include "util.h" /* voleith_secure_zero */
 
 /*
@@ -60,151 +61,6 @@ voleith_perm_gf16_n_switches(size_t n)
                                : (n / 2);    /* odd: full floor(n/2) */
     return nin + nout + voleith_perm_gf16_n_switches((n + 1) / 2) +
            voleith_perm_gf16_n_switches(n / 2);
-}
-
-/* ========================================================================
- * Reference router (VARIABLE-TIME, test oracle only)
- *
- * Derives control bits from a permutation with a data-dependent BFS coloring.
- * Retained purely so tests can cross-check the constant-time router against an
- * independent implementation.  MUST NOT be called on a secret permutation.
- * ======================================================================== */
-
-static int
-route_block_reference(const size_t *perm, size_t n, uint16_t *bits, size_t *k)
-{
-    if (n <= 1)
-        return 0;
-    if (n == 2) {
-        bits[(*k)++] = (uint16_t)(perm[0] & 1u);
-        return 0;
-    }
-
-    size_t nin = n / 2;
-    size_t top_n = (n + 1) / 2;
-    size_t bot_n = n / 2;
-    int odd = (int)(n & 1u);
-    int rc = -1;
-
-    size_t *inv = calloc(n, sizeof(size_t));
-    int *color = calloc(n, sizeof(int));
-    size_t *top_perm = calloc(top_n ? top_n : 1, sizeof(size_t));
-    size_t *bot_perm = calloc(bot_n ? bot_n : 1, sizeof(size_t));
-    size_t *queue = calloc(n, sizeof(size_t));
-    if (!inv || !color || !top_perm || !bot_perm || !queue)
-        goto out;
-
-    for (size_t o = 0; o < n; o++)
-        inv[perm[o]] = o;
-    for (size_t o = 0; o < n; o++)
-        color[o] = -1;
-
-#define SET_COLOR(node, col)                                                   \
-    do {                                                                       \
-        if (color[(node)] == -1) {                                             \
-            color[(node)] = (col);                                             \
-            queue[qtail++] = (node);                                           \
-        } else if (color[(node)] != (col)) {                                   \
-            goto out;                                                          \
-        }                                                                      \
-    } while (0)
-
-    size_t qhead = 0, qtail = 0;
-
-    if (odd) {
-        SET_COLOR(inv[n - 1], 0);
-        SET_COLOR(n - 1, 0);
-    } else {
-        SET_COLOR(0, 0);
-        SET_COLOR(1, 1);
-    }
-
-    size_t start = 0;
-    for (;;) {
-        while (qhead < qtail) {
-            size_t o = queue[qhead++];
-            int oc = color[o];
-
-            size_t op = SIZE_MAX;
-            if (odd) {
-                if (o != n - 1)
-                    op = o ^ 1u;
-            } else {
-                if (o >= 2)
-                    op = o ^ 1u;
-            }
-            if (op != SIZE_MAX)
-                SET_COLOR(op, oc ^ 1);
-
-            size_t a = perm[o];
-            if (!(odd && a == n - 1)) {
-                size_t ip = inv[a ^ 1u];
-                SET_COLOR(ip, oc ^ 1);
-            }
-        }
-
-        while (start < n && color[start] != -1)
-            start++;
-        if (start == n)
-            break;
-        SET_COLOR(start, 0);
-    }
-#undef SET_COLOR
-
-    for (size_t p = 0; p < nin; p++)
-        bits[(*k)++] = (uint16_t)color[inv[2 * p]];
-
-    for (size_t o = 0; o < n; o++) {
-        if (color[o] == 0)
-            top_perm[o / 2] = perm[o] / 2;
-        else
-            bot_perm[o / 2] = perm[o] / 2;
-    }
-
-    if (route_block_reference(top_perm, top_n, bits, k) != 0)
-        goto out;
-    if (route_block_reference(bot_perm, bot_n, bits, k) != 0)
-        goto out;
-
-    if (odd) {
-        for (size_t q = 0; q < n / 2; q++)
-            bits[(*k)++] = (uint16_t)color[2 * q];
-    } else {
-        for (size_t q = 1; q < n / 2; q++)
-            bits[(*k)++] = (uint16_t)color[2 * q];
-    }
-
-    rc = 0;
-out:
-    free(inv);
-    free(color);
-    free(top_perm);
-    free(bot_perm);
-    free(queue);
-    return rc;
-}
-
-int
-voleith_perm_gf16_route_reference(const size_t *perm, size_t n,
-                                  uint16_t *bits_out)
-{
-    if (!perm || n == 0 || !bits_out)
-        return -1;
-
-    uint8_t *seen = calloc(n, 1);
-    if (!seen)
-        return -1;
-    for (size_t i = 0; i < n; i++) {
-        if (perm[i] >= n || seen[perm[i]]) {
-            free(seen);
-            return -1;
-        }
-        seen[perm[i]] = 1;
-    }
-    free(seen);
-
-    size_t k = 0;
-    return route_block_reference(perm, n, bits_out, &k);
 }
 
 /* ========================================================================
@@ -252,11 +108,15 @@ ct_min(size_t a, size_t b)
     return (a & m) | (b & ~m);
 }
 
-/* Select b if sel (0 or 1) else a, for size_t. */
+/* Select b if sel (0 or 1) else a, for size_t.  At most call sites sel is
+ * derived from the secret permutation (a routing colour, a flag of the
+ * cycle walk), so the mask goes through the barrier: a compiler that knows
+ * the mask is 0 or all ones may make the select a jump on sel.  One build
+ * did (tools/ct_trace, perm_gf16_route and confrlnc_witness). */
 static inline size_t
 ct_sel_sz(size_t sel, size_t a, size_t b)
 {
-    size_t m = (size_t)0 - (sel & 1u);
+    size_t m = ct_barrier_sz((size_t)0 - (sel & 1u));
     return (a & ~m) | (b & m);
 }
 
@@ -613,11 +473,12 @@ voleith_perm_gf16_route(const size_t *perm, size_t n, uint16_t *bits_out)
 /* One 2x2 switch: out0 = MUX(a, b, s); out1 = a XOR b XOR out0.  Booleanity of
  * s is enforced (free).  Costs one mul gate. */
 static void
-emit_switch(voleith_gf16_circuit_t *c, gf16_wire_id a, gf16_wire_id b,
-            gf16_wire_id s, gf16_wire_id *out0, gf16_wire_id *out1)
+emit_switch(voleith_gf16_circuit_t *c, voleith_gf16_wire_id a,
+            voleith_gf16_wire_id b, voleith_gf16_wire_id s,
+            voleith_gf16_wire_id *out0, voleith_gf16_wire_id *out1)
 {
     voleith_gf16_assert_product(c, s, s, s); /* s in {0, 1} */
-    gf16_wire_id o0 = voleith_gf16_add_mux(c, a, b, s);
+    voleith_gf16_wire_id o0 = voleith_gf16_add_mux(c, a, b, s);
     *out0 = o0;
     *out1 = voleith_gf16_add_xor(c, voleith_gf16_add_xor(c, a, b), o0);
 }
@@ -625,11 +486,14 @@ emit_switch(voleith_gf16_circuit_t *c, gf16_wire_id a, gf16_wire_id b,
 /*
  * Build one block over wire ids.  in[0..n-1] are the block inputs; out[0..n-1]
  * are filled with the block outputs.  Consumes ctrl[] starting at *k in the
- * same order route_block emits bits.
+ * same order route_block emits bits.  On allocation failure the block is not
+ * built, out[] is filled with VOLEITH_GF16_WIRE_ID_INVALID and the circuit's
+ * ok flag is cleared.
  */
 static void
-build_block(voleith_gf16_circuit_t *c, const gf16_wire_id *in,
-            gf16_wire_id *out, const gf16_wire_id *ctrl, size_t *k, size_t n)
+build_block(voleith_gf16_circuit_t *c, const voleith_gf16_wire_id *in,
+            voleith_gf16_wire_id *out, const voleith_gf16_wire_id *ctrl,
+            size_t *k, size_t n)
 {
     if (n == 1) {
         out[0] = in[0];
@@ -645,12 +509,16 @@ build_block(voleith_gf16_circuit_t *c, const gf16_wire_id *in,
     size_t bot_n = n / 2;
     int odd = (int)(n & 1u);
 
-    gf16_wire_id *top_in = calloc(top_n, sizeof(gf16_wire_id));
-    gf16_wire_id *bot_in = calloc(bot_n, sizeof(gf16_wire_id));
-    gf16_wire_id *top_out = calloc(top_n, sizeof(gf16_wire_id));
-    gf16_wire_id *bot_out = calloc(bot_n, sizeof(gf16_wire_id));
-    if (!top_in || !bot_in || !top_out || !bot_out)
-        goto out; /* allocation failure surfaces via circuit_ok() downstream */
+    voleith_gf16_wire_id *top_in = calloc(top_n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *bot_in = calloc(bot_n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *top_out = calloc(top_n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *bot_out = calloc(bot_n, sizeof(voleith_gf16_wire_id));
+    if (!top_in || !bot_in || !top_out || !bot_out) {
+        for (size_t q = 0; q < n; q++)
+            out[q] = VOLEITH_GF16_WIRE_ID_INVALID;
+        voleith_gf16_circuit_fail(c);
+        goto out;
+    }
 
     for (size_t p = 0; p < nin; p++)
         emit_switch(c, in[2 * p], in[2 * p + 1], ctrl[(*k)++], &top_in[p],
@@ -683,14 +551,21 @@ out:
 
 void
 voleith_perm_gf16_circuit(voleith_gf16_circuit_t *c,
-                          const gf16_wire_id *in_wires,
-                          const gf16_wire_id *ctrl_wires,
-                          gf16_wire_id *out_wires, size_t n)
+                          const voleith_gf16_wire_id *in_wires,
+                          const voleith_gf16_wire_id *ctrl_wires,
+                          voleith_gf16_wire_id *out_wires, size_t n)
 {
-    if (!c || !in_wires || !out_wires || n == 0)
+    if (!c)
         return;
-    if (n > 1 && !ctrl_wires)
+    /* A return that builds nothing clears the circuit's ok flag and gives
+     * out_wires[] defined ids. */
+    if (!in_wires || !out_wires || n == 0 || (n > 1 && !ctrl_wires)) {
+        if (out_wires)
+            for (size_t q = 0; q < n; q++)
+                out_wires[q] = VOLEITH_GF16_WIRE_ID_INVALID;
+        voleith_gf16_circuit_fail(c);
         return;
+    }
 
     size_t k = 0;
     build_block(c, in_wires, out_wires, ctrl_wires, &k, n);

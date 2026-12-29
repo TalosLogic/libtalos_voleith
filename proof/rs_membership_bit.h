@@ -46,6 +46,13 @@
 #define VOLEITH_RS_MEMBERSHIP_BIT_MAX_DEPTH 64u
 
 /*
+ * Widest secret key.  The builders work on sk_bytes * 8 bit wires; without
+ * a ceiling a width near 2^61 wrapped that product and a circuit for another
+ * width was built.
+ */
+#define VOLEITH_RS_MEMBERSHIP_BIT_SK_MAX_BYTES 256u
+
+/*
  * Byte width of the IMT next_index field used by the revocation branch,
  * matching the gf8 core's VOLEITH_RSV1_REV_INDEX_BYTES (8).
  */
@@ -76,7 +83,8 @@ typedef struct {
  * voleith_rs_membership_bit_validate - reject malformed configs.
  *
  * Checks: cfg / tree_hash non-NULL; 1 <= depth_m <= MAX_DEPTH;
- * depth_r <= MAX_DEPTH; sk_bytes >= 1; and when owf_hash != NULL,
+ * depth_r <= MAX_DEPTH; 1 <= sk_bytes <= SK_MAX_BYTES; and when
+ * owf_hash != NULL,
  * owf_hash->node_bytes == tree_hash->node_bytes and
  * owf_hash->cr_bits >= tree_hash->cr_bits.
  *

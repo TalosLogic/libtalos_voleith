@@ -22,8 +22,7 @@
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
 
-#include "node_hash_vt.h"
-#include "rs_gf8.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,10 +46,13 @@ main(void)
      * move from 128-bit to 256-bit strength:
      *
      *   128-bit (default):
-     *     &voleith_node_hash_hirose          sk_bytes 16  params em_128f
-     *     &voleith_node_hash_grostl256_fixed sk_bytes 16  params em_128f
+     *     &voleith_node_hash_hirose_norm          sk_bytes 16  params em_128f
+     *     &voleith_node_hash_grostl256_fixed_norm sk_bytes 16  params em_128f
      *   256-bit:
-     *     &voleith_node_hash_grostl512_fixed sk_bytes 32  params em_256f
+     *     &voleith_node_hash_grostl512_fixed_norm sk_bytes 32  params em_256f
+     *
+     * These are the _norm vts, for the v2 parameter sets named here; a v3
+     * set (em_128f_v3, ...) takes the _d7 vt of the same hash.
      *
      * The node hash sets the Merkle collision resistance (Hirose-AES-256
      * and Grostl-256 = 2^128, Grostl-512 = 2^256); the param set sets the
@@ -61,7 +63,7 @@ main(void)
      * Hirose is variable-length).
      * =================================================================
      */
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_norm;
     const size_t sk_bytes = 16;
     voleith_params_t params = voleith_params_em_128f;
 
@@ -93,7 +95,7 @@ main(void)
     /* 1. Enroll: member i has age 30 + i. */
     uint8_t *sks = calloc(n_members, sk_bytes);
     uint8_t *attrs = calloc(n_members, attr_bytes);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_path_t *paths = calloc(n_members, sizeof(*paths));
     uint8_t *sib = calloc(n_members, depth_m * W);
     if (sks == NULL || attrs == NULL || paths == NULL || sib == NULL) {
@@ -130,8 +132,8 @@ main(void)
     voleith_rs_sig_t sig = {NULL, 0};
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int rc =
-        voleith_rs_sign(&sig, &cfg, &params, sk, attr, &path, &pub, m, m_len);
+    int rc = voleith_rs_sign(&sig, &cfg, &params, sk, attr, &path, &pub, m,
+                             m_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign failed\n");
@@ -141,7 +143,7 @@ main(void)
            elapsed_ms(t0, t1));
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len);
+    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     printf("Verify:  %s in %.2f ms (age proven in range, value hidden)\n",
            v == 0 ? "PASS" : "FAIL", elapsed_ms(t0, t1));
@@ -152,7 +154,8 @@ main(void)
      * sign (the prover never produces a proof for a false statement). */
     uint8_t bounds_bad[8] = {40, 0, 0, 0, 120, 0, 0, 0};
     pub.bounds = bounds_bad;
-    rc = voleith_rs_sign(&sig, &cfg, &params, sk, attr, &path, &pub, m, m_len);
+    rc = voleith_rs_sign(&sig, &cfg, &params, sk, attr, &path, &pub, m, m_len,
+                         NULL, NULL);
     printf("Policy:  signing age in [40,120] -> %s (expected REJECT)\n",
            rc == -1 ? "REJECT at sign" : "produced a proof?!");
     ok = ok && rc == -1;

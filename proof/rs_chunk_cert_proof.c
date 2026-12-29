@@ -92,7 +92,8 @@ cert_prove_impl(voleith_proof_t *proof_out, const voleith_params_t *params,
                 size_t n_chunks, size_t index, const uint8_t *fwk,
                 const uint8_t *chunk_digest, const uint8_t *merkle_root,
                 const uint8_t *siblings, const voleith_rs_metadata_t *metadata,
-                int secret)
+                int secret, const voleith_threading_opts_t *opts,
+                const uint8_t *seed)
 {
     voleith_gf8_circuit_t *circuit = NULL;
     voleith_rs_chunk_cert_layout_t layout;
@@ -111,7 +112,7 @@ cert_prove_impl(voleith_proof_t *proof_out, const voleith_params_t *params,
     proof_out->data = NULL;
     proof_out->len = 0;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, params);
     if (vt == NULL || metadata->cr_profile != cr)
         return -1;
     W = vt->node_bytes;
@@ -127,11 +128,11 @@ cert_prove_impl(voleith_proof_t *proof_out, const voleith_params_t *params,
         goto out;
     if (secret) {
         if (voleith_rs_chunk_cert_build_circuit_secret_dir(
-                circuit, cr, node_vt, n_chunks, &layout) != 0)
+                circuit, params, cr, node_vt, n_chunks, &layout) != 0)
             goto out;
     } else {
-        if (voleith_rs_chunk_cert_build_circuit(circuit, cr, node_vt, n_chunks,
-                                                index, &layout) != 0)
+        if (voleith_rs_chunk_cert_build_circuit(circuit, params, cr, node_vt,
+                                                n_chunks, index, &layout) != 0)
             goto out;
     }
 
@@ -142,13 +143,13 @@ cert_prove_impl(voleith_proof_t *proof_out, const voleith_params_t *params,
 
     if (secret) {
         if (voleith_rs_chunk_cert_build_witness_secret_dir(
-                cr, node_vt, n_chunks, index, fwk, chunk_digest, siblings,
-                &layout, witness) != 0)
+                params, cr, node_vt, n_chunks, index, fwk, chunk_digest,
+                siblings, &layout, witness) != 0)
             goto out;
     } else {
-        if (voleith_rs_chunk_cert_build_witness(cr, node_vt, n_chunks, index,
-                                                fwk, chunk_digest, siblings,
-                                                &layout, witness) != 0)
+        if (voleith_rs_chunk_cert_build_witness(
+                params, cr, node_vt, n_chunks, index, fwk, chunk_digest,
+                siblings, &layout, witness) != 0)
             goto out;
     }
 
@@ -161,12 +162,12 @@ cert_prove_impl(voleith_proof_t *proof_out, const voleith_params_t *params,
                              params, fs_seed) != 0)
         goto out;
 
-    /* prove_v2 runs circuit_eval first: a wrong FWK / sibling / index that
+    /* prove runs circuit_eval first: a wrong FWK / sibling / index that
      * does not walk to merkle_root fails here, so only an FWK holder can
      * produce a valid certificate. */
-    if (voleith_gf8_prove_v2(
-            &proof, params, circuit, witness, layout.witness_bytes, instance,
-            layout.instance_bytes, fs_seed, sizeof(fs_seed)) != 0)
+    if (voleith_gf8_prove(&proof, params, circuit, witness,
+                          layout.witness_bytes, instance, layout.instance_bytes,
+                          fs_seed, sizeof(fs_seed), opts, seed) != 0)
         goto out;
 
     proof_out->data = proof.data;
@@ -195,7 +196,7 @@ cert_verify_impl(const voleith_proof_t *proof, const voleith_params_t *params,
                  size_t index, const uint8_t *chunk_digest,
                  const uint8_t *merkle_root,
                  const voleith_rs_metadata_t *metadata, const uint8_t *R_auth,
-                 size_t R_len, int secret)
+                 size_t R_len, int secret, const voleith_threading_opts_t *opts)
 {
     voleith_gf8_circuit_t *circuit = NULL;
     voleith_rs_chunk_cert_layout_t layout;
@@ -211,7 +212,7 @@ cert_verify_impl(const voleith_proof_t *proof, const voleith_params_t *params,
         R_auth == NULL)
         return -1;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, params);
     if (vt == NULL || metadata->cr_profile != cr)
         return -1;
     W = vt->node_bytes;
@@ -233,11 +234,11 @@ cert_verify_impl(const voleith_proof_t *proof, const voleith_params_t *params,
         goto out;
     if (secret) {
         if (voleith_rs_chunk_cert_build_circuit_secret_dir(
-                circuit, cr, node_vt, n_chunks, &layout) != 0)
+                circuit, params, cr, node_vt, n_chunks, &layout) != 0)
             goto out;
     } else {
-        if (voleith_rs_chunk_cert_build_circuit(circuit, cr, node_vt, n_chunks,
-                                                index, &layout) != 0)
+        if (voleith_rs_chunk_cert_build_circuit(circuit, params, cr, node_vt,
+                                                n_chunks, index, &layout) != 0)
             goto out;
     }
 
@@ -253,9 +254,9 @@ cert_verify_impl(const voleith_proof_t *proof, const voleith_params_t *params,
                              params, fs_seed) != 0)
         goto out;
 
-    if (voleith_gf8_verify_v2(proof, params, circuit, instance,
-                              layout.instance_bytes, fs_seed,
-                              sizeof(fs_seed)) != 0)
+    if (voleith_gf8_verify(proof, params, circuit, instance,
+                           layout.instance_bytes, fs_seed, sizeof(fs_seed),
+                           opts) != 0)
         goto out;
 
     rc = 0;
@@ -269,17 +270,17 @@ out:
 }
 
 int
-voleith_rs_chunk_cert_prove(voleith_proof_t *proof_out,
-                            const voleith_params_t *params,
-                            voleith_rs_cr_profile_t cr,
-                            const voleith_node_hash_vt *node_vt,
-                            size_t n_chunks, size_t index, const uint8_t *fwk,
-                            const uint8_t *chunk_digest,
-                            const uint8_t *merkle_root, const uint8_t *siblings,
-                            const voleith_rs_metadata_t *metadata)
+voleith_rs_chunk_cert_prove(
+    voleith_proof_t *proof_out, const voleith_params_t *params,
+    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
+    size_t n_chunks, size_t index, const uint8_t *fwk,
+    const uint8_t *chunk_digest, const uint8_t *merkle_root,
+    const uint8_t *siblings, const voleith_rs_metadata_t *metadata,
+    const voleith_threading_opts_t *opts, const uint8_t *seed)
 {
     return cert_prove_impl(proof_out, params, cr, node_vt, n_chunks, index, fwk,
-                           chunk_digest, merkle_root, siblings, metadata, 0);
+                           chunk_digest, merkle_root, siblings, metadata, 0,
+                           opts, seed);
 }
 
 int
@@ -288,10 +289,11 @@ voleith_rs_chunk_cert_verify(
     voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
     size_t n_chunks, size_t index, const uint8_t *chunk_digest,
     const uint8_t *merkle_root, const voleith_rs_metadata_t *metadata,
-    const uint8_t *R, size_t R_len)
+    const uint8_t *R, size_t R_len, const voleith_threading_opts_t *opts)
 {
     return cert_verify_impl(proof, params, cr, node_vt, n_chunks, index,
-                            chunk_digest, merkle_root, metadata, R, R_len, 0);
+                            chunk_digest, merkle_root, metadata, R, R_len, 0,
+                            opts);
 }
 
 int
@@ -300,10 +302,12 @@ voleith_rs_chunk_cert_prove_secret_dir(
     voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
     size_t n_chunks, size_t index, const uint8_t *fwk,
     const uint8_t *chunk_digest, const uint8_t *merkle_root,
-    const uint8_t *siblings, const voleith_rs_metadata_t *metadata)
+    const uint8_t *siblings, const voleith_rs_metadata_t *metadata,
+    const voleith_threading_opts_t *opts, const uint8_t *seed)
 {
     return cert_prove_impl(proof_out, params, cr, node_vt, n_chunks, index, fwk,
-                           chunk_digest, merkle_root, siblings, metadata, 1);
+                           chunk_digest, merkle_root, siblings, metadata, 1,
+                           opts, seed);
 }
 
 int
@@ -311,9 +315,11 @@ voleith_rs_chunk_cert_verify_secret_dir(
     const voleith_proof_t *proof, const voleith_params_t *params,
     voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
     size_t n_chunks, const uint8_t *chunk_digest, const uint8_t *merkle_root,
-    const voleith_rs_metadata_t *metadata, const uint8_t *R, size_t R_len)
+    const voleith_rs_metadata_t *metadata, const uint8_t *R, size_t R_len,
+    const voleith_threading_opts_t *opts)
 {
     /* index is hidden; 0 is a placeholder (not bound into the seed). */
     return cert_verify_impl(proof, params, cr, node_vt, n_chunks, 0,
-                            chunk_digest, merkle_root, metadata, R, R_len, 1);
+                            chunk_digest, merkle_root, metadata, R, R_len, 1,
+                            opts);
 }

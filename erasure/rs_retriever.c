@@ -32,8 +32,8 @@ root_from_leaf(const voleith_node_hash_vt *vt, const uint8_t *leaf,
                uint8_t *root_out)
 {
     size_t W = vt->node_bytes;
-    uint8_t cur[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t next[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t cur[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t next[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
 
     memcpy(cur, leaf, W);
     for (size_t k = 0; k < depth; k++) {
@@ -58,8 +58,8 @@ voleith_rs_recover_index(voleith_rs_cr_profile_t cr,
                          const uint8_t *siblings, size_t *index_out)
 {
     const voleith_node_hash_vt *vt;
-    uint8_t leaf[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t root_c[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t leaf[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root_c[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     size_t W, depth, index_bytes;
     int rc = -1;
 
@@ -67,7 +67,8 @@ voleith_rs_recover_index(voleith_rs_cr_profile_t cr,
         index_out == NULL)
         return -1;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    /* Hash only: the S-box form does not matter (NULL params). */
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, NULL);
     if (vt == NULL)
         return -1;
     if (n_chunks == 0 || n_chunks > VOLEITH_RS_TREE_MAX_CAPACITY)
@@ -108,6 +109,7 @@ voleith_rs_retriever_init(voleith_rs_retriever_t *r, voleith_rs_cr_profile_t cr,
 {
     const voleith_node_hash_vt *vt;
     size_t n, k, digb;
+    int rc;
 
     if (r == NULL || params == NULL || merkle_root == NULL || R == NULL ||
         metadata == NULL)
@@ -115,7 +117,7 @@ voleith_rs_retriever_init(voleith_rs_retriever_t *r, voleith_rs_cr_profile_t cr,
 
     memset(r, 0, sizeof(*r));
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, params);
     if (vt == NULL || metadata->cr_profile != cr)
         return VOLEITH_EC_ERR_PARAM;
     if (secret_index && fwk == NULL)
@@ -128,6 +130,16 @@ voleith_rs_retriever_init(voleith_rs_retriever_t *r, voleith_rs_cr_profile_t cr,
     digb = voleith_rs_cr_digest_bytes(cr);
     if (R_len != digb || metadata->chunk_size == 0)
         return VOLEITH_EC_ERR_PARAM;
+
+    /*
+     * n, k and chunk_size size the allocations below.  R is the caller's
+     * trust anchor and the metadata is only bytes from a descriptor until
+     * it is shown to be the metadata R commits to, so check that first:
+     * R = H(merkle_root || H(metadata)).  The root is digb bytes.
+     */
+    rc = voleith_rs_verify_R(R, R_len, merkle_root, digb, metadata);
+    if (rc != VOLEITH_EC_OK)
+        return rc;
 
     r->cr = cr;
     r->node_vt = vt;
@@ -165,7 +177,11 @@ voleith_rs_retriever_free(voleith_rs_retriever_t *r)
     free(r->seen);
     free(r->idx_store);
     if (r->chunk_store != NULL) {
-        voleith_secure_zero(r->chunk_store, r->k * r->chunk_bytes);
+        /* Only the chunks stored hold data; the rest is as calloc left it,
+         * and writing to it would commit memory that was never used. */
+        size_t stored = r->distinct < r->k ? r->distinct : r->k;
+
+        voleith_secure_zero(r->chunk_store, stored * r->chunk_bytes);
         free(r->chunk_store);
     }
     r->seen = NULL;
@@ -179,7 +195,8 @@ voleith_rs_retriever_offer(voleith_rs_retriever_t *r,
                            const uint8_t *chunk_bytes, size_t chunk_len,
                            const voleith_proof_t *cert, size_t public_index,
                            const uint8_t *siblings,
-                           voleith_rs_chunk_disposition_t *disp_out)
+                           voleith_rs_chunk_disposition_t *disp_out,
+                           const voleith_threading_opts_t *opts)
 {
     uint8_t digest[64];
     size_t index;
@@ -199,7 +216,7 @@ voleith_rs_retriever_offer(voleith_rs_retriever_t *r,
     if (r->secret_index) {
         vrc = voleith_rs_chunk_cert_verify_secret_dir(
             cert, r->params, r->cr, r->node_vt, r->n, digest, r->merkle_root,
-            r->metadata, r->R, r->R_len);
+            r->metadata, r->R, r->R_len, opts);
     } else {
         if (public_index >= r->n) {
             *disp_out = VOLEITH_RS_CHUNK_REJECTED;
@@ -207,7 +224,7 @@ voleith_rs_retriever_offer(voleith_rs_retriever_t *r,
         }
         vrc = voleith_rs_chunk_cert_verify(
             cert, r->params, r->cr, r->node_vt, r->n, public_index, digest,
-            r->merkle_root, r->metadata, r->R, r->R_len);
+            r->merkle_root, r->metadata, r->R, r->R_len, opts);
     }
     if (vrc != 0) {
         *disp_out = VOLEITH_RS_CHUNK_REJECTED;

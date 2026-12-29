@@ -1,0 +1,41 @@
+# Threshold check on a hashed attribute, for the v3 parameter sets.  The
+# prover knows a one-byte attribute and a 15-byte salt whose aes_dm_d7 leaf
+# hash is the public digest, and shows that attribute < limit for a public
+# one-byte limit.
+#
+# BIT splits each byte into bits typed `bit`, and ASSERT_LT compares the two
+# 8-bit values, most significant bit first, with one constraint of opening
+# degree 9 and no multiplication.  A v2 parameter set does not prove that
+# degree; tests/data/shipshape/range_check.ship is the comparison built from
+# gates, for the v2 sets.  The node hash is the degree-7 form for the same
+# reason.
+.shipshape 2
+field GF(2^8) irreducible 0x11B
+stdlib crypto-v1
+
+WITNESS -> %attr : byte
+WITNESS -> %salt : byte[15]
+INSTANCE -> %digest : byte[16]
+INSTANCE -> %limit : byte
+
+stdlib/crypto/node_hash/leaf[aes_dm_d7](%attr ++ %salt) -> %d
+ASSERT_EQUAL %d %digest
+
+BIT 7 %attr -> %a7
+BIT 6 %attr -> %a6
+BIT 5 %attr -> %a5
+BIT 4 %attr -> %a4
+BIT 3 %attr -> %a3
+BIT 2 %attr -> %a2
+BIT 1 %attr -> %a1
+BIT 0 %attr -> %a0
+BIT 7 %limit -> %l7
+BIT 6 %limit -> %l6
+BIT 5 %limit -> %l5
+BIT 4 %limit -> %l4
+BIT 3 %limit -> %l3
+BIT 2 %limit -> %l2
+BIT 1 %limit -> %l1
+BIT 0 %limit -> %l0
+
+ASSERT_LT %a7 ++ %a6 ++ %a5 ++ %a4 ++ %a3 ++ %a2 ++ %a1 ++ %a0 %l7 ++ %l6 ++ %l5 ++ %l4 ++ %l3 ++ %l2 ++ %l1 ++ %l0

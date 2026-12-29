@@ -13,6 +13,10 @@
  * single-field tamper.  Covers depth 0 (n=1), a depth-7 dataset, and the
  * full depth-8 tree, on both CR profiles.  The full Fiat-Shamir proof and
  * its tamper matrix land in plan T6.5.
+ *
+ * Every case is built twice with the default node hash (node_vt NULL): for a
+ * v2 parameter set, where the default is the norm form, and for a v3 set,
+ * where it is the d7 form.  The circuit's degree shows which form was built.
  */
 
 #include "rs_chunk_cert_circuit.h"
@@ -42,14 +46,30 @@ static int tests_passed = 0;
     } while (0)
 
 /*
+ * The default node hash follows the parameter set: the d7 form (constraint
+ * degree 7) on a v3 set, the norm form (within the v2 degree limit of 3) on
+ * a v2 set.
+ */
+static int
+form_ok(const voleith_params_t *params, const voleith_gf8_circuit_t *c)
+{
+    unsigned int deg = (unsigned int)voleith_gf8_circuit_qs_degree(c);
+
+    if (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+        return deg == 7;
+    return deg <= 3;
+}
+
+/*
  * Builds the certificate circuit and witness for chunk `index` of an
  * n-chunk dataset and exercises eval on the genuine tuple plus a battery of
  * single-field tampers.  Returns 1 on full success, 0 on any failure.
  */
 static int
-run_case(voleith_rs_cr_profile_t cr, size_t n, size_t index)
+run_case(const voleith_params_t *params, voleith_rs_cr_profile_t cr, size_t n,
+         size_t index)
 {
-    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr);
+    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr, params);
     size_t W, digb, fwkb, depth, wirec;
     uint8_t fwk[32];
     uint8_t root[64];
@@ -98,10 +118,12 @@ run_case(voleith_rs_cr_profile_t cr, size_t n, size_t index)
     c = voleith_gf8_circuit_new();
     if (c == NULL)
         goto done;
-    if (voleith_rs_chunk_cert_build_circuit(c, cr, NULL, n, index, &layout) !=
-        0)
+    if (voleith_rs_chunk_cert_build_circuit(c, params, cr, NULL, n, index,
+                                            &layout) != 0)
         goto done;
     if (!voleith_gf8_circuit_ok(c) || voleith_gf8_circuit_validate(c) != 0)
+        goto done;
+    if (!form_ok(params, c))
         goto done;
 
     /* Layout totals agree with the circuit's wire counts. */
@@ -120,7 +142,7 @@ run_case(voleith_rs_cr_profile_t cr, size_t n, size_t index)
     witness = calloc(layout.witness_bytes, 1);
     if (witness == NULL)
         goto done;
-    if (voleith_rs_chunk_cert_build_witness(cr, NULL, n, index, fwk,
+    if (voleith_rs_chunk_cert_build_witness(params, cr, NULL, n, index, fwk,
                                             digests + index * digb, siblings,
                                             &layout, witness) != 0)
         goto done;
@@ -184,9 +206,10 @@ done:
  * Returns 1 on full success, 0 on any failure.
  */
 static int
-run_case_secret(voleith_rs_cr_profile_t cr, size_t n, size_t index)
+run_case_secret(const voleith_params_t *params, voleith_rs_cr_profile_t cr,
+                size_t n, size_t index)
 {
-    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr);
+    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr, params);
     size_t W, digb, fwkb, depth, wirec;
     uint8_t fwk[32];
     uint8_t root[64];
@@ -234,10 +257,12 @@ run_case_secret(voleith_rs_cr_profile_t cr, size_t n, size_t index)
     c = voleith_gf8_circuit_new();
     if (c == NULL)
         goto done;
-    if (voleith_rs_chunk_cert_build_circuit_secret_dir(c, cr, NULL, n,
+    if (voleith_rs_chunk_cert_build_circuit_secret_dir(c, params, cr, NULL, n,
                                                        &layout) != 0)
         goto done;
     if (!voleith_gf8_circuit_ok(c) || voleith_gf8_circuit_validate(c) != 0)
+        goto done;
+    if (!form_ok(params, c))
         goto done;
     if (!layout.secret_dir || layout.dirs_bytes != depth ||
         layout.witness_bytes != voleith_gf8_circuit_witness_count(c) ||
@@ -254,8 +279,8 @@ run_case_secret(voleith_rs_cr_profile_t cr, size_t n, size_t index)
     if (witness == NULL)
         goto done;
     if (voleith_rs_chunk_cert_build_witness_secret_dir(
-            cr, NULL, n, index, fwk, digests + index * digb, siblings, &layout,
-            witness) != 0)
+            params, cr, NULL, n, index, fwk, digests + index * digb, siblings,
+            &layout, witness) != 0)
         goto done;
 
     wirec = voleith_gf8_circuit_wire_count(c);
@@ -362,23 +387,56 @@ main(void)
     };
     size_t nsecret = sizeof(secret_cases) / sizeof(secret_cases[0]);
 
+    const struct {
+        const voleith_params_t *params;
+        const char *name;
+    } sets[] = {
+        {&voleith_params_em_128f, "v2 norm"},
+        {&voleith_params_em_128f_v3, "v3 d7"},
+    };
+    char name[96];
+
     printf("=== RS chunk membership certificate circuit tests ===\n");
 
-    for (size_t i = 0; i < ncases; i++) {
-        TEST(cases[i].name);
-        if (run_case(cases[i].cr, cases[i].n, cases[i].index))
-            PASS();
-        else
-            FAIL("eval/binding");
+    for (size_t s = 0; s < sizeof(sets) / sizeof(sets[0]); s++) {
+        for (size_t i = 0; i < ncases; i++) {
+            snprintf(name, sizeof(name), "%s %s", sets[s].name, cases[i].name);
+            TEST(name);
+            if (run_case(sets[s].params, cases[i].cr, cases[i].n,
+                         cases[i].index))
+                PASS();
+            else
+                FAIL("eval/binding");
+        }
+
+        for (size_t i = 0; i < nsecret; i++) {
+            snprintf(name, sizeof(name), "%s %s", sets[s].name,
+                     secret_cases[i].name);
+            TEST(name);
+            if (run_case_secret(sets[s].params, secret_cases[i].cr,
+                                secret_cases[i].n, secret_cases[i].index))
+                PASS();
+            else
+                FAIL("eval/binding/soundness");
+        }
     }
 
-    for (size_t i = 0; i < nsecret; i++) {
-        TEST(secret_cases[i].name);
-        if (run_case_secret(secret_cases[i].cr, secret_cases[i].n,
-                            secret_cases[i].index))
+    /* A builder without a parameter set is refused. */
+    {
+        voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
+        voleith_rs_chunk_cert_layout_t layout;
+
+        TEST("NULL params refused by both circuit builders");
+        if (c != NULL &&
+            voleith_rs_chunk_cert_build_circuit(c, NULL, VOLEITH_RS_CR_128,
+                                                NULL, 4, 1, &layout) == -1 &&
+            voleith_rs_chunk_cert_build_circuit_secret_dir(
+                c, NULL, VOLEITH_RS_CR_128, NULL, 4, &layout) == -1)
             PASS();
         else
-            FAIL("eval/binding/soundness");
+            FAIL("accepted");
+        if (c != NULL)
+            voleith_gf8_circuit_free(c);
     }
 
     printf("\n=== Results: %d/%d passed ===\n", tests_passed, tests_run);

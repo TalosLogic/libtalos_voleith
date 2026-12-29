@@ -32,19 +32,22 @@
  * sub-symbols).  The paper's worked-figure instantiation is GF(2^8), t = 2
  * (nibble sub-symbols); the codec runs that too so the figures serve as KATs.
  *
- * This is a PLAINTEXT data layer (not constant-time): it operates on whole
- * generation matrices in the clear, not on a VOLE witness.  The matching ZK
+ * This is a PLAINTEXT data layer: it operates on whole generation matrices
+ * in the clear, not on a VOLE witness.  Its timing posture is the next
+ * paragraph.  The matching ZK
  * proof is the separate in-circuit work (plan T7.5 / T7.6).
  *
  * SIDE-CHANNEL / TIMING POSTURE (read before deploying): this codec's inputs
  * ARE secret (the coefficient matrix L, its inverse L^{-1}, and the partial
- * permutation perm), so the whole secret-key path is constant-time: no secret
- * value is used as a memory index and no branch depends on a secret.
+ * permutation perm), so the secret-key path is written to be constant-time:
+ * no secret value is used as a memory index and no branch depends on a
+ * secret, with the two exceptions named at the end of this paragraph.
  *   - keygen derives the permutation with an oblivious Fisher-Yates shuffle
  *     (masked full-array swap) whose index draws consume a FIXED number of PRG
- *     bytes -- a Lemire multiply-shift reduction, no reject loop -- so total
- *     PRG consumption and thus timing do not depend on the seed; L is then
- *     rejection-sampled to full rank; the safe-default generation is
+ *     bytes -- a Lemire multiply-shift reduction, no reject loop -- so the
+ *     shuffle's PRG consumption and thus its timing do not depend on the
+ *     seed; L is then rejection-sampled to full rank (its retry count is
+ *     one of the exceptions below); the safe-default generation is
  *     deterministic in (seed, generation_id);
  *   - the permutation apply (voleith_confrlnc_permute / _permute_inverse) and
  *     the bring-your-own key validation (voleith_confrlnc_validate_key) use a
@@ -59,9 +62,15 @@
  *   - the underlying GF(2^w) mul / inv are already constant-time.
  * The secret-dependent observables that remain are the singular / non-singular
  * return code (one bit, unavoidable at the API) and the retry count of keygen's
- * L rejection sampler, which redraws only when a random matrix is singular
- * (~2^-16 over GF(2^16)); that is a genuinely negligible residual, not tied to
- * any single secret value, and independent of the seed's actual key value.
+ * L rejection sampler, which redraws only when a random matrix is singular.
+ * Over GF(2^16) that is about 2^-16 of the seeds, a negligible residual.
+ * Over GF(2^8), which the same keygen accepts, it is about 0.4 % (measured
+ * over 200,000 seeds: 777 redraws at m = 4, 742 at m = 8; 2 over GF(2^16)
+ * at m = 4), and a redraw costs another m * m draw and another inversion,
+ * so there the time of keygen does tell whether the first draw was
+ * singular.  That bit concerns the discarded draw, not the L that is kept,
+ * to the extent that successive outputs of the PRG tell nothing about one
+ * another; it is not tied to any single secret value.
  * (The permutation index sampler no longer rejects -- see above.)  Note the
  * total-time timing tests bound access-COUNT and branch leaks but are largely
  * blind to access-ORDER leaks; the oblivious-access property above is

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 cmake_minimum_required(VERSION 3.16)
-project(libvoleith VERSION 1.13.0 LANGUAGES C)
+project(libvoleith VERSION 2.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -18,23 +18,12 @@ option(VOLEITH_BUILD_TESTS "Build test suite" ON)
 option(VOLEITH_BUILD_EXAMPLES "Build example programs" ON)
 option(VOLEITH_BUILD_SHARED "Build shared library (libvoleith.so/.dylib) in addition to static" OFF)
 option(VOLEITH_BUILD_DUDECT "Build dudect timing-validation harness (tools/dudect)" OFF)
+option(VOLEITH_BUILD_CT_TRACE "Build the instruction-path comparison tool (tools/ct_trace; x86_64 Linux only)" OFF)
 option(VOLEITH_BUILD_BENCH "Build FS-hash microbenchmarks (tools/bench_fs_hash)" OFF)
-option(VOLEITH_BUILD_REGISTRY_FREEZE "Build the crypto-v1 registry freeze tool (tools/shipshape_registry_freeze)" OFF)
+option(VOLEITH_BUILD_REGISTRY_FREEZE "Build the Shipshape registry freeze tool (tools/shipshape_registry_freeze)" OFF)
 option(VOLEITH_FUZZ "Build libFuzzer parser harnesses (clang only; fuzz/)" OFF)
 option(VOLEITH_SANITIZE "Instrument the library, tests, and examples with AddressSanitizer + UndefinedBehaviorSanitizer (GCC or Clang; use a dedicated build dir)" OFF)
 option(VOLEITH_SANITIZE_THREAD "Instrument the library, tests, and examples with ThreadSanitizer (data-race detector; GCC or Clang; use a dedicated build dir; mutually exclusive with VOLEITH_SANITIZE and VOLEITH_FUZZ)" OFF)
-option(VOLEITH_LEGACY_VERIFY "Accept pre-header proofs in voleith_verify (legacy fallback; SECURITY: legacy path skips header circuit/params identity binding, set OFF if you also accept v1 headered proofs)" ON)
-
-# Propagate VOLEITH_LEGACY_VERIFY as a compile definition for every
-# target defined below.  The macro gates the dual-path verifier
-# fallback in proof/proof.c and proof/gf8_proof.c.  See
-# docs/PROOF_METADATA_HEADER_DESIGN.md.
-if(VOLEITH_LEGACY_VERIFY)
-    add_compile_definitions(VOLEITH_LEGACY_VERIFY=1)
-    message(STATUS "voleith: legacy (pre-header) proof verification = ENABLED")
-else()
-    message(STATUS "voleith: legacy (pre-header) proof verification = DISABLED")
-endif()
 
 # When fuzzing is enabled, instrument the whole library (the parsers under
 # test included) for coverage-guided fuzzing plus AddressSanitizer and
@@ -348,9 +337,10 @@ set(VOLEITH_CORE_SOURCES
     core/prg.c
     core/keccak_wiring.c
     core/backend_notice.c
+    core/stack_scrub.c
     vole/vc.c
     vole/convert.c
-    vole/voleith.c
+    vole/vole.c
     vole/vole_crt.c
     proof/circuit.c
     proof/gf8_circuit.c
@@ -370,6 +360,7 @@ set(VOLEITH_CORE_SOURCES
     proof/vole_hash.c
     proof/qs_bitness.c
     proof/qs_highdeg.c
+    proof/syndrome_eval.c
     proof/keccak_roundmatch.c
     proof/proof.c
     proof/gf8_proof.c
@@ -388,34 +379,22 @@ set(VOLEITH_CORE_SOURCES
     proof/rs_opener_argus_gf8.c
     proof/rs_opener_shake.c
     circuits/aes_circuit.c
-    circuits/aes_gf8_circuit.c
+    circuits/aes_key_schedule_gf8_circuit.c
     circuits/aes_norm_gf8_circuit.c
     circuits/aes_d7_gf8_circuit.c
-    circuits/grostl_gf8_circuit.c
     circuits/grostl_norm_gf8_circuit.c
     circuits/grostl_d7_gf8_circuit.c
     circuits/aes_cmac_circuit.c
-    circuits/aes_cmac_gf8_circuit.c
     circuits/aes_cmac_norm_gf8_circuit.c
     circuits/aes_cmac_d7_gf8_circuit.c
     circuits/kdf_ctr_cmac_circuit.c
-    circuits/kdf_ctr_cmac_gf8_circuit.c
     circuits/kdf_ctr_cmac_norm_gf8_circuit.c
     circuits/kdf_ctr_cmac_d7_gf8_circuit.c
-    circuits/merkle_circuit.c
-    circuits/merkle_gf8_circuit.c
-    circuits/merkle_grostl_gf8_circuit.c
-    circuits/indexed_merkle_circuit.c
-    circuits/indexed_merkle_gf8_circuit.c
-    circuits/indexed_merkle_grostl_gf8_circuit.c
     circuits/range_gf8_circuit.c
-    circuits/node_hash_hirose_gf8.c
     circuits/node_hash_hirose_norm_gf8.c
     circuits/node_hash_hirose_d7_gf8.c
-    circuits/node_hash_aes_gf8.c
     circuits/node_hash_aes_norm_gf8.c
     circuits/node_hash_aes_d7_gf8.c
-    circuits/node_hash_grostl_gf8.c
     circuits/node_hash_grostl_norm_gf8.c
     circuits/node_hash_grostl_d7_gf8.c
     circuits/merkle_vt_gf8_circuit.c
@@ -452,7 +431,6 @@ set(VOLEITH_PARSERS_SOURCES
     parsers/shipshape_witness.c
     parsers/shipshape_witgen_dispatch.c
     parsers/shipshape_witgen_aes.c
-    parsers/shipshape_witgen_cmac_grostl.c
     parsers/shipshape_witgen_construction.c
 )
 list(APPEND VOLEITH_CORE_SOURCES ${VOLEITH_PARSERS_SOURCES})
@@ -634,8 +612,18 @@ if(VOLEITH_BUILD_SHARED)
     set_target_properties(voleith_core_shared PROPERTIES
         OUTPUT_NAME talos_voleith
         VERSION     ${PROJECT_VERSION}
-        SOVERSION   ${PROJECT_VERSION_MAJOR}
+        # 2.x promises source compatibility, not binary compatibility (README,
+        # "Compatibility"), so the soname changes with every minor release.
+        SOVERSION   ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
     )
+    # Export the library's own names only (tools/public_api/exports.map).
+    if(APPLE)
+        target_link_options(voleith_core_shared PRIVATE
+            "LINKER:-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/tools/public_api/exports_macos.txt")
+    elseif(UNIX)
+        target_link_options(voleith_core_shared PRIVATE
+            "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/tools/public_api/exports.map")
+    endif()
     target_include_directories(voleith_core_shared PUBLIC ${VOLEITH_CORE_INCLUDES})
     voleith_apply_hw_flags(voleith_core_shared)
     target_sources(voleith_core_shared PRIVATE "${VOLEITH_CRT_DATA}")
@@ -655,6 +643,10 @@ endif()
 
 if(VOLEITH_BUILD_DUDECT)
     add_subdirectory(tools/dudect)
+endif()
+
+if(VOLEITH_BUILD_CT_TRACE)
+    add_subdirectory(tools/ct_trace)
 endif()
 
 if(VOLEITH_BUILD_BENCH)

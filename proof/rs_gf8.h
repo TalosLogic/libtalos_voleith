@@ -26,10 +26,10 @@
 #ifndef VOLEITH_RS_GF8_H
 #define VOLEITH_RS_GF8_H
 
-#include "gf8_circuit.h"         /* voleith_gf8_circuit_t, gf8_wire_id */
-#include "params_fingerprint.h"  /* VOLEITH_PARAMS_FINGERPRINT_BYTES */
-#include "proof.h"               /* voleith_params_t, voleith_proof_t */
-#include "rs_membership_gf8.h"   /* membership core: cfg, validate, absorber */
+#include "gf8_circuit.h"        /* voleith_gf8_circuit_t, voleith_gf8_wire_id */
+#include "params_fingerprint.h" /* VOLEITH_PARAMS_FINGERPRINT_BYTES */
+#include "proof.h"              /* voleith_params_t, voleith_proof_t */
+#include "rs_membership_gf8.h"  /* membership core: cfg, validate, absorber */
 #include "rs_opener_argus_gf8.h" /* V5 opener param sets + (M,s,ct) layout */
 
 #include <stddef.h>
@@ -113,8 +113,8 @@ typedef struct {
      * pointer (function pointers are not portable across processes / builds).
      */
     void (*custom_predicate)(voleith_gf8_circuit_t *c,
-                             const gf8_wire_id *attr_wires, size_t n_attrs,
-                             void *ctx);
+                             const voleith_gf8_wire_id *attr_wires,
+                             size_t n_attrs, void *ctx);
     void *custom_predicate_ctx;
 
     /* --- V2: linkable nullifier (scope_bytes == 0 disables) --- */
@@ -130,8 +130,10 @@ typedef struct {
     size_t depth_e; /* log2(max epochs per identity); <= 24 */
     const voleith_node_hash_vt *epoch_hash; /* NULL = membership.tree_hash */
     size_t epoch_sk_bytes;                  /* GGM seed width; 16 or 32 */
-    size_t leaf_salt_bytes;     /* V3+V6 attribute-blinding salt; 0 = none */
-    int epoch_hash_preimage_ok; /* opt-in: relax epoch_hash strength rule (Q4) */
+    size_t leaf_salt_bytes; /* V3+V6 attribute-blinding salt; 0 = none */
+    /* opt-in: relax the epoch_hash strength rule (Q4).  Refused with the
+     * nullifier (scope_bytes > 0); see voleith_rs_config_validate. */
+    int epoch_hash_preimage_ok;
 
     /* --- V5: designated opener (enable_opener == 0 disables) ---
      * The Argus QC-MDPC opener.  opener_set selects the (lambda, n0) parameter
@@ -144,22 +146,15 @@ typedef struct {
      * is on, a lambda/8-byte id field joins the leaf preimage (Q2) and is shared
      * with the V4 commitment id (Q8: commit_id_bytes == lambda/8).
      *
-     * opener_otp_d7 selects the degree form of the OTP/KDF hash (AES-DM at
-     * lambda=128, Grostl-256 at lambda=256): 0 (default) emits the frozen twin,
-     * byte-identical to pre-1.14 proofs; 1 emits the FAEST v3 degree-7 twin,
-     * smaller inv_in (AES-DM 120 vs 200 bytes/block).  Both forms are zero-form
-     * and prove under v2 or v3, but the smaller witness only shrinks the PROOF
-     * under v3 (v2's per-rep proof size does not reflect it), so set it for a v3
-     * proof, matching the d7 node-hash vt chosen for the membership tree; under
-     * v2 it is valid but gives no size benefit, so keep 0 there.  It is a no-op
-     * when enable_opener == 0.  The flag joins the cfg-fingerprint only when set,
-     * so every d7=0 opener fingerprint stays byte-identical to the pre-selector
-     * value (Q4). */
+     * The OTP/KDF hash (AES-DM at lambda=128, Grostl-256 at lambda=256) is
+     * emitted on the FAEST v3 degree-7 S-box form, and the syndrome and
+     * less-than constraints are of degree idx_bits or above, so a config with
+     * enable_opener set signs and verifies on a v3 parameter set only;
+     * voleith_rs_sign and voleith_rs_verify return -1 for it on a v2 set. */
     int enable_opener;
     voleith_rs_opener_argus_set_t opener_set;
     const uint8_t *opener_pk;
     size_t opener_pk_bytes;
-    int opener_otp_d7;
 } voleith_rs_config_t;
 
 /* ================================================================
@@ -226,10 +221,20 @@ uint8_t voleith_rs_module_bitmap(const voleith_rs_config_t *cfg);
  *   nullifier: scope_bytes > 0 imposes no extra constraint on its own.
  *
  *   spent_set: depth_s > 0 requires scope_bytes > 0 (a spent set needs a
- *     nullifier to spend) and depth_s <= VOLEITH_RS_MEMBERSHIP_MAX_DEPTH.
+ *     nullifier to spend), depth_s <= VOLEITH_RS_MEMBERSHIP_MAX_DEPTH, and
+ *     the spent-set record, 2 * voleith_rs_nullifier_bytes(cfg) +
+ *     VOLEITH_RSV1_REV_INDEX_BYTES bytes, within the leaf capacity of
+ *     tree_hash (same rule as the OWF input width above).
  *
- *   commitment: enable_commitment != 0 requires commit_id_bytes >= 1 and
- *     commit_rand_bytes >= 1.
+ *   commitment: enable_commitment != 0 requires commit_id_bytes >= 1,
+ *     commit_rand_bytes >= 1, and commit_id_bytes + commit_rand_bytes
+ *     within the leaf capacity of tree_hash (C is its leaf function over
+ *     id || rand).
+ *
+ *   revocation (membership.depth_r > 0): the revocation record,
+ *     2 * node_bytes + VOLEITH_RSV1_REV_INDEX_BYTES bytes, within the leaf
+ *     capacity of tree_hash (checked by the structural membership
+ *     validator).
  *
  *   epoch (V6, depth_e > 0): depth_e <= VOLEITH_RS_EPOCH_MAX_DEPTH;
  *     epoch_hash (or tree_hash when NULL) node_bytes == tree_hash
@@ -238,8 +243,12 @@ uint8_t voleith_rs_module_bitmap(const voleith_rs_config_t *cfg);
  *     via the epoch subtree, not a static sk); strength rule
  *     epoch_hash->cr_bits >= tree_hash->cr_bits, relaxed to
  *     2*epoch_hash->cr_bits >= tree_hash->cr_bits when
- *     epoch_hash_preimage_ok.  leaf_salt_bytes > 0 requires depth_e > 0
- *     and attr_schema != NULL.  When V6 is on, the OWF leaf preimage is
+ *     epoch_hash_preimage_ok.  epoch_hash_preimage_ok is refused when
+ *     scope_bytes > 0: the nullifier is keyed with sk_t, and one tag per
+ *     scope and epoch needs the epoch tree to bind the member who built
+ *     it, which is collision resistance.  leaf_salt_bytes > 0 requires
+ *     depth_e > 0 and attr_schema != NULL.  When V6 is on, the OWF leaf
+ *     preimage is
  *     epoch_root || attributes || salt (V3 on) or just epoch_root (V3
  *     off, no OWF); the leaf-capacity bound is checked against that.
  *
@@ -278,7 +287,6 @@ int voleith_rs_config_validate(const voleith_rs_config_t *cfg);
  *                   epoch_sk_bytes_le8 || leaf_salt_bytes_le8 ||
  *                   epoch_hash_preimage_ok_byte
  *   [if opener]     opener_set_le4 || SHAKE256(M)[0:16] || hash_id_byte
- *                   [|| 0x01 iff opener_otp_d7]
  *
  * then squeezes 16 bytes.  The opener section is absorbed last (highest
  * module bit), so every bit-6-off fingerprint is byte-identical to the
@@ -346,14 +354,18 @@ typedef struct {
     const uint8_t *spent_next_index; /* VOLEITH_RSV1_REV_INDEX_BYTES (8) */
 
     /* V6 epoch subtree (depth_e > 0).  epoch_sk and epoch_salt are secret
-     * witness inputs; epoch_siblings are the public epoch-tree node hashes;
+     * witness inputs; epoch_siblings are node hashes of the signer's own
+     * epoch tree, a witness input as well: they hold no key, but they
+     * determine the epoch root and with it which member signs
+     * (rs_epoch_gf8.h, at public_nodes);
      * epoch is the public epoch index (like `scope`, it lives here only
      * because the packer needs it to order the epoch inode inv_in walk, and
      * it is separately bound into fs_seed via pub->epoch).  Typically threaded
      * from a voleith_rs_epoch_state_t by voleith_rs_epoch_sign. */
     const uint8_t *epoch_sk;       /* epoch_sk_bytes (secret sk_t) */
     const uint8_t *epoch_salt;     /* leaf_salt_bytes (secret; NULL if 0) */
-    const uint8_t *epoch_siblings; /* depth_e * node_bytes (public) */
+    const uint8_t *epoch_siblings; /* depth_e * node_bytes (witness; no key,
+                                    * identifies the signer) */
     uint64_t epoch;                /* public epoch index t */
 
     /* V5 opener (enable_opener): the SECRET support of the QC-MDPC error e,
@@ -373,6 +385,9 @@ typedef struct {
  *   [nullifier CMAC inv_in] | [revocation inv_in] | [spent-set inv_in]
  *
  * cfg / layout MUST come from the same voleith_rs_build_circuit call.
+ * The nullifier inv_in is built in the form that call selected (norm for
+ * a v2 parameter set, degree 7 for a v3 set; layout->vole_kind), so the
+ * witness is only valid for a proof under that kind of set.
  * sk is cfg->membership.sk_bytes.  attrs is the schema-ordered attribute
  * payload (NULL iff no attr_schema).  id / rand are commit_id_bytes /
  * commit_rand_bytes (NULL iff !enable_commitment).  path supplies the
@@ -380,8 +395,9 @@ typedef struct {
  * depth_r > 0), the scope value (iff scope_bytes > 0), and the spent-set
  * adjacent record (iff depth_s > 0).
  *
- * Returns 0 on success, -1 on NULL required argument, leaf_index out of
- * range, config validation failure, or propagated vt builder failure.
+ * Returns 0 on success, -1 on NULL required argument, a leaf, revocation
+ * neighbour, spent-set neighbour or epoch index out of its tree, config
+ * validation failure, or propagated vt builder failure.
  * On failure witness_out is left in an unspecified state.
  */
 int voleith_rs_pack_witness(const voleith_rs_config_t *cfg,
@@ -483,7 +499,11 @@ int voleith_rs_ring_build(const voleith_rs_config_t *cfg, const uint8_t *sks,
  * ================================================================ */
 
 /* Byte length of the composed fs_seed. */
-#define VOLEITH_RS_FS_SEED_BYTES 16
+/* 64 bytes (512 bits, 2*lambda at the 256-bit level) at every security
+ * level.  fs_seed is the only place the message enters the proof, so its
+ * collision resistance is the message-binding strength of the signature.
+ * Releases before 2.0.0 used 16 bytes (2^64 collisions). */
+#define VOLEITH_RS_FS_SEED_BYTES 64
 
 /* Single-byte version tag locking the §1.4 absorb layout. */
 #define VOLEITH_RS_FS_SEED_FMT_VERSION 0x01
@@ -534,7 +554,10 @@ typedef struct {
     /* V5 opener (enable_opener): the public syndrome s (block_bytes = ceil(p/8),
      * LSB-first bits) and the DEM tag_ct (key_bytes = lambda/8).  s is expanded
      * to the p syndrome bit instance wires by the packer; tag_ct fills the
-     * key_bytes tag_ct instance wires.  Required iff cfg->enable_opener. */
+     * key_bytes tag_ct instance wires.  Required iff cfg->enable_opener.
+     * When p is not a multiple of 8 the bits above p in the last byte of s
+     * are padding and must be zero: voleith_rs_sign and voleith_rs_verify
+     * return -1 for an s with one set, and the opener refuses it. */
     const uint8_t *opener_s;      /* block_bytes = ceil(p/8) */
     const uint8_t *opener_tag_ct; /* key_bytes = lambda/8 */
 } voleith_rs_public_t;
@@ -585,7 +608,7 @@ int voleith_rs_pack_instance(const voleith_rs_config_t *cfg,
  * Returns 0 on success, -1 on a NULL required argument (per the module
  * gating documented on voleith_rs_public_t; m may be NULL only when
  * m_len == 0), config validation/fingerprint failure, or node_bytes
- * exceeding MERKLE_VT_MAX_NODE_BYTES.
+ * exceeding VOLEITH_MERKLE_VT_MAX_NODE_BYTES.
  */
 int voleith_rs_compute_fs_seed(const voleith_rs_config_t *cfg,
                                const voleith_rs_public_t *pub, const uint8_t *m,
@@ -600,7 +623,7 @@ int voleith_rs_compute_fs_seed(const voleith_rs_config_t *cfg,
  * voleith_rs_sig_t - on-the-wire composable ring signature.
  *
  * In RS.SIGN the .data buffer is the raw gf8_proof bytes from
- * voleith_gf8_prove_v2.  RS.SER wraps these with the versioned "VRSC"
+ * voleith_gf8_prove.  RS.SER wraps these with the versioned "VRSC"
  * envelope.  Allocated by voleith_rs_sign; freed with voleith_rs_sig_free.
  */
 typedef struct {
@@ -648,7 +671,7 @@ int voleith_rs_opener_seal(const voleith_rs_config_t *cfg,
  * Builds the superset circuit, packs the witness from the secret inputs
  * (sk, attrs, path-borne id/rand and adjacent records), fills the
  * instance from the public inputs, composes the fs_seed, and calls
- * voleith_gf8_prove_v2.  Because prove_v2 runs circuit_eval first, a
+ * voleith_gf8_prove.  Because prove runs circuit_eval first, a
  * wrong sk / wrong sibling / wrong attribute / out-of-range predicate /
  * wrong T fails here with -1 (X-10 discipline).
  *
@@ -665,6 +688,23 @@ int voleith_rs_opener_seal(const voleith_rs_config_t *cfg,
  *   pub     - all public inputs (membership_root + each enabled module's
  *             public fields), bound into both the instance and the fs_seed.
  *   m,m_len - message bound via Fiat-Shamir (m NULL only if m_len == 0).
+ *   opts    - threading options (voleith_threading_opts_t, proof.h).  NULL is
+ *             single-threaded; &(voleith_threading_opts_t){ .nthreads = 0 }
+ *             uses every physical core.  The pool threads the VOLE commit
+ *             and the QuickSilver prove; the signature bytes do not depend
+ *             on the worker count.
+ *   seed    - optional params->lambda / 8 bytes of caller randomness, passed
+ *             to voleith_gf8_prove and absorbed there as rho.  See
+ *             "Randomness" below.
+ *
+ * Randomness.  The library has no random source.  With seed == NULL signing
+ * is deterministic in (cfg, params, sk, attrs, path, pub, m): the same inputs
+ * give the same bytes, and anyone who holds them can recompute the signature
+ * and compare.  A seed makes each signature different; it must come from the
+ * caller's random source and be used once.  Two module inputs are separate
+ * from the seed and also caller-supplied: the randomness given to
+ * voleith_rs_opener_seal (enable_opener) and path->commit_rand
+ * (enable_commitment).
  *
  * Returns 0 on success, -1 on NULL/invalid argument, a missing required
  * public/secret field for an enabled module, proof-system failure (incl.
@@ -674,32 +714,18 @@ int voleith_rs_sign(voleith_rs_sig_t *sig_out, const voleith_rs_config_t *cfg,
                     const voleith_params_t *params, const uint8_t *sk,
                     const uint8_t *attrs, const voleith_rs_path_t *path,
                     const voleith_rs_public_t *pub, const uint8_t *m,
-                    size_t m_len);
-
-/*
- * voleith_rs_sign_ex - voleith_rs_sign with threading options.
- *
- * Identical to voleith_rs_sign but routes a worker pool into the prover.
- * opts == NULL requests the physical-core default; opts = { .nthreads = 1 }
- * (or .pool == NULL with nthreads 1) is exactly voleith_rs_sign.  The pool
- * parallelises the VOLE commit and the QuickSilver prove - the dominant
- * signing cost - and the output proof bytes are independent of thread
- * count.  This is the primary lever for sub-second signing of the heavy V5
- * designated-opener circuit.  voleith_rs_sign stays single-threaded, matching
- * the library convention that threading is opt-in via an _ex entry point.
- */
-int voleith_rs_sign_ex(voleith_rs_sig_t *sig_out,
-                       const voleith_rs_config_t *cfg,
-                       const voleith_params_t *params, const uint8_t *sk,
-                       const uint8_t *attrs, const voleith_rs_path_t *path,
-                       const voleith_rs_public_t *pub, const uint8_t *m,
-                       size_t m_len, const voleith_threading_opts_t *opts);
+                    size_t m_len, const voleith_threading_opts_t *opts,
+                    const uint8_t *seed);
 
 /*
  * voleith_rs_verify - verify a composable ring signature.
  *
  * Rebuilds the circuit (deterministic in cfg), fills the instance from
- * pub, recomputes the fs_seed, and calls voleith_gf8_verify_v2.
+ * pub, recomputes the fs_seed, and calls voleith_gf8_verify.
+ *
+ * opts is the threading options: NULL is single-threaded, otherwise the
+ * VOLE reconstruct and the QuickSilver verify run across the worker pool.
+ * The verdict does not depend on the worker count.
  *
  * Returns 0 if the signature verifies, -1 otherwise.  A different cfg or
  * any tampered public field changes the fs_seed / instance and rejects.
@@ -708,19 +734,7 @@ int voleith_rs_verify(const voleith_rs_sig_t *sig,
                       const voleith_rs_config_t *cfg,
                       const voleith_params_t *params,
                       const voleith_rs_public_t *pub, const uint8_t *m,
-                      size_t m_len);
-
-/*
- * As voleith_rs_verify, with a threading pool (opts): threads the VOLE
- * reconstruct and QuickSilver-verify across the worker pool (verdict
- * independent of the worker count).  voleith_rs_verify is the single-threaded
- * special case.
- */
-int voleith_rs_verify_ex(const voleith_rs_sig_t *sig,
-                         const voleith_rs_config_t *cfg,
-                         const voleith_params_t *params,
-                         const voleith_rs_public_t *pub, const uint8_t *m,
-                         size_t m_len, const voleith_threading_opts_t *opts);
+                      size_t m_len, const voleith_threading_opts_t *opts);
 
 /* ================================================================
  * Linkability (V2.LINK).
@@ -839,7 +853,7 @@ const uint8_t *voleith_rs_nullifier(const voleith_rs_config_t *cfg,
 typedef struct {
     const uint8_t *id;
     const uint8_t *rand;
-    uint8_t commitment[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t commitment[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     size_t commitment_bytes;
 } voleith_rs_claim_t;
 
@@ -859,7 +873,7 @@ typedef struct {
  *
  * Returns 0 on success, -1 on NULL argument, a config with the commitment
  * module disabled, validation failure, node_bytes over
- * MERKLE_VT_MAX_NODE_BYTES, or leaf-hash failure.  claim_out is zeroed on
+ * VOLEITH_MERKLE_VT_MAX_NODE_BYTES, or leaf-hash failure.  claim_out is zeroed on
  * failure.
  */
 int voleith_rs_claim_produce(const voleith_rs_config_t *cfg, const uint8_t *id,
@@ -890,38 +904,49 @@ int voleith_rs_claim_verify(const voleith_rs_config_t *cfg, const uint8_t *C,
 /* ================================================================
  * Serialization (RS.SER): "VRSC" envelope around the gf8_proof bytes.
  *
- * Two wire formats share the fixed 37-byte header:
- *
  *   offset  size  field
  *   ------  ----  -----
  *        0     4  magic = "VRSC"
- *        4     1  format_version (1 or 2)
+ *        4     1  format_version = 3
  *        5    16  cfg_fingerprint    (voleith_rs_config_fingerprint)
  *       21    16  params_fingerprint (voleith_params_fingerprint)
+ *       37   ...  sections
  *
- * format_version 1 (legacy, 1.8.0-compatible) then appends the proof:
- *       37     4  gf8_proof_len, big-endian uint32
- *       41   ...  gf8_proof bytes
- *
- * format_version 2 then appends a sequence of tagged, length-prefixed
+ * The 37-byte header is followed by a sequence of tagged, length-prefixed
  * sections, each:  tag (1) | payload_len big-endian uint32 (4) | payload.
  * Sections carry the signature's public per-module outputs: the base proof is
  * the PROOF section, and the designated-opener Argus tag (hash_id || s ||
  * tag_ct, byte-identical to syndrome's tag layout, handed verbatim to
  * syndrome_argus_open) is the OPENER section.  A PROOF section is mandatory
  * and section tags are unique within a blob; duplicates, truncation, and a
- * missing proof are rejected.  Unknown section tags are preserved (forward
- * compatible), so a future module's section survives an older reader; a
- * tampered PROOF tag is caught (no proof), a tampered OPENER tag surfaces as a
- * missing opener section.
+ * missing proof are rejected.  Unknown section tags are preserved, so a
+ * later module's section survives an older reader; a tampered PROOF tag is
+ * caught (no proof), a tampered OPENER tag surfaces as a missing opener
+ * section.
+ *
+ * The envelope is a container and authenticates nothing: it has no checksum
+ * or MAC.  The PROOF section is checked by voleith_rs_verify, and the s and
+ * tag_ct of the OPENER tag are bound to the proof when they are given to
+ * the verifier.  The proof does not bind the tag's hash_id byte or its
+ * length, so the reader checks them: a blob whose OPENER section is not
+ * 1 + block_bytes + key_bytes long, or does not start with the opener set's
+ * KDF primitive id, or is present under a configuration without the opener,
+ * is rejected by voleith_rs_sig_unpack_init.  Any other
+ * section (voleith_rs_sig_pack_section) can be changed, removed or added in
+ * a valid blob and the blob still unpacks with the same proof.  Data carried
+ * that way is authenticated only if the caller includes it in the signed
+ * message.
+ *
+ * format_version 1 (proof only, no sections) and 2 (sections) are the 1.x
+ * formats.  A 1.x signature does not verify under 2.0.0, so both are rejected
+ * on the version byte.
  *
  * The streaming builder (voleith_rs_sig_pack_init / _proof / _opener /
- * _section / _len / _final / _free) produces either format; the reader
- * (voleith_rs_sig_unpack_init / _proof / _opener / _section / _free) parses
- * both.  The one-shot voleith_rs_sig_pack / _unpack are thin wrappers: pack
- * emits version 1 byte-identical to 1.8.0 (proof only); unpack reads either
- * version and returns the proof, so a v2 blob still yields its proof to a
- * legacy caller.
+ * _section / _len / _final / _free) and the reader
+ * (voleith_rs_sig_unpack_init / _proof / _opener / _section / _free) handle
+ * every section.  The one-shot voleith_rs_sig_pack / _unpack are thin
+ * wrappers for a signature that is a proof and nothing else: pack writes one
+ * PROOF section; unpack returns the PROOF section and ignores the others.
  *
  * Binds the composable cfg fingerprint, so a VRSC blob never unpacks under a
  * V1 "VRS1" or mismatched config.
@@ -932,23 +957,17 @@ int voleith_rs_claim_verify(const voleith_rs_config_t *cfg, const uint8_t *C,
 #define VOLEITH_RS_SIG_MAGIC_2 'S'
 #define VOLEITH_RS_SIG_MAGIC_3 'C'
 
-#define VOLEITH_RS_SIG_FORMAT_VERSION 1u /* legacy alias: version 1 */
-#define VOLEITH_RS_SIG_FORMAT_VERSION_V2 2u
+#define VOLEITH_RS_SIG_FORMAT_VERSION 3u
 
-/* v1 total fixed header (through the be32 proof_len field): 41 bytes. */
+/* Fixed header (magic || version || cfg_fp || params_fp): 37 bytes. */
 #define VOLEITH_RS_SIG_HEADER_BYTES                                            \
-    (4u + 1u + VOLEITH_RS_CONFIG_FINGERPRINT_BYTES +                           \
-     VOLEITH_PARAMS_FINGERPRINT_BYTES + 4u)
-
-/* v2 fixed header (magic || version || cfg_fp || params_fp): 37 bytes. */
-#define VOLEITH_RS_SIG_V2_HEADER_BYTES                                         \
     (4u + 1u + VOLEITH_RS_CONFIG_FINGERPRINT_BYTES +                           \
      VOLEITH_PARAMS_FINGERPRINT_BYTES)
 
-/* v2 per-section framing overhead: tag (1) + payload_len be32 (4). */
+/* Per-section framing overhead: tag (1) + payload_len be32 (4). */
 #define VOLEITH_RS_SIG_SECTION_OVERHEAD 5u
 
-/* Section tags (v2).  PROOF/OPENER are owned by the typed helpers; the generic
+/* Section tags.  PROOF/OPENER are owned by the typed helpers; the generic
  * voleith_rs_sig_pack_section rejects them, reserving them for _proof/_opener. */
 #define VOLEITH_RS_SIG_SECTION_PROOF 0x01u
 #define VOLEITH_RS_SIG_SECTION_OPENER 0x02u
@@ -958,30 +977,21 @@ int voleith_rs_claim_verify(const voleith_rs_config_t *cfg, const uint8_t *C,
 #define VOLEITH_RS_SIG_MAX_SECTIONS 8u
 #define VOLEITH_RS_SIG_MAX_FRAGS 4u
 
-/* Requested output format for the builder. */
-typedef enum {
-    VOLEITH_RS_SIG_FORMAT_AUTO = 0, /* v2 iff a non-proof section was added */
-    VOLEITH_RS_SIG_FORMAT_V1 = 1,   /* legacy; rejects any non-proof section */
-    VOLEITH_RS_SIG_FORMAT_V2 = 2
-} voleith_rs_sig_format_t;
-
 /*
- * voleith_rs_sig_packed_len - total packed length = HEADER_BYTES + sig->len.
- * Returns 0 if sig is NULL.  (Legacy v1 helper; for v2 use the builder's
- * voleith_rs_sig_pack_len after adding sections.)
+ * voleith_rs_sig_packed_len - packed length of a signature that is a proof
+ * and nothing else: HEADER_BYTES + SECTION_OVERHEAD + sig->len.  Returns 0 if
+ * sig is NULL.  With further sections use the builder's
+ * voleith_rs_sig_pack_len.
  */
 size_t voleith_rs_sig_packed_len(const voleith_rs_sig_t *sig);
 
 /*
- * voleith_rs_sig_pack - serialize sig into out_buf (legacy, version 1).
- *
- * Thin wrapper: init(V1) + pack_proof + final.  Computes cfg/params
+ * voleith_rs_sig_pack - serialize sig into out_buf as one PROOF section.
+ * Thin wrapper: init + pack_proof + final.  Computes cfg/params
  * fingerprints internally; the caller must pass the same cfg / params used at
  * sign time.  out_len must equal voleith_rs_sig_packed_len(sig).  written_out
- * (if non-NULL) receives the byte count written.  Emits version 1
- * byte-identical to 1.8.0.  To embed the opener tag (version 2), use the
- * builder below.
- *
+ * (if non-NULL) receives the byte count written.  To embed the opener tag,
+ * use the builder below.
  * Returns 0 on success, -1 on NULL arg, sig->data/len inconsistency,
  * sig->len > UINT32_MAX, out_len mismatch, or fingerprint failure.
  */
@@ -991,17 +1001,17 @@ int voleith_rs_sig_pack(uint8_t *out_buf, size_t out_len, size_t *written_out,
                         const voleith_params_t *params);
 
 /*
- * voleith_rs_sig_unpack - parse buf into sig_out (reads version 1 and 2).
- *
+ * voleith_rs_sig_unpack - parse buf into sig_out.
  * Thin wrapper: init + unpack_proof + free.  Validates magic, version,
  * cfg_fingerprint and params_fingerprint (constant-time, against the caller's
- * cfg/params), and the framing.  Returns the PROOF section; extra v2 sections
- * are parsed and ignored (a v2 blob still yields its proof).  On success
+ * cfg/params), and the framing.  Returns the PROOF section; other sections
+ * are parsed and ignored.  On success
  * sig_out->data is malloc'd (caller frees with voleith_rs_sig_free).
  *
  * Returns 0 on success, -1 on NULL arg, short buffer, magic/version mismatch,
- * fingerprint mismatch, malformed framing, or allocation failure.  sig_out is
- * zeroed on failure.
+ * fingerprint mismatch, malformed framing, an OPENER section that is not the
+ * configuration's (see the format notes above), or allocation failure.
+ * sig_out is zeroed on failure.
  */
 int voleith_rs_sig_unpack(voleith_rs_sig_t *sig_out, const uint8_t *buf,
                           size_t buf_len, const voleith_rs_config_t *cfg,
@@ -1012,9 +1022,8 @@ int voleith_rs_sig_unpack(voleith_rs_sig_t *sig_out, const uint8_t *buf,
  * Producer lifecycle: init (allocates the opaque handle) -> add sections
  * (pack_proof / pack_opener / pack_section, any order) -> pack_len to size the
  * output buffer -> final (writes and frees the handle) OR free (abort).  A
- * PROOF section is mandatory; section tags are unique.  With FORMAT_AUTO the
- * output is v2 iff a non-proof section was added, else v1.  FORMAT_V1 rejects
- * any non-proof section (the openability opt-down: dropping the opener tag).
+ * PROOF section is mandatory; section tags are unique.  A signer that does
+ * not want the signature to be openable leaves the OPENER section out.
  *
  * Section payloads are borrowed, not copied, until final: the sig bytes and
  * pub->opener_s / pub->opener_tag_ct must outlive the handle. */
@@ -1023,8 +1032,7 @@ typedef struct voleith_rs_sig_unpacker voleith_rs_sig_unpacker_t;
 
 int voleith_rs_sig_pack_init(voleith_rs_sig_packer_t **b_out,
                              const voleith_rs_config_t *cfg,
-                             const voleith_params_t *params,
-                             voleith_rs_sig_format_t format);
+                             const voleith_params_t *params);
 
 /* Add the base proof (PROOF section).  Rejects a duplicate or a NULL/len-
  * inconsistent sig. */
@@ -1042,9 +1050,8 @@ int voleith_rs_sig_pack_opener(voleith_rs_sig_packer_t *b,
 int voleith_rs_sig_pack_section(voleith_rs_sig_packer_t *b, uint8_t tag,
                                 const uint8_t *payload, size_t len);
 
-/* Total serialized length for the sections added so far, or 0 if the current
- * section set is invalid for the resolved format (no proof, or a non-proof
- * section under v1). */
+/* Total serialized length for the sections added so far, or 0 if there is
+ * no PROOF section. */
 size_t voleith_rs_sig_pack_len(const voleith_rs_sig_packer_t *b);
 
 /* Write the blob into out_buf (out_len must equal voleith_rs_sig_pack_len) and
@@ -1068,7 +1075,9 @@ int voleith_rs_sig_unpack_proof(voleith_rs_sig_unpacker_t *u,
 
 /* Expose the OPENER section payload (hash_id || s || tag_ct) as a zero-copy
  * pointer into the original buffer, for verbatim hand-off to
- * syndrome_argus_open.  Returns -1 if the blob carries no opener section. */
+ * syndrome_argus_open.  Its length and hash_id byte were checked against the
+ * configuration by voleith_rs_sig_unpack_init.  Returns -1 if the blob
+ * carries no opener section. */
 int voleith_rs_sig_unpack_opener(voleith_rs_sig_unpacker_t *u,
                                  const uint8_t **tag_out, size_t *tag_len_out);
 

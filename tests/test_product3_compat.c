@@ -4,7 +4,7 @@
  *
  * test_product3_compat.c - REQUIRED one-shot PRODUCT3 faest-ref compat gate.
  *
- * PRODUCT3 (the three-way product a*b*c == d, GF8_CONSTRAINT_PRODUCT3) is the
+ * PRODUCT3 (the three-way product a*b*c == d, VOLEITH_GF8_CONSTRAINT_PRODUCT3) is the
  * single FAEST-EM-compat-frozen shared surface of the norm S-box release: its
  * folded coefficients feed the a_tilde values in the proof and its
  * serialization enters every fingerprint that uses it.  Before it freezes, its

@@ -36,13 +36,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "gf8_circuit.h"
-#include "node_hash_vt.h"
-#include "rs_gf8.h"
-#include "rs_gf8_circuit.h"
-#include "rs_opener_argus_gf8.h"
-#include "rs_opener_gf8.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,7 +64,8 @@ print_circuit_profile(const voleith_rs_config_t *cfg)
     voleith_rs_layout_t L;
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
 
-    if (c == NULL || voleith_rs_build_circuit(c, cfg, &L) != 0) {
+    if (c == NULL ||
+        voleith_rs_build_circuit(c, cfg, &voleith_params_em_128f_v3, &L) != 0) {
         if (c != NULL)
             voleith_gf8_circuit_free(c);
         printf("  (circuit build failed)\n");
@@ -112,13 +107,16 @@ main(void)
 {
     /*
      * lambda = 128.  The opener set (128_5) fixes the QC-MDPC dimensions and the
-     * DEM key width (key_bytes = 16); the tree node hash and proof set are the
-     * usual 128-bit choices.  id / sk are key_bytes wide.
+     * DEM key width (key_bytes = 16); the tree node hash is the usual 128-bit
+     * choice, in its d7 form because the proof set is a v3 set.  id / sk are
+     * key_bytes wide.  The proof set is a v3 set: the
+     * opener's syndrome and less-than constraints are above the baseline
+     * QuickSilver degree, which a v2 set does not prove.
      */
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_d7;
     const voleith_rs_opener_argus_set_t oset =
         VOLEITH_RS_OPENER_ARGUS_SET_128_5;
-    voleith_params_t params = voleith_params_em_128f;
+    voleith_params_t params = voleith_params_em_128f_v3;
 
     const voleith_rs_opener_argus_params_t *op =
         voleith_rs_opener_argus_params(oset);
@@ -146,7 +144,7 @@ main(void)
     uint8_t *M = malloc(Mlen);
     uint8_t *sks = calloc(n_members, kb);
     uint8_t *ids = calloc(n_members, kb);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_path_t *paths = calloc(n_members, sizeof(*paths));
     uint8_t *sib = calloc(n_members, depth_m * W);
     uint32_t *support = malloc((size_t)op->t * sizeof(uint32_t));
@@ -205,7 +203,7 @@ main(void)
     printf("\n");
 
     /* 1. Seal member #6's id into a fresh tracing tag. */
-    uint8_t rnd[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t rnd[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     for (size_t i = 0; i < kb; i++)
         rnd[i] = (uint8_t)(0x5Au + i);
     if (voleith_rs_opener_seal(&cfg, rnd, kb, signer_id, kb, support, s,
@@ -255,58 +253,56 @@ main(void)
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = voleith_rs_sign(&sig, &cfg, &params, sks + signer * kb, NULL,
-                             &path, &pub, m, m_len);
+                             &path, &pub, m, m_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign failed\n");
         return 1;
     }
-    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len);
+    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL);
     printf("Sign:    %zu proof bytes in %.2f ms\n", sig.len,
            elapsed_ms(t0, t1));
     printf("Verify:  %s\n", v == 0 ? "PASS" : "FAIL");
     ok = ok && v == 0;
 
-    /* 4. VRSC v2 envelope: proof + opener section; read the opener tag back. */
+    /* 4. VRSC envelope: proof + opener section; read the opener tag back. */
     voleith_rs_sig_packer_t *packer = NULL;
     uint8_t *blob = NULL;
     const uint8_t *tag = NULL;
     size_t tag_len = 0;
-    if (voleith_rs_sig_pack_init(&packer, &cfg, &params,
-                                 VOLEITH_RS_SIG_FORMAT_AUTO) != 0 ||
+    if (voleith_rs_sig_pack_init(&packer, &cfg, &params) != 0 ||
         voleith_rs_sig_pack_proof(packer, &sig) != 0 ||
         voleith_rs_sig_pack_opener(packer, &pub) != 0) {
-        fprintf(stderr, "v2 pack failed\n");
+        fprintf(stderr, "pack failed\n");
         return 1;
     }
     size_t blen = voleith_rs_sig_pack_len(packer);
     blob = malloc(blen);
     if (blob == NULL ||
         voleith_rs_sig_pack_final(packer, blob, blen, NULL) != 0) {
-        fprintf(stderr, "v2 pack_final failed\n");
+        fprintf(stderr, "pack_final failed\n");
         return 1;
     }
     voleith_rs_sig_unpacker_t *unpacker = NULL;
     if (voleith_rs_sig_unpack_init(&unpacker, blob, blen, &cfg, &params) != 0 ||
         voleith_rs_sig_unpack_opener(unpacker, &tag, &tag_len) != 0) {
-        fprintf(stderr, "v2 unpack opener failed\n");
+        fprintf(stderr, "unpack opener failed\n");
         return 1;
     }
-    printf("\nEnvelope: v2 %zu bytes = proof (%zu) + opener tag (%zu)\n", blen,
+    printf("\nEnvelope: %zu bytes = proof (%zu) + opener tag (%zu)\n", blen,
            sig.len, tag_len);
     printf("          tag = hash_id(1) || s(%zu) || tag_ct(%zu)\n",
            op->block_bytes, kb);
 
-    /* v1 opt-down: proof only, opener section dropped (openability removed). */
+    /* Opt-down: proof only, opener section left out (openability removed). */
     voleith_rs_sig_packer_t *packer1 = NULL;
-    if (voleith_rs_sig_pack_init(&packer1, &cfg, &params,
-                                 VOLEITH_RS_SIG_FORMAT_V1) != 0 ||
+    if (voleith_rs_sig_pack_init(&packer1, &cfg, &params) != 0 ||
         voleith_rs_sig_pack_proof(packer1, &sig) != 0) {
-        fprintf(stderr, "v1 pack failed\n");
+        fprintf(stderr, "proof-only pack failed\n");
         return 1;
     }
     size_t blen1 = voleith_rs_sig_pack_len(packer1);
-    printf("          v1 opt-down %zu bytes (opener dropped: unopenable)\n",
+    printf("          opt-down %zu bytes (opener left out: unopenable)\n",
            blen1);
     voleith_rs_sig_pack_free(packer1);
     ok = ok && blen1 < blen;
@@ -323,7 +319,7 @@ main(void)
     ok = ok && opened == VOLEITH_RS_OPENER_OK;
 
     /* A different member's id does not open this tag (the DEM binds THIS id). */
-    uint8_t other_id[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t other_id[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     memcpy(other_id, signer_id, kb);
     other_id[0] ^= 0x01u;
     int mis = voleith_rs_opener_verify(scheme, (uint32_t)oset, M, tag, tag_len,

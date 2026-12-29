@@ -17,17 +17,17 @@
 #include <string.h>
 
 /* Node width ceiling in bits, for the fixed-size root / leaf scratch. */
-#define NODE_BITS_MAX NODE_HASH_BIT_VT_MAX_NODE_BITS
+#define NODE_BITS_MAX VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS
 
 /*
  * Declare `n` witness wires, storing their ids into out (which must hold
  * n entries), or discarding them when out is NULL.
  */
 static void
-add_witness_run(voleith_circuit_t *c, size_t n, wire_id *out)
+add_witness_run(voleith_circuit_t *c, size_t n, voleith_wire_id *out)
 {
     for (size_t i = 0; i < n; i++) {
-        wire_id w = voleith_circuit_add_witness(c);
+        voleith_wire_id w = voleith_circuit_add_witness(c);
         if (out != NULL)
             out[i] = w;
     }
@@ -44,19 +44,19 @@ voleith_rs_membership_bit_build_circuit(
     size_t W, Wb; /* node bytes, node bits */
     size_t sk_first_bit, inst_first_bit;
     size_t dirs_pad;
-    wire_id *sk_wires = NULL;
-    wire_id *sibling_wires = NULL;
-    wire_id *dir_wires = NULL;
-    wire_id *root_inst_wires = NULL;
-    wire_id *rev_low_value_wires = NULL;
-    wire_id *rev_low_next_wires = NULL;
-    wire_id *rev_next_index_wires = NULL;
-    wire_id *rev_sibling_wires = NULL;
-    wire_id *rev_dir_wires = NULL;
-    wire_id *rev_root_inst_wires = NULL;
-    wire_id leaf_node_wires[NODE_BITS_MAX];
-    wire_id computed_root_wires[NODE_BITS_MAX];
-    wire_id rev_computed_root_wires[NODE_BITS_MAX];
+    voleith_wire_id *sk_wires = NULL;
+    voleith_wire_id *sibling_wires = NULL;
+    voleith_wire_id *dir_wires = NULL;
+    voleith_wire_id *root_inst_wires = NULL;
+    voleith_wire_id *rev_low_value_wires = NULL;
+    voleith_wire_id *rev_low_next_wires = NULL;
+    voleith_wire_id *rev_next_index_wires = NULL;
+    voleith_wire_id *rev_sibling_wires = NULL;
+    voleith_wire_id *rev_dir_wires = NULL;
+    voleith_wire_id *rev_root_inst_wires = NULL;
+    voleith_wire_id leaf_node_wires[NODE_BITS_MAX];
+    voleith_wire_id computed_root_wires[NODE_BITS_MAX];
+    voleith_wire_id rev_computed_root_wires[NODE_BITS_MAX];
     int rc = -1;
     size_t i;
 
@@ -68,7 +68,7 @@ voleith_rs_membership_bit_build_circuit(
     tree_vt = cfg->tree_hash;
     owf_vt = cfg->owf_hash ? cfg->owf_hash : cfg->tree_hash;
     W = tree_vt->node_bytes;
-    if (W == 0 || W > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+    if (W == 0 || W > VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES)
         return -1;
     Wb = W * 8u;
 
@@ -175,7 +175,7 @@ voleith_rs_membership_bit_build_circuit(
         (voleith_circuit_witness_count(c) - sk_first_bit) / 8u;
     layout.path_invin_per_level = tree_vt->inode_invin_bytes();
     layout.path_invin_bytes = cfg->depth_m * layout.path_invin_per_level;
-    if (merkle_bit_vt_path_from_leaf_node_secret_dir(
+    if (voleith_merkle_bit_vt_path_from_leaf_node_secret_dir(
             c, tree_vt, leaf_node_wires, sibling_wires, dir_wires, cfg->depth_m,
             computed_root_wires) != 0)
         goto out;
@@ -197,7 +197,7 @@ voleith_rs_membership_bit_build_circuit(
         layout.rev_path_invin_bytes =
             cfg->depth_r * layout.rev_path_invin_per_level;
 
-        if (indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
+        if (voleith_indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
                 c, tree_vt, NULL, leaf_node_wires, Wb, rev_low_value_wires,
                 rev_low_next_wires, rev_next_index_wires, IDX * 8u,
                 rev_sibling_wires, rev_dir_wires, cfg->depth_r,

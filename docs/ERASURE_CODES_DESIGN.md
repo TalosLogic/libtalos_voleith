@@ -206,8 +206,8 @@ circuits/rs_*_circuit.{c,h}           Layer 5: in-circuit RS coordinate / C=G.M 
 - `erasure/` is a new top-level module, sibling to `vole/`, depending only on
   `core/`. It does not touch the proof stack.
 - In-circuit coding, when it lands, is Layer 5 circuits built on the Layer 4
-  QuickSilver prover/verifier, exactly like `aes_gf8_circuit` and
-  `merkle_gf8_circuit` today.
+  QuickSilver prover/verifier, exactly like `aes_norm_gf8_circuit` and
+  `merkle_vt_gf8_circuit` today.
 
 ## 5. In-circuit field representation
 
@@ -928,7 +928,7 @@ dataset by `R` rather than restating the metadata, and the header is versioned
 and flagged so the possession plumbing exists now (see forward-compat note):
 
     chunk_packet = chunk_header || chunk_bytes
-    chunk_header = header_version  (1 B, 0x01)
+    chunk_header = header_version  (1 B, 0x02; 0x01 was 1.x and is rejected)
                 || header_flags    (1 B; bit0 = possession_tag present)
                 || R               (32 or 64 B, length from cr_profile)
                 || cert_len        (4 B, uint32 BE: length of the certificate)
@@ -1074,8 +1074,9 @@ never on the permutation values. The coloring that the classical routing
 algorithm does with a data-dependent breadth-first search is replaced by an
 Euler-tour list-ranking (pointer doubling) in which every secret-indexed access
 is a masked O(n) scan, giving O(n^2 log n) work; the network recursion structure
-was already a function of `n` alone. A variable-time reference router is retained
-only as a test oracle and is never run on a secret permutation. The rest of the
+was already a function of `n` alone. The variable-time reference router that
+the tests cross-check it against is in the test source
+(`tests/test_permutation_gf16_circuit.c`), not in the library. The rest of the
 proving path is constant-time by construction: the QuickSilver prover iterates
 the public circuit shape with public wire indices and constant-time field
 arithmetic, and the arithmetic witness generators (e.g. the AES / CMAC S-box

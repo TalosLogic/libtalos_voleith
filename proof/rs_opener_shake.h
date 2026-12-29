@@ -42,7 +42,8 @@
  * source of the IV for both the oracle below and the in-circuit DEM, so the
  * two cannot drift; the SHAKE prim_id keeps the tag domain-separated from the
  * AES-family default at the same (lambda, n0).  No-op (leaves ds_iv_out
- * unwritten) if params or ds_iv_out is NULL.
+ * unwritten) if params or ds_iv_out is NULL, or if params is not the pointer
+ * voleith_rs_opener_argus_params() returns (see there).
  */
 void
 voleith_rs_opener_shake_ds_iv(const voleith_rs_opener_argus_params_t *params,
@@ -50,8 +51,11 @@ voleith_rs_opener_shake_ds_iv(const voleith_rs_opener_argus_params_t *params,
 
 /*
  * The SHAKE prim_id for params' lambda (PRIM_SHAKE128 / PRIM_SHAKE256), the
- * value this module writes into the tag's leading prim_id byte and into the IV.
- * Returns 0 if params is NULL.
+ * value this module puts into the IV (voleith_rs_opener_shake_ds_iv).  It is
+ * not the first byte of a tag: that byte is the set's own hash id
+ * (prim_default), and voleith_rs_opener_argus_tag_parse refuses any other.
+ * Returns 0 if params is NULL or is not the pointer
+ * voleith_rs_opener_argus_params() returns.
  */
 uint8_t
 voleith_rs_opener_shake_prim_id(const voleith_rs_opener_argus_params_t *params);
@@ -59,8 +63,10 @@ voleith_rs_opener_shake_prim_id(const voleith_rs_opener_argus_params_t *params);
 /*
  * Keystream = SHAKE_lambda(ds_iv || bitpack_le(indices, t, idx_bits)) squeezed
  * pad_len bytes.  pad_len must be in 1..id_max.  indices are the t ascending
- * support positions of the error vector.  Returns VOLEITH_RS_OPENER_OK or an
- * error code.
+ * support positions of the error vector; the keystream is that of the order
+ * given (voleith_rs_opener_shake_verify accepts the ascending order only).
+ * Returns VOLEITH_RS_OPENER_OK or an error code (EARGS also for a params that
+ * is not the pointer voleith_rs_opener_argus_params() returns).
  */
 int voleith_rs_opener_shake_keystream(
     const voleith_rs_opener_argus_params_t *params, uint8_t *pad_out,
@@ -71,7 +77,15 @@ int voleith_rs_opener_shake_keystream(
  * require id == tag_ct XOR keystream(e).  id_len in 1..id_max.  Returns
  * VOLEITH_RS_OPENER_OK on a full match, VOLEITH_RS_OPENER_ESYNDROME on a
  * syndrome mismatch, VOLEITH_RS_OPENER_EIDENTITY on an identity mismatch, or an
- * EARGS/ENOMEM error.
+ * EARGS/ENOMEM error.  EARGS also when `indices` is not strictly ascending
+ * (another order of the same support has the same syndrome and another
+ * keystream, so it would pass with another id) and when params is not the
+ * pointer voleith_rs_opener_argus_params() returns.
+ *
+ * Both stages always run, and the status is chosen at the end: a call that
+ * returns OK, ESYNDROME or EIDENTITY executes the same instructions, so its
+ * time does not say which of the three it was.  With both checks failing the
+ * status is ESYNDROME.  EARGS returns at once, and that shows in the time.
  */
 int
 voleith_rs_opener_shake_verify(const voleith_rs_opener_argus_params_t *params,

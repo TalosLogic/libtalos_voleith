@@ -19,12 +19,22 @@
  *   LINEAR_MAP(M,a):    bit_keys[out][i] = XOR_{j:M[i][j]=1} bit_keys[a][j]
  *   SQUARE(a):          same as LINEAR_MAP with squaring matrix
  *
- * Per-gate verifier contribution:
+ * Per-gate verifier contribution, each a polynomial in Delta of the stated
+ * degree whose top coefficient is the value of the constraint:
  *   element_key[w] = ByteCombine(bit_keys[w][0..7])
- *   MUL gate (a*b=c):    contrib = key[a]*key[b] + key[c]
- *   PRODUCT constraint:  same using constraint wires
- *   ZERO constraint:     contrib = key[a]
- *   EQUAL constraint:    contrib = key[a] + key[b]
+ *   MUL gate (a*b=c):    key[a]*key[b] + Delta*key[c]          (degree 2)
+ *   PRODUCT constraint:  same using constraint wires           (degree 2)
+ *   PRODUCT3 (a*b*c=d):  key[a]*key[b]*key[c] + Delta^2*key[d] (degree 3)
+ *   ZERO constraint:     key[a]                                (degree 1)
+ *   EQUAL constraint:    key[a] + key[b]                       (degree 1)
+ *
+ * Every contribution of degree k is multiplied by Delta^(D-k), D the check
+ * degree: the circuit's degree d on v3 parameter sets, d + 1 on v2 parameter
+ * sets (FAEST v2's degree 3 at d = 2).  The prover sends the hashed
+ * coefficients 1..D-1; the Delta^D coefficient, the hash of the constraint
+ * values, is never sent, so the rebuilt a_0 matches only if it is zero (FAEST
+ * v2.0 Fig. 6.23, v3.0 Figs. 7.3 and 7.19).  A contribution that is not
+ * raised has its value among the sent coefficients and is not checked.
  *
  * q_star correction uses Q_T columns at bit offset ell*8 (same structure
  * as bit-level verifier, but indexed from ell*8 instead of ell).
@@ -32,6 +42,7 @@
 
 #include "gf8_verifier.h"
 #include "gf8_circuit.h"
+#include "fiat_shamir.h"
 #include "gf8_grostl_norm_const.h"
 #include "gf8_norm_const.h"
 #include "qs_degree.h"
@@ -240,30 +251,56 @@ typedef struct {
     uint8_t h1[32];
     uint8_t s[32];
     uint8_t t[32];
+    /* Weight key of the collapsed syndrome accumulators
+     * (voleith_fs_syndrome_weight); independent of r0, r1, s, t. */
+    uint8_t sw[32];
     unsigned int lambda;
+    unsigned int cdeg;         /* check degree D (see the file header) */
+    const uint8_t (*dpow)[32]; /* dpow[i] = Delta^i, i = 0..cdeg */
+    int err;                   /* a constraint's degree was 0 or above cdeg */
     uint64_t n_upd; /* number of updates folded in (T3.4b segmented combine) */
 } gf8v_zk_hash_ctx;
 
 static void
 gf8v_zk_hash_init(gf8v_zk_hash_ctx *ctx, const uint8_t *chall_2,
-                  unsigned int lambda)
+                  unsigned int lambda, unsigned int cdeg,
+                  const uint8_t (*dpow)[32])
 {
     unsigned int nb = lambda / 8;
     ctx->lambda = lambda;
+    ctx->cdeg = cdeg;
+    ctx->dpow = dpow;
+    ctx->err = 0;
     ctx->n_upd = 0;
     memset(ctx->h0, 0, nb);
     memset(ctx->h1, 0, nb);
     memcpy(ctx->s, chall_2 + 2 * nb, nb);
+    voleith_fs_syndrome_weight(lambda, chall_2, ctx->sw);
     memset(ctx->t, 0, nb);
     unsigned int t_bytes = (nb < 8) ? nb : 8;
     memcpy(ctx->t, chall_2 + 3 * nb, t_bytes);
 }
 
+/*
+ * Fold one constraint contribution v of degree k: v is multiplied by
+ * Delta^(cdeg - k) first, which raises the constraint to the check degree.
+ * k == 0 or k > cdeg sets ctx->err and folds zero; the caller must reject.
+ */
 static void
-gf8v_zk_hash_update(gf8v_zk_hash_ctx *ctx, const uint8_t *v, uint8_t *tmp1,
-                    uint8_t *tmp2)
+gf8v_zk_hash_update(gf8v_zk_hash_ctx *ctx, const uint8_t *v, unsigned int k,
+                    uint8_t *tmp1, uint8_t *tmp2)
 {
     unsigned int nb = ctx->lambda / 8;
+    uint8_t lifted[32];
+
+    if (k == 0 || k > ctx->cdeg) {
+        ctx->err = 1;
+        memset(lifted, 0, nb);
+        v = lifted;
+    } else if (k < ctx->cdeg) {
+        gf8v_gf_mul(lifted, v, ctx->dpow[ctx->cdeg - k], ctx->lambda);
+        v = lifted;
+    }
     ctx->n_upd++;
     gf8v_gf_mul(tmp1, ctx->h0, ctx->s, ctx->lambda);
     for (unsigned int k = 0; k < nb; k++)
@@ -321,8 +358,8 @@ gf8v_gf_pow(uint8_t *out, const uint8_t *base, uint64_t e, unsigned int lambda,
  * with prefix_i = prod_{j<i} eq_j.  Top-align shifts match the prover exactly.
  * ===================================================================== */
 static void
-gf8v_accumulate_lt(gf8v_zk_hash_ctx *bctx, const gf8_lt_entry_t *lt,
-                   const gf8_wire_id *bits, const uint8_t *bit_keys,
+gf8v_accumulate_lt(gf8v_zk_hash_ctx *bctx, const voleith_gf8_lt_entry_t *lt,
+                   const voleith_gf8_wire_id *bits, const uint8_t *bit_keys,
                    const uint8_t *delta, unsigned int lambda, unsigned int nb,
                    const uint8_t *alpha8, uint8_t *tmp1, uint8_t *tmp2)
 {
@@ -363,7 +400,8 @@ gf8v_accumulate_lt(gf8v_zk_hash_ctx *bctx, const gf8_lt_entry_t *lt,
     for (unsigned int k = 0; k < nb; k++)
         G[k] ^= t[k];
 
-    gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+    /* The less-than relation has degree w + 1. */
+    gf8v_zk_hash_update(bctx, G, w + 1u, tmp1, tmp2);
 }
 
 /* =====================================================================
@@ -404,20 +442,21 @@ gf8v_norm_embed(uint8_t *out, uint8_t val, unsigned int lambda)
 }
 
 static int
-gf8v_accumulate_aes_norm(gf8v_zk_hash_ctx *bctx, const gf8_norm_entry_t *e,
-                         const gf8_wire_id *wires, const uint8_t *bit_keys,
-                         const uint8_t *delta, unsigned int lambda,
-                         unsigned int nb, const uint8_t *alpha8, uint8_t *tmp1,
-                         uint8_t *tmp2)
+gf8v_accumulate_aes_norm(gf8v_zk_hash_ctx *bctx,
+                         const voleith_gf8_norm_entry_t *e,
+                         const voleith_gf8_wire_id *wires,
+                         const uint8_t *bit_keys, const uint8_t *delta,
+                         unsigned int lambda, unsigned int nb,
+                         const uint8_t *alpha8, uint8_t *tmp1, uint8_t *tmp2)
 {
     unsigned int nst = e->nst;
     if (nst == 0 || nst > GF8V_NORM_MAX_NST)
         return -1;
 
-    const gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
-    const gf8_wire_id *norm_c = wires + e->wires_off + 1 * nst;
-    const gf8_wire_id *s_tilde = wires + e->wires_off + 2 * nst;
-    const gf8_wire_id *k0 = wires + e->wires_off + 3 * nst;
+    const voleith_gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
+    const voleith_gf8_wire_id *norm_c = wires + e->wires_off + 1 * nst;
+    const voleith_gf8_wire_id *s_tilde = wires + e->wires_off + 2 * nst;
+    const voleith_gf8_wire_id *k0 = wires + e->wires_off + 3 * nst;
 
     uint8_t embC[9][32], embCsq[9][32];
     uint8_t emb2[32], emb3[32], emb2s[32], emb3s[32];
@@ -549,7 +588,7 @@ gf8v_accumulate_aes_norm(gf8v_zk_hash_ctx *bctx, const gf8_norm_entry_t *e,
 
     /* Stages E + F: recover K_s / K_ssq and push the two folded contribs. */
     for (unsigned int i = 0; i < nst; i++) {
-        gf8_wire_id sw = s_tilde[GF8_NORM_INV_SHIFTROWS[i]];
+        voleith_gf8_wire_id sw = s_tilde[GF8_NORM_INV_SHIFTROWS[i]];
         uint8_t s_bk[8 * 32], ssq_bk[8 * 32], Ks[32], Kssq[32];
         gf8v_apply_linear_map(s_bk, bit_keys + (size_t)sw * 8 * nb,
                               GF8_NORM_INV_AFFINE, nb);
@@ -566,13 +605,13 @@ gf8v_accumulate_aes_norm(gf8v_zk_hash_ctx *bctx, const gf8_norm_entry_t *e,
         gf8v_gf_mul(prod, Ks, dsq, lambda);
         for (unsigned int m = 0; m < nb; m++)
             g[m] ^= prod[m];
-        gf8v_zk_hash_update(bctx, g, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, g, 3, tmp1, tmp2);
         /* ::37  K_s * st1 + st0 * delta */
         gf8v_gf_mul(g, Ks, stb[1][i], lambda);
         gf8v_gf_mul(prod, stb[0][i], delta, lambda);
         for (unsigned int m = 0; m < nb; m++)
             g[m] ^= prod[m];
-        gf8v_zk_hash_update(bctx, g, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, g, 3, tmp1, tmp2);
     }
     return 0;
 }
@@ -589,21 +628,21 @@ gf8v_accumulate_aes_norm(gf8v_zk_hash_ctx *bctx, const gf8_norm_entry_t *e,
  * ===================================================================== */
 static int
 gf8v_accumulate_grostl_norm(gf8v_zk_hash_ctx *bctx,
-                            const gf8_grostl_norm_entry_t *e,
-                            const gf8_wire_id *wires, const uint8_t *bit_keys,
-                            const uint8_t *delta, unsigned int lambda,
-                            unsigned int nb, const uint8_t *alpha8,
-                            uint8_t *tmp1, uint8_t *tmp2, uint8_t (*stb)[32],
-                            uint8_t (*srb)[32])
+                            const voleith_gf8_grostl_norm_entry_t *e,
+                            const voleith_gf8_wire_id *wires,
+                            const uint8_t *bit_keys, const uint8_t *delta,
+                            unsigned int lambda, unsigned int nb,
+                            const uint8_t *alpha8, uint8_t *tmp1, uint8_t *tmp2,
+                            uint8_t (*stb)[32], uint8_t (*srb)[32])
 {
     unsigned int nst = e->nst, cols = e->cols;
     if (nst == 0 || nst > GROSTL_NORM_MAX_STATE || cols == 0 ||
         (unsigned int)(GROSTL_NORM_ROWS * cols) != nst)
         return -1;
 
-    const gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
-    const gf8_wire_id *norm_c = wires + e->wires_off + 1 * nst;
-    const gf8_wire_id *s_tilde = wires + e->wires_off + 2 * nst;
+    const voleith_gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
+    const voleith_gf8_wire_id *norm_c = wires + e->wires_off + 1 * nst;
+    const voleith_gf8_wire_id *s_tilde = wires + e->wires_off + 2 * nst;
 
     uint8_t fwd[GROSTL_NORM_MAX_STATE], inv[GROSTL_NORM_MAX_STATE];
     uint8_t rc_odd[GROSTL_NORM_MAX_STATE];
@@ -709,7 +748,7 @@ gf8v_accumulate_grostl_norm(gf8v_zk_hash_ctx *bctx,
 
     /* Stages E + F: recover K_s / K_ssq and push the two folded contribs. */
     for (unsigned int i = 0; i < nst; i++) {
-        gf8_wire_id sw = s_tilde[inv[i]];
+        voleith_gf8_wire_id sw = s_tilde[inv[i]];
         uint8_t s_bk[8 * 32], ssq_bk[8 * 32], Ks[32], Kssq[32];
         gf8v_apply_linear_map(s_bk, bit_keys + (size_t)sw * 8 * nb,
                               GF8_NORM_INV_AFFINE, nb);
@@ -726,13 +765,13 @@ gf8v_accumulate_grostl_norm(gf8v_zk_hash_ctx *bctx,
         gf8v_gf_mul(prod, Ks, dsq, lambda);
         for (unsigned int m = 0; m < nb; m++)
             g[m] ^= prod[m];
-        gf8v_zk_hash_update(bctx, g, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, g, 3, tmp1, tmp2);
         /* ::37  K_s * st1 + st0 * delta */
         gf8v_gf_mul(g, Ks, stb[1 * nst + i], lambda);
         gf8v_gf_mul(prod, stb[0 * nst + i], delta, lambda);
         for (unsigned int m = 0; m < nb; m++)
             g[m] ^= prod[m];
-        gf8v_zk_hash_update(bctx, g, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, g, 3, tmp1, tmp2);
     }
 
     return 0;
@@ -746,16 +785,16 @@ gf8v_accumulate_grostl_norm(gf8v_zk_hash_ctx *bctx,
  * top-aligned to X^6 by the prover, evaluates to K_out*delta^6.
  * ===================================================================== */
 static int
-gf8v_accumulate_d7(gf8v_zk_hash_ctx *bctx, const gf8_d7_entry_t *e,
-                   const gf8_wire_id *wires, const uint8_t *bit_keys,
+gf8v_accumulate_d7(gf8v_zk_hash_ctx *bctx, const voleith_gf8_d7_entry_t *e,
+                   const voleith_gf8_wire_id *wires, const uint8_t *bit_keys,
                    const uint8_t *delta, unsigned int lambda, unsigned int nb,
                    const uint8_t *alpha8, uint8_t *tmp1, uint8_t *tmp2)
 {
     unsigned int nst = e->nst;
     if (nst == 0)
         return -1;
-    const gf8_wire_id *in = wires + e->wires_off + 0 * nst;
-    const gf8_wire_id *out = wires + e->wires_off + 1 * nst;
+    const voleith_gf8_wire_id *in = wires + e->wires_off + 0 * nst;
+    const voleith_gf8_wire_id *out = wires + e->wires_off + 1 * nst;
 
     uint8_t embC[9][32];
     for (unsigned int k = 0; k < 9; k++)
@@ -810,7 +849,7 @@ gf8v_accumulate_d7(gf8v_zk_hash_ctx *bctx, const gf8_d7_entry_t *e,
         for (unsigned int m = 0; m < nb; m++)
             G[m] ^= tmp1[m];
 
-        gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, G, 7, tmp1, tmp2);
     }
     return 0;
 }
@@ -900,8 +939,8 @@ gf8v_d7_invsbox_key(uint8_t out[32], const uint8_t *iss_bit_keys,
 
 static int
 gf8v_accumulate_aes_d7_roundpair(gf8v_zk_hash_ctx *bctx,
-                                 const gf8_aes_d7_entry_t *e,
-                                 const gf8_wire_id *wires,
+                                 const voleith_gf8_aes_d7_entry_t *e,
+                                 const voleith_gf8_wire_id *wires,
                                  const uint8_t *bit_keys, const uint8_t *delta,
                                  unsigned int lambda, unsigned int nb,
                                  const uint8_t *alpha8, uint8_t *tmp1,
@@ -910,9 +949,9 @@ gf8v_accumulate_aes_d7_roundpair(gf8v_zk_hash_ctx *bctx,
     unsigned int nst = e->nst;
     if (nst != 16u)
         return -1;
-    const gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
-    const gf8_wire_id *s_tilde = wires + e->wires_off + 1 * nst;
-    const gf8_wire_id *k_odd = wires + e->wires_off + 2 * nst;
+    const voleith_gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
+    const voleith_gf8_wire_id *s_tilde = wires + e->wires_off + 1 * nst;
+    const voleith_gf8_wire_id *k_odd = wires + e->wires_off + 2 * nst;
 
     uint8_t embC[9][32], emb2[32], emb3[32], d6[32], d7[32];
     for (unsigned int k = 0; k < 9; k++)
@@ -965,13 +1004,13 @@ gf8v_accumulate_aes_d7_roundpair(gf8v_zk_hash_ctx *bctx,
 
     /* Backward + match: G = b - st per byte. */
     for (unsigned int i = 0; i < 16; i++) {
-        gf8_wire_id iss = s_tilde[GF8_NORM_INV_SHIFTROWS[i]];
+        voleith_gf8_wire_id iss = s_tilde[GF8_NORM_INV_SHIFTROWS[i]];
         uint8_t bk[32], G[32];
         gf8v_d7_invsbox_key(bk, bit_keys + (size_t)iss * 8 * nb, delta, lambda,
                             nb, alpha8, tmp1);
         for (unsigned int t = 0; t < nb; t++)
             G[t] = bk[t] ^ stk[i][t];
-        gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, G, 7, tmp1, tmp2);
     }
     return 0;
 }
@@ -985,18 +1024,21 @@ gf8v_accumulate_aes_d7_roundpair(gf8v_zk_hash_ctx *bctx,
  * stk are caller-owned scratch (nst keys each) because nst reaches 128.
  * ===================================================================== */
 static int
-gf8v_accumulate_grostl_d7_roundpair(
-    gf8v_zk_hash_ctx *bctx, const gf8_grostl_d7_entry_t *e,
-    const gf8_wire_id *wires, const uint8_t *bit_keys, const uint8_t *delta,
-    unsigned int lambda, unsigned int nb, const uint8_t *alpha8, uint8_t *tmp1,
-    uint8_t *tmp2, uint8_t (*fwdk)[32], uint8_t (*stk)[32])
+gf8v_accumulate_grostl_d7_roundpair(gf8v_zk_hash_ctx *bctx,
+                                    const voleith_gf8_grostl_d7_entry_t *e,
+                                    const voleith_gf8_wire_id *wires,
+                                    const uint8_t *bit_keys,
+                                    const uint8_t *delta, unsigned int lambda,
+                                    unsigned int nb, const uint8_t *alpha8,
+                                    uint8_t *tmp1, uint8_t *tmp2,
+                                    uint8_t (*fwdk)[32], uint8_t (*stk)[32])
 {
     unsigned int nst = e->nst, cols = e->cols;
     if (nst == 0 || nst > GROSTL_NORM_MAX_STATE || cols == 0 ||
         (unsigned int)(GROSTL_NORM_ROWS * cols) != nst)
         return -1;
-    const gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
-    const gf8_wire_id *s_tilde = wires + e->wires_off + 1 * nst;
+    const voleith_gf8_wire_id *state_in = wires + e->wires_off + 0 * nst;
+    const voleith_gf8_wire_id *s_tilde = wires + e->wires_off + 1 * nst;
 
     uint8_t fwd[GROSTL_NORM_MAX_STATE], inv[GROSTL_NORM_MAX_STATE];
     uint8_t rc_odd[GROSTL_NORM_MAX_STATE];
@@ -1042,13 +1084,13 @@ gf8v_accumulate_grostl_d7_roundpair(
 
     /* Backward + match: G = b - st per byte. */
     for (unsigned int i = 0; i < nst; i++) {
-        gf8_wire_id iss = s_tilde[inv[i]];
+        voleith_gf8_wire_id iss = s_tilde[inv[i]];
         uint8_t bk[32], G[32];
         gf8v_d7_invsbox_key(bk, bit_keys + (size_t)iss * 8 * nb, delta, lambda,
                             nb, alpha8, tmp1);
         for (unsigned int m = 0; m < nb; m++)
             G[m] = bk[m] ^ stk[i][m];
-        gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, G, 7, tmp1, tmp2);
     }
     return 0;
 }
@@ -1083,8 +1125,8 @@ gf8v_demux_fold(unsigned int depth, unsigned int w, uint32_t prefix,
 
 /* Set up the factor line per bit for index k into facbuf (gf8 verifier form). */
 static void
-gf8v_syn_setup_facbuf(uint8_t *facbuf, const gf8_wire_id *idx, uint32_t k,
-                      unsigned int w, const uint8_t *bit_keys,
+gf8v_syn_setup_facbuf(uint8_t *facbuf, const voleith_gf8_wire_id *idx,
+                      uint32_t k, unsigned int w, const uint8_t *bit_keys,
                       const uint8_t *delta, unsigned int nb,
                       unsigned int lambda, const uint8_t *alpha8)
 {
@@ -1106,7 +1148,7 @@ struct gf8v_syn_shared {
     const uint8_t *delta;
     const uint8_t *alpha8;
     const uint8_t *R;
-    const gf8_wire_id *idx;
+    const voleith_gf8_wire_id *idx;
     unsigned int w, lambda, nb;
     uint32_t n;
     size_t fac_stride;
@@ -1141,24 +1183,26 @@ gf8v_syn_fold_job(size_t b, void *ud)
  * over the keys and push one scalar:
  *   G = sum_k sum_i R_i * E_i^{(k)}(delta) + delta^(w-1) * sum_j s^j * key_{s_j}
  * with R_i = sum_{j:M[j,i]=1} s^j (identity block s^l; non-identity block the
- * cyclic sum), s = bctx->s (the h0 key), and E_i^{(k)}(delta) = prod_b factor_b,
+ * cyclic sum), s = bctx->sw (the weight key sigma), and E_i^{(k)}(delta) = prod_b factor_b,
  * factor_b = bit? key_b : key_b ^ delta.  The public s_j enters via its instance
  * key (emb(s_j)*delta) at the value position delta^w = key_{s_j} * delta^(w-1).
  * Returns 0 on success, -1 on allocation failure.
  * ===================================================================== */
 static int
-gf8v_accumulate_syndrome(gf8v_zk_hash_ctx *bctx, const gf8_syndrome_entry_t *sy,
-                         const gf8_wire_id *sbits, const uint8_t *bit_keys,
-                         const uint8_t *delta, unsigned int lambda,
-                         unsigned int nb, const uint8_t *alpha8, uint8_t *tmp1,
-                         uint8_t *tmp2, struct ichor_pool *pool)
+gf8v_accumulate_syndrome(gf8v_zk_hash_ctx *bctx,
+                         const voleith_gf8_syndrome_entry_t *sy,
+                         const voleith_gf8_wire_id *sbits,
+                         const uint8_t *bit_keys, const uint8_t *delta,
+                         unsigned int lambda, unsigned int nb,
+                         const uint8_t *alpha8, uint8_t *tmp1, uint8_t *tmp2,
+                         struct ichor_pool *pool)
 {
     unsigned int w = sy->idx_bits;
     uint32_t p = sy->p;
     uint32_t n = sy->n0 * p;
     size_t block_bytes = ((size_t)p + 7u) / 8u;
-    const gf8_wire_id *idx = sbits + sy->idx_off;
-    const gf8_wire_id *swires = sbits + sy->s_off;
+    const voleith_gf8_wire_id *idx = sbits + sy->idx_off;
+    const voleith_gf8_wire_id *swires = sbits + sy->s_off;
 
     uint8_t dpow_w1[32]; /* delta^(w-1) */
     memset(dpow_w1, 0, nb);
@@ -1178,11 +1222,11 @@ gf8v_accumulate_syndrome(gf8v_zk_hash_ctx *bctx, const gf8_syndrome_entry_t *sy,
         return -1;
     }
 
-    /* pow_s[u] = s^u (s = bctx->s). */
+    /* pow_s[u] = s^u (s = bctx->sw). */
     pow_s[0] = 0x01;
     for (uint32_t u = 1; u < p; u++)
         gf8v_gf_mul(pow_s + (size_t)u * nb, pow_s + (size_t)(u - 1) * nb,
-                    bctx->s, lambda);
+                    bctx->sw, lambda);
 
     /* R_i: identity last block s^l; non-identity block cyclic sum. */
     {
@@ -1292,7 +1336,7 @@ gf8v_accumulate_syndrome(gf8v_zk_hash_ctx *bctx, const gf8_syndrome_entry_t *sy,
             G[m] ^= tmp2[m];
     }
 
-    gf8v_zk_hash_update(bctx, G, tmp1, tmp2);
+    gf8v_zk_hash_update(bctx, G, w, tmp1, tmp2);
 
     free(pow_s);
     free(R);
@@ -1311,18 +1355,19 @@ extern int voleith_gf8_syndrome_ref_mode;
  */
 static int
 gf8v_accumulate_syndrome_ref(gf8v_zk_hash_ctx *bctx,
-                             const gf8_syndrome_entry_t *sy,
-                             const gf8_wire_id *sbits, const uint8_t *bit_keys,
-                             const uint8_t *delta, unsigned int lambda,
-                             unsigned int nb, const uint8_t *alpha8,
-                             uint8_t *tmp1, uint8_t *tmp2)
+                             const voleith_gf8_syndrome_entry_t *sy,
+                             const voleith_gf8_wire_id *sbits,
+                             const uint8_t *bit_keys, const uint8_t *delta,
+                             unsigned int lambda, unsigned int nb,
+                             const uint8_t *alpha8, uint8_t *tmp1,
+                             uint8_t *tmp2)
 {
     unsigned int w = sy->idx_bits;
     uint32_t p = sy->p;
     uint32_t n = sy->n0 * p;
     size_t block_bytes = ((size_t)p + 7u) / 8u;
-    const gf8_wire_id *idx = sbits + sy->idx_off;
-    const gf8_wire_id *swires = sbits + sy->s_off;
+    const voleith_gf8_wire_id *idx = sbits + sy->idx_off;
+    const voleith_gf8_wire_id *swires = sbits + sy->s_off;
 
     uint8_t dpow_w1[32];
     memset(dpow_w1, 0, nb);
@@ -1395,7 +1440,7 @@ gf8v_accumulate_syndrome_ref(gf8v_zk_hash_ctx *bctx,
         gf8v_gf_mul(tmp2, key_s, dpow_w1, lambda);
         for (unsigned int m = 0; m < nb; m++)
             gj[m] ^= tmp2[m];
-        gf8v_zk_hash_update(bctx, gj, tmp1, tmp2);
+        gf8v_zk_hash_update(bctx, gj, w, tmp1, tmp2);
     }
 
     free(G);
@@ -1422,14 +1467,14 @@ static const uint8_t GF8V_SQUARE_MATRIX[8] = {0x51, 0xD0, 0x22, 0xF0,
 typedef struct {
     uint8_t *bit_keys;
     const uint8_t *Q_T;
-    const gf8_wire_entry_t *wires;
+    const voleith_gf8_wire_entry_t *wires;
     const uint8_t *d;
     const uint8_t *delta;
     const uint8_t *wire_pub; /* public byte per wire, precomputed */
     const size_t *slot;      /* Q_T column-group for WITNESS / MUL wires */
-    const gf8_wire_id *lvl;  /* current level's wire-id slice */
-    size_t width;            /* wires in the current level */
-    unsigned int W_eff;      /* contiguous chunks the level is split into */
+    const voleith_gf8_wire_id *lvl; /* current level's wire-id slice */
+    size_t width;                   /* wires in the current level */
+    unsigned int W_eff; /* contiguous chunks the level is split into */
     unsigned int nb;
 } gf8v_key_shared_t;
 
@@ -1438,14 +1483,14 @@ typedef struct {
 static void
 gf8v_key_wire(const gf8v_key_shared_t *sh, size_t w)
 {
-    const gf8_wire_entry_t *e = &sh->wires[w];
+    const voleith_gf8_wire_entry_t *e = &sh->wires[w];
     unsigned int nb = sh->nb;
     const uint8_t *delta = sh->delta;
     uint8_t *bk_w = sh->bit_keys + w * 8 * nb;
 
     switch (e->kind) {
-    case GF8_WIRE_WITNESS:
-    case GF8_WIRE_MUL: {
+    case VOLEITH_GF8_WIRE_WITNESS:
+    case VOLEITH_GF8_WIRE_MUL: {
         size_t slot = sh->slot[w];
         uint8_t d_byte = sh->d[slot];
         for (unsigned int i = 0; i < 8; i++) {
@@ -1456,8 +1501,8 @@ gf8v_key_wire(const gf8v_key_shared_t *sh, size_t w)
         }
         break;
     }
-    case GF8_WIRE_INSTANCE:
-    case GF8_WIRE_CONST: {
+    case VOLEITH_GF8_WIRE_INSTANCE:
+    case VOLEITH_GF8_WIRE_CONST: {
         uint8_t v = sh->wire_pub[w];
         for (unsigned int i = 0; i < 8; i++) {
             if ((v >> i) & 1u)
@@ -1467,14 +1512,14 @@ gf8v_key_wire(const gf8v_key_shared_t *sh, size_t w)
         }
         break;
     }
-    case GF8_WIRE_XOR: {
+    case VOLEITH_GF8_WIRE_XOR: {
         const uint8_t *bk_a = sh->bit_keys + (size_t)e->a * 8 * nb;
         const uint8_t *bk_b = sh->bit_keys + (size_t)e->b * 8 * nb;
         for (unsigned int i = 0; i < 8 * nb; i++)
             bk_w[i] = bk_a[i] ^ bk_b[i];
         break;
     }
-    case GF8_WIRE_XOR_CONST: {
+    case VOLEITH_GF8_WIRE_XOR_CONST: {
         uint8_t kval = e->const_val;
         const uint8_t *bk_a = sh->bit_keys + (size_t)e->a * 8 * nb;
         for (unsigned int i = 0; i < 8; i++) {
@@ -1485,15 +1530,15 @@ gf8v_key_wire(const gf8v_key_shared_t *sh, size_t w)
         }
         break;
     }
-    case GF8_WIRE_LINEAR_MAP:
+    case VOLEITH_GF8_WIRE_LINEAR_MAP:
         gf8v_apply_linear_map(bk_w, sh->bit_keys + (size_t)e->a * 8 * nb,
                               e->matrix, nb);
         break;
-    case GF8_WIRE_SQUARE:
+    case VOLEITH_GF8_WIRE_SQUARE:
         gf8v_apply_linear_map(bk_w, sh->bit_keys + (size_t)e->a * 8 * nb,
                               GF8V_SQUARE_MATRIX, nb);
         break;
-    case GF8_WIRE_SCALE_INSTANCE: {
+    case VOLEITH_GF8_WIRE_SCALE_INSTANCE: {
         uint8_t M[8];
         voleith_gf8_mul_matrix(M, sh->wire_pub[e->b]);
         gf8v_apply_linear_map(bk_w, sh->bit_keys + (size_t)e->a * 8 * nb, M,
@@ -1522,14 +1567,15 @@ gf8v_key_job(size_t blk, void *ud)
  * every wire from scratch (and re-fills wire_pub). */
 static int
 gf8v_key_wavefront(uint8_t *bit_keys, const uint8_t *Q_T,
-                   const gf8_wire_entry_t *wires, const uint8_t *d,
+                   const voleith_gf8_wire_entry_t *wires, const uint8_t *d,
                    const uint8_t *delta, const uint8_t *instance,
                    uint8_t *wire_pub, size_t n_wires, size_t n_witness,
-                   unsigned int nb, struct ichor_pool *pool, unsigned int W)
+                   unsigned int nb, struct ichor_pool *pool, unsigned int W,
+                   size_t ell_pfx)
 {
     size_t *level = calloc(n_wires, sizeof(*level));
     size_t *slot = calloc(n_wires, sizeof(*slot));
-    gf8_wire_id *order = calloc(n_wires, sizeof(*order));
+    voleith_gf8_wire_id *order = calloc(n_wires, sizeof(*order));
     size_t *offs = NULL;
     size_t *cur = NULL;
     size_t span = 0, witness_idx = 0, mul_idx = 0, instance_idx = 0;
@@ -1541,32 +1587,32 @@ gf8v_key_wavefront(uint8_t *bit_keys, const uint8_t *Q_T,
     /* Serial pre-pass: per-wire topological level, Q_T slot (WITNESS/MUL),
      * wire_pub (INSTANCE/CONST), and span. */
     for (size_t w = 0; w < n_wires; w++) {
-        const gf8_wire_entry_t *e = &wires[w];
+        const voleith_gf8_wire_entry_t *e = &wires[w];
         size_t lv;
         switch (e->kind) {
-        case GF8_WIRE_WITNESS:
-            slot[w] = witness_idx++;
+        case VOLEITH_GF8_WIRE_WITNESS:
+            slot[w] = ell_pfx + witness_idx++; /* S8 prefix shift */
             lv = 0;
             break;
-        case GF8_WIRE_MUL:
-            slot[w] = n_witness + mul_idx++;
+        case VOLEITH_GF8_WIRE_MUL:
+            slot[w] = ell_pfx + n_witness + mul_idx++; /* S8 */
             lv = 0;
             break;
-        case GF8_WIRE_INSTANCE:
+        case VOLEITH_GF8_WIRE_INSTANCE:
             wire_pub[w] = instance[instance_idx++];
             lv = 0;
             break;
-        case GF8_WIRE_CONST:
+        case VOLEITH_GF8_WIRE_CONST:
             wire_pub[w] = e->const_val;
             lv = 0;
             break;
-        case GF8_WIRE_XOR:
+        case VOLEITH_GF8_WIRE_XOR:
             lv = 1 + (level[e->a] > level[e->b] ? level[e->a] : level[e->b]);
             break;
-        case GF8_WIRE_XOR_CONST:
-        case GF8_WIRE_LINEAR_MAP:
-        case GF8_WIRE_SQUARE:
-        case GF8_WIRE_SCALE_INSTANCE:
+        case VOLEITH_GF8_WIRE_XOR_CONST:
+        case VOLEITH_GF8_WIRE_LINEAR_MAP:
+        case VOLEITH_GF8_WIRE_SQUARE:
+        case VOLEITH_GF8_WIRE_SCALE_INSTANCE:
             lv = 1 + level[e->a];
             break;
         default:
@@ -1589,7 +1635,7 @@ gf8v_key_wavefront(uint8_t *bit_keys, const uint8_t *Q_T,
         offs[l + 1] += offs[l];
     for (size_t w = 0; w < n_wires; w++) {
         size_t l = level[w];
-        order[offs[l] + cur[l]++] = (gf8_wire_id)w;
+        order[offs[l] + cur[l]++] = (voleith_gf8_wire_id)w;
     }
 
     /* Dispatch each level as W contiguous chunks; a barrier falls between
@@ -1654,13 +1700,12 @@ typedef struct {
 /* One MUL gate check (output wire w, inputs e->a, e->b): the mirror of the
  * prover's gf8p_accumulate_mul, evaluated at the verifier's keys.
  *
- * value-form (zero_form == 0): contrib = key_a*key_b + key_c.
- * v3 zero-form (zero_form != 0): the committed output is folded up one degree,
- * contrib = key_a*key_b + Delta*key_c (so the degree-d zero error is dropped). */
+ * contrib = key_a*key_b + Delta*key_c, degree 2, on v2 and v3 sets; its
+ * Delta^2 coefficient is embed(a*b + c). */
 static void
-gf8v_accumulate_mul(gf8v_zk_hash_ctx *bctx, const gf8_wire_entry_t *e,
-                    gf8_wire_id w, const uint8_t *bit_keys, unsigned int lambda,
-                    unsigned int nb, const uint8_t *alpha8, int zero_form,
+gf8v_accumulate_mul(gf8v_zk_hash_ctx *bctx, const voleith_gf8_wire_entry_t *e,
+                    voleith_gf8_wire_id w, const uint8_t *bit_keys,
+                    unsigned int lambda, unsigned int nb, const uint8_t *alpha8,
                     const uint8_t *delta, gf8v_accum_scratch_t *sc)
 {
     gf8v_byte_combine(sc->key_a, bit_keys + (size_t)e->a * 8 * nb, nb, lambda,
@@ -1670,29 +1715,23 @@ gf8v_accumulate_mul(gf8v_zk_hash_ctx *bctx, const gf8_wire_entry_t *e,
     gf8v_byte_combine(sc->key_c, bit_keys + (size_t)w * 8 * nb, nb, lambda,
                       alpha8);
     gf8v_gf_mul(sc->prod, sc->key_a, sc->key_b, lambda);
-    if (zero_form) {
-        gf8v_gf_mul(sc->dsq, delta, sc->key_c, lambda); /* Delta * key_c */
-        for (unsigned int k = 0; k < nb; k++)
-            sc->contrib[k] = sc->prod[k] ^ sc->dsq[k];
-    } else {
-        for (unsigned int k = 0; k < nb; k++)
-            sc->contrib[k] = sc->prod[k] ^ sc->key_c[k];
-    }
-    gf8v_zk_hash_update(bctx, sc->contrib, sc->tmp1, sc->tmp2);
+    gf8v_gf_mul(sc->dsq, delta, sc->key_c, lambda); /* Delta * key_c */
+    for (unsigned int k = 0; k < nb; k++)
+        sc->contrib[k] = sc->prod[k] ^ sc->dsq[k];
+    gf8v_zk_hash_update(bctx, sc->contrib, 2, sc->tmp1, sc->tmp2);
 }
 
-/* One PRODUCT / PRODUCT3 / ZERO / EQUAL constraint: byte-identical to the
- * inline Step-2 constraint switch. */
+/* One PRODUCT (degree 2) / PRODUCT3 (degree 3) / ZERO / EQUAL (degree 1)
+ * constraint, each raised to the check degree by the hash update. */
 static void
 gf8v_accumulate_constraint(gf8v_zk_hash_ctx *bctx,
-                           const gf8_constraint_entry_t *c,
+                           const voleith_gf8_constraint_entry_t *c,
                            const uint8_t *bit_keys, const uint8_t *delta,
                            unsigned int lambda, unsigned int nb,
-                           const uint8_t *alpha8, int zero_form,
-                           gf8v_accum_scratch_t *sc)
+                           const uint8_t *alpha8, gf8v_accum_scratch_t *sc)
 {
     switch (c->kind) {
-    case GF8_CONSTRAINT_PRODUCT:
+    case VOLEITH_GF8_CONSTRAINT_PRODUCT:
         gf8v_byte_combine(sc->key_a, bit_keys + (size_t)c->a * 8 * nb, nb,
                           lambda, alpha8);
         gf8v_byte_combine(sc->key_b, bit_keys + (size_t)c->b * 8 * nb, nb,
@@ -1700,18 +1739,13 @@ gf8v_accumulate_constraint(gf8v_zk_hash_ctx *bctx,
         gf8v_byte_combine(sc->key_c, bit_keys + (size_t)c->c * 8 * nb, nb,
                           lambda, alpha8);
         gf8v_gf_mul(sc->prod, sc->key_a, sc->key_b, lambda);
-        if (zero_form) {
-            /* v3 zero-form: key_a*key_b + Delta*key_c (output up one degree). */
-            gf8v_gf_mul(sc->dsq, delta, sc->key_c, lambda);
-            for (unsigned int k = 0; k < nb; k++)
-                sc->contrib[k] = sc->prod[k] ^ sc->dsq[k];
-        } else {
-            for (unsigned int k = 0; k < nb; k++)
-                sc->contrib[k] = sc->prod[k] ^ sc->key_c[k];
-        }
-        gf8v_zk_hash_update(bctx, sc->contrib, sc->tmp1, sc->tmp2);
+        /* key_a*key_b + Delta*key_c, degree 2. */
+        gf8v_gf_mul(sc->dsq, delta, sc->key_c, lambda);
+        for (unsigned int k = 0; k < nb; k++)
+            sc->contrib[k] = sc->prod[k] ^ sc->dsq[k];
+        gf8v_zk_hash_update(bctx, sc->contrib, 2, sc->tmp1, sc->tmp2);
         break;
-    case GF8_CONSTRAINT_PRODUCT3:
+    case VOLEITH_GF8_CONSTRAINT_PRODUCT3:
         gf8v_byte_combine(sc->key_a, bit_keys + (size_t)c->a * 8 * nb, nb,
                           lambda, alpha8);
         gf8v_byte_combine(sc->key_b, bit_keys + (size_t)c->b * 8 * nb, nb,
@@ -1726,47 +1760,48 @@ gf8v_accumulate_constraint(gf8v_zk_hash_ctx *bctx,
         gf8v_gf_mul(sc->prod, sc->key_d, sc->dsq, lambda);     /* K_d*delta^2 */
         for (unsigned int k = 0; k < nb; k++)
             sc->contrib[k] ^= sc->prod[k];
-        gf8v_zk_hash_update(bctx, sc->contrib, sc->tmp1, sc->tmp2);
+        gf8v_zk_hash_update(bctx, sc->contrib, 3, sc->tmp1, sc->tmp2);
         break;
-    case GF8_CONSTRAINT_ZERO:
+    case VOLEITH_GF8_CONSTRAINT_ZERO:
         gf8v_byte_combine(sc->key_a, bit_keys + (size_t)c->a * 8 * nb, nb,
                           lambda, alpha8);
-        gf8v_zk_hash_update(bctx, sc->key_a, sc->tmp1, sc->tmp2);
+        gf8v_zk_hash_update(bctx, sc->key_a, 1, sc->tmp1, sc->tmp2);
         break;
-    case GF8_CONSTRAINT_EQUAL:
+    case VOLEITH_GF8_CONSTRAINT_EQUAL:
         gf8v_byte_combine(sc->key_a, bit_keys + (size_t)c->a * 8 * nb, nb,
                           lambda, alpha8);
         gf8v_byte_combine(sc->key_b, bit_keys + (size_t)c->b * 8 * nb, nb,
                           lambda, alpha8);
         for (unsigned int k = 0; k < nb; k++)
             sc->key_a[k] ^= sc->key_b[k];
-        gf8v_zk_hash_update(bctx, sc->key_a, sc->tmp1, sc->tmp2);
+        gf8v_zk_hash_update(bctx, sc->key_a, 1, sc->tmp1, sc->tmp2);
         break;
     }
 }
 
 /* Read-only descriptor of the accumulate work, shared by every block job. */
 typedef struct {
-    const gf8_wire_entry_t *wires;
-    const gf8_constraint_entry_t *constraints;
-    const gf8_wire_id *mul_ids; /* ascending-wire-id MUL list, c0 long */
+    const voleith_gf8_wire_entry_t *wires;
+    const voleith_gf8_constraint_entry_t *constraints;
+    const voleith_gf8_wire_id
+        *mul_ids; /* ascending-wire-id MUL list, c0 long */
     const uint8_t *bit_keys;
     const uint8_t *alpha8;
     const uint8_t *delta;
-    const gf8_lt_entry_t *lts;
-    const gf8_wire_id *lt_bits;
-    const gf8_syndrome_entry_t *syn;
-    const gf8_wire_id *syn_bits;
-    const gf8_norm_entry_t *norms;
-    const gf8_wire_id *norm_wires;
-    const gf8_grostl_norm_entry_t *gnorms;
-    const gf8_wire_id *gn_wires;
-    const gf8_d7_entry_t *d7s;
-    const gf8_wire_id *d7_wires;
-    const gf8_aes_d7_entry_t *aes_d7s;
-    const gf8_wire_id *aes_d7_wires;
-    const gf8_grostl_d7_entry_t *gd7s;
-    const gf8_wire_id *gd7_wires;
+    const voleith_gf8_lt_entry_t *lts;
+    const voleith_gf8_wire_id *lt_bits;
+    const voleith_gf8_syndrome_entry_t *syn;
+    const voleith_gf8_wire_id *syn_bits;
+    const voleith_gf8_norm_entry_t *norms;
+    const voleith_gf8_wire_id *norm_wires;
+    const voleith_gf8_grostl_norm_entry_t *gnorms;
+    const voleith_gf8_wire_id *gn_wires;
+    const voleith_gf8_d7_entry_t *d7s;
+    const voleith_gf8_wire_id *d7_wires;
+    const voleith_gf8_aes_d7_entry_t *aes_d7s;
+    const voleith_gf8_wire_id *aes_d7_wires;
+    const voleith_gf8_grostl_d7_entry_t *gd7s;
+    const voleith_gf8_wire_id *gd7_wires;
     const size_t *offs;        /* W+1 partition offsets into [0, n_items)  */
     gf8v_zk_hash_ctx *hashers; /* W per-block local contexts               */
     gf8v_accum_scratch_t *scr; /* W per-block scratch                      */
@@ -1780,7 +1815,6 @@ typedef struct {
     size_t c0, c1, c2, c3, c4, c5, c6, c7; /* cumulative segment bounds    */
     unsigned int lambda, nb;
     int syn_ref_mode;
-    int zero_form; /* v3: MUL/PRODUCT fold output up one degree (dzk+3) */
 } gf8v_accum_shared_t;
 
 /* Hash one contiguous [g0, g1) sub-range of the canonical item stream into the
@@ -1796,19 +1830,19 @@ gf8v_qs_accum_range(const gf8v_accum_shared_t *sh, size_t blk, size_t g0,
 
     for (size_t g = g0; g < g1; g++) {
         if (g < sh->c0) {
-            gf8_wire_id w = sh->mul_ids[g];
+            voleith_gf8_wire_id w = sh->mul_ids[g];
             gf8v_accumulate_mul(h, &sh->wires[w], w, sh->bit_keys, lambda, nb,
-                                sh->alpha8, sh->zero_form, sh->delta, sc);
+                                sh->alpha8, sh->delta, sc);
         } else if (g < sh->c1) {
             gf8v_accumulate_constraint(h, &sh->constraints[g - sh->c0],
                                        sh->bit_keys, sh->delta, lambda, nb,
-                                       sh->alpha8, sh->zero_form, sc);
+                                       sh->alpha8, sc);
         } else if (g < sh->c2) {
-            const gf8_lt_entry_t *lt = &sh->lts[g - sh->c1];
+            const voleith_gf8_lt_entry_t *lt = &sh->lts[g - sh->c1];
             gf8v_accumulate_lt(h, lt, sh->lt_bits + lt->bits_off, sh->bit_keys,
                                sh->delta, lambda, nb, sh->alpha8, t1, t2);
         } else if (g < sh->c3) {
-            const gf8_syndrome_entry_t *sy = &sh->syn[g - sh->c2];
+            const voleith_gf8_syndrome_entry_t *sy = &sh->syn[g - sh->c2];
             /* No pool here: serial path only (the parallel phases exclude the
              * syndrome segment; qs verify threads syndrome as a separate
              * top-level phase). */
@@ -1911,7 +1945,8 @@ gf8v_accum_phase(gf8v_accum_shared_t *sh, struct ichor_pool *pool, size_t lo,
     }
 
     for (size_t bb = 0; bb < W; bb++)
-        gf8v_zk_hash_init(&hashers[bb], chall_2, lambda);
+        gf8v_zk_hash_init(&hashers[bb], chall_2, lambda, master->cdeg,
+                          master->dpow);
     sh->offs = offs;
     sh->hashers = hashers;
 
@@ -1922,6 +1957,7 @@ gf8v_accum_phase(gf8v_accum_shared_t *sh, struct ichor_pool *pool, size_t lo,
 
     for (size_t bb = 0; bb < W; bb++) {
         gf8v_zk_hash_ctx *hb = &hashers[bb];
+        master->err |= hb->err;
         gf8v_gf_pow(spow, master->s, hb->n_upd, lambda, nb);
         gf8v_gf_pow(tpow, master->t, hb->n_upd, lambda, nb);
         gf8v_gf_mul(tmp1, master->h0, spow, lambda);
@@ -1946,7 +1982,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                    const uint8_t **Q, const uint8_t *d, const uint8_t *qbar,
                    const uint8_t *delta, const uint8_t *chall_2,
                    const uint8_t *const *a_in, uint8_t *a0_tilde_out,
-                   struct ichor_pool *pool)
+                   struct ichor_pool *pool, size_t ell_pfx)
 {
     /* v3 (FAEST CRT): qbar are the nmask CRT mask q-shares from
      * VOLEReconstruct; non-NULL selects the v3 path (bit-ness constraints +
@@ -1961,17 +1997,17 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
     if (lambda != 128 && lambda != 192 && lambda != 256)
         return -1;
 
-    /* deg = max constraint degree d (2 today; opener raises it).  It drives the
-     * degree-lifting (bit-ness Delta^(d-2), correction-region size) and MUST
-     * stay the true circuit degree.  open_deg is the opening count: v2
-     * (value-form) opens a_1..a_d, while v3 (zero-form, dzk+3) drops the
-     * degree-d zero error and opens only a_1..a_{d-1}.  open_deg drives the
-     * q_star mask count, the Step-5 recombination, and the a_in presence check
-     * (a_in[0] unused). */
+    /* deg = the circuit's degree d (2 unless a constraint family raises it).
+     * cdeg = the check degree D every constraint is raised to: d on v3, d + 1
+     * on v2 (FAEST v2's degree 3 at d = 2).  open_deg = D - 1 is the opening
+     * count: the proof carries a_1..a_{D-1} and the Delta^D coefficient is
+     * never sent.  open_deg drives the q_star mask count, the Step-5
+     * recombination, and the a_in presence check (a_in[0] unused). */
     unsigned int deg = voleith_gf8_circuit_qs_degree(circuit);
-    if (deg > VOLEITH_QS_D_MAX)
+    if (deg < 2u || deg > VOLEITH_QS_D_MAX)
         return -1;
-    unsigned int open_deg = (v3 && deg > 0) ? deg - 1u : deg;
+    unsigned int cdeg = v3 ? deg : deg + 1u;
+    unsigned int open_deg = cdeg - 1u;
     for (unsigned int i = 1; i <= open_deg; i++)
         if (!a_in[i])
             return -1;
@@ -1980,11 +2016,18 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
     size_t n_wires = voleith_gf8_circuit_wire_count(circuit);
     size_t n_witness = voleith_gf8_circuit_witness_count(circuit);
     size_t n_mul = voleith_gf8_circuit_mul_count(circuit);
-    size_t ell = n_witness + n_mul;
+    /* S8 (SEC-6): ell_pfx derived secret elements (= nb on the v3 proof path,
+     * 0 for a prefix-free committed vector) are committed ahead of the
+     * circuit; the circuit's element slots shift up by ell_pfx and bit-ness
+     * covers the 8*ell_pfx prefix bits.  The verifier never needs the prefix
+     * value -- it reads the prefix elements' Q-tags and published d like any
+     * committed element.  Q (8*ell bit-rows) and d are sized for ell_pfx + the
+     * circuit's committed elements. */
+    size_t ell = ell_pfx + n_witness + n_mul;
     size_t n_constraints = voleith_gf8_circuit_constraint_count(circuit);
 
-    const gf8_wire_entry_t *wires = voleith_gf8_circuit_wires(circuit);
-    const gf8_constraint_entry_t *constraints =
+    const voleith_gf8_wire_entry_t *wires = voleith_gf8_circuit_wires(circuit);
+    const voleith_gf8_constraint_entry_t *constraints =
         voleith_gf8_circuit_constraints(circuit);
 
     uint8_t *bit_keys = NULL; /* n_wires * 8 * nb bytes */
@@ -2002,24 +2045,24 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
      * 8*nb byte stride is passed as the element size.
      */
     for (size_t w = 0; w < n_wires; w++) {
-        const gf8_wire_entry_t *e = &wires[w];
+        const voleith_gf8_wire_entry_t *e = &wires[w];
         switch (e->kind) {
-        case GF8_WIRE_XOR:
-        case GF8_WIRE_MUL:
+        case VOLEITH_GF8_WIRE_XOR:
+        case VOLEITH_GF8_WIRE_MUL:
             if (e->a >= n_wires || e->b >= n_wires)
                 return -1;
             break;
-        case GF8_WIRE_SCALE_INSTANCE:
+        case VOLEITH_GF8_WIRE_SCALE_INSTANCE:
             /* b must be an in-range instance wire (mirrors circuit_validate):
              * keep the primitive memory-safe and public-only even if handed a
              * forged circuit directly. */
             if (e->a >= n_wires || e->b >= n_wires ||
-                wires[e->b].kind != GF8_WIRE_INSTANCE)
+                wires[e->b].kind != VOLEITH_GF8_WIRE_INSTANCE)
                 return -1;
             break;
-        case GF8_WIRE_XOR_CONST:
-        case GF8_WIRE_LINEAR_MAP:
-        case GF8_WIRE_SQUARE:
+        case VOLEITH_GF8_WIRE_XOR_CONST:
+        case VOLEITH_GF8_WIRE_LINEAR_MAP:
+        case VOLEITH_GF8_WIRE_SQUARE:
             if (e->a >= n_wires)
                 return -1;
             break;
@@ -2028,22 +2071,22 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
         }
     }
     for (size_t ci = 0; ci < n_constraints; ci++) {
-        const gf8_constraint_entry_t *c = &constraints[ci];
+        const voleith_gf8_constraint_entry_t *c = &constraints[ci];
         switch (c->kind) {
-        case GF8_CONSTRAINT_PRODUCT:
+        case VOLEITH_GF8_CONSTRAINT_PRODUCT:
             if (c->a >= n_wires || c->b >= n_wires || c->c >= n_wires)
                 return -1;
             break;
-        case GF8_CONSTRAINT_PRODUCT3:
+        case VOLEITH_GF8_CONSTRAINT_PRODUCT3:
             if (c->a >= n_wires || c->b >= n_wires || c->c >= n_wires ||
                 c->d >= n_wires)
                 return -1;
             break;
-        case GF8_CONSTRAINT_EQUAL:
+        case VOLEITH_GF8_CONSTRAINT_EQUAL:
             if (c->a >= n_wires || c->b >= n_wires)
                 return -1;
             break;
-        case GF8_CONSTRAINT_ZERO:
+        case VOLEITH_GF8_CONSTRAINT_ZERO:
             if (c->a >= n_wires)
                 return -1;
             break;
@@ -2112,9 +2155,9 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                 W = ps;
         }
         if (W > 1)
-            keys_threaded =
-                gf8v_key_wavefront(bit_keys, Q_T, wires, d, delta, instance,
-                                   wire_pub, n_wires, n_witness, nb, pool, W);
+            keys_threaded = gf8v_key_wavefront(bit_keys, Q_T, wires, d, delta,
+                                               instance, wire_pub, n_wires,
+                                               n_witness, nb, pool, W, ell_pfx);
     }
 
     /* Serial reference walk: W<=1, no pool, alloc failure, or pool refusal.
@@ -2125,12 +2168,12 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
         size_t mul_idx = 0;
 
         for (size_t w = 0; w < n_wires; w++) {
-            const gf8_wire_entry_t *e = &wires[w];
+            const voleith_gf8_wire_entry_t *e = &wires[w];
             uint8_t *bk_w = bit_keys + w * 8 * nb;
 
             switch (e->kind) {
-            case GF8_WIRE_WITNESS: {
-                size_t slot = witness_idx++;
+            case VOLEITH_GF8_WIRE_WITNESS: {
+                size_t slot = ell_pfx + witness_idx++; /* S8 prefix shift */
                 uint8_t d_byte = d[slot];
                 for (unsigned int i = 0; i < 8; i++) {
                     memcpy(bk_w + i * nb, Q_T + (slot * 8 + i) * nb, nb);
@@ -2141,8 +2184,8 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                 }
                 break;
             }
-            case GF8_WIRE_MUL: {
-                size_t slot = n_witness + mul_idx++;
+            case VOLEITH_GF8_WIRE_MUL: {
+                size_t slot = ell_pfx + n_witness + mul_idx++; /* S8 */
                 uint8_t d_byte = d[slot];
                 for (unsigned int i = 0; i < 8; i++) {
                     memcpy(bk_w + i * nb, Q_T + (slot * 8 + i) * nb, nb);
@@ -2153,7 +2196,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                 }
                 break;
             }
-            case GF8_WIRE_INSTANCE: {
+            case VOLEITH_GF8_WIRE_INSTANCE: {
                 uint8_t v = instance[instance_idx++];
                 wire_pub[w] = v;
                 for (unsigned int i = 0; i < 8; i++) {
@@ -2164,7 +2207,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                 }
                 break;
             }
-            case GF8_WIRE_CONST: {
+            case VOLEITH_GF8_WIRE_CONST: {
                 uint8_t v = e->const_val;
                 wire_pub[w] = v;
                 for (unsigned int i = 0; i < 8; i++) {
@@ -2175,7 +2218,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                 }
                 break;
             }
-            case GF8_WIRE_XOR: {
+            case VOLEITH_GF8_WIRE_XOR: {
                 const uint8_t *bk_a = bit_keys + e->a * 8 * nb;
                 const uint8_t *bk_b = bit_keys + e->b * 8 * nb;
                 for (unsigned int i = 0; i < 8; i++)
@@ -2183,7 +2226,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                         bk_w[i * nb + k] = bk_a[i * nb + k] ^ bk_b[i * nb + k];
                 break;
             }
-            case GF8_WIRE_XOR_CONST: {
+            case VOLEITH_GF8_WIRE_XOR_CONST: {
                 uint8_t kval = e->const_val;
                 const uint8_t *bk_a = bit_keys + e->a * 8 * nb;
                 for (unsigned int i = 0; i < 8; i++) {
@@ -2195,18 +2238,18 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                 }
                 break;
             }
-            case GF8_WIRE_LINEAR_MAP:
+            case VOLEITH_GF8_WIRE_LINEAR_MAP:
                 gf8v_apply_linear_map(bk_w, bit_keys + e->a * 8 * nb, e->matrix,
                                       nb);
                 break;
 
-            case GF8_WIRE_SQUARE: {
+            case VOLEITH_GF8_WIRE_SQUARE: {
                 static const uint8_t SQ[8] = {0x51, 0xD0, 0x22, 0xF0,
                                               0x94, 0x60, 0x28, 0xC0};
                 gf8v_apply_linear_map(bk_w, bit_keys + e->a * 8 * nb, SQ, nb);
                 break;
             }
-            case GF8_WIRE_SCALE_INSTANCE: {
+            case VOLEITH_GF8_WIRE_SCALE_INSTANCE: {
                 /* Mirror the prover: rebuild the x -> b*x matrix from the
                  * public scalar on the instance operand and propagate the key
                  * by linearity.  Free: no d byte, no slot. */
@@ -2219,8 +2262,16 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
         }
     }
 
+    /* dpow[i] = Delta^i for i = 0..cdeg: the factors that raise a constraint
+     * to the check degree. */
+    uint8_t dpow[VOLEITH_QS_COEFFS_MAX + 1u][32];
+    memset(dpow[0], 0, sizeof(dpow[0]));
+    dpow[0][0] = 0x01;
+    for (unsigned int i = 1; i <= cdeg; i++)
+        gf8v_gf_mul(dpow[i], dpow[i - 1u], delta, lambda);
+
     gf8v_zk_hash_ctx bctx;
-    gf8v_zk_hash_init(&bctx, chall_2, lambda);
+    gf8v_zk_hash_init(&bctx, chall_2, lambda, cdeg, (const uint8_t(*)[32])dpow);
 
     /* v3 FAEST (spec Figs 7.18/7.19): prepend the ell*8 committed-bit bit-ness
      * constraints, evaluated at delta, into the master bctx before the OWF
@@ -2240,7 +2291,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                     for (unsigned int k = 0; k < nb; k++)
                         gw[k] ^= delta[k];
                 voleith_qs_bitness_verify(gz, gw, delta, deg, lambda);
-                gf8v_zk_hash_update(&bctx, gz, tmp1, tmp2);
+                gf8v_zk_hash_update(&bctx, gz, deg, tmp1, tmp2);
             }
         }
         voleith_secure_zero(gw, sizeof(gw));
@@ -2260,36 +2311,39 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
      */
     {
         size_t n_lt = voleith_gf8_circuit_lt_count(circuit);
-        const gf8_lt_entry_t *lts = voleith_gf8_circuit_lt_constraints(circuit);
-        const gf8_wire_id *lt_bits = voleith_gf8_circuit_lt_bits(circuit);
+        const voleith_gf8_lt_entry_t *lts =
+            voleith_gf8_circuit_lt_constraints(circuit);
+        const voleith_gf8_wire_id *lt_bits =
+            voleith_gf8_circuit_lt_bits(circuit);
         size_t n_syn = voleith_gf8_circuit_syndrome_count(circuit);
-        const gf8_syndrome_entry_t *syn =
+        const voleith_gf8_syndrome_entry_t *syn =
             voleith_gf8_circuit_syndrome_constraints(circuit);
-        const gf8_wire_id *syn_bits =
+        const voleith_gf8_wire_id *syn_bits =
             voleith_gf8_circuit_syndrome_bits(circuit);
         size_t n_norm = voleith_gf8_circuit_norm_count(circuit);
-        const gf8_norm_entry_t *norms =
+        const voleith_gf8_norm_entry_t *norms =
             voleith_gf8_circuit_norm_constraints(circuit);
-        const gf8_wire_id *norm_wires = voleith_gf8_circuit_norm_wires(circuit);
+        const voleith_gf8_wire_id *norm_wires =
+            voleith_gf8_circuit_norm_wires(circuit);
         size_t n_gn = voleith_gf8_circuit_grostl_norm_count(circuit);
-        const gf8_grostl_norm_entry_t *gnorms =
+        const voleith_gf8_grostl_norm_entry_t *gnorms =
             n_gn ? voleith_gf8_circuit_grostl_norm_constraints(circuit) : NULL;
-        const gf8_wire_id *gn_wires =
+        const voleith_gf8_wire_id *gn_wires =
             n_gn ? voleith_gf8_circuit_grostl_norm_wires(circuit) : NULL;
         size_t n_d7 = voleith_gf8_circuit_d7_count(circuit);
-        const gf8_d7_entry_t *d7s =
+        const voleith_gf8_d7_entry_t *d7s =
             n_d7 ? voleith_gf8_circuit_d7_constraints(circuit) : NULL;
-        const gf8_wire_id *d7_wires =
+        const voleith_gf8_wire_id *d7_wires =
             n_d7 ? voleith_gf8_circuit_d7_wires(circuit) : NULL;
         size_t n_aes_d7 = voleith_gf8_circuit_aes_d7_count(circuit);
-        const gf8_aes_d7_entry_t *aes_d7s =
+        const voleith_gf8_aes_d7_entry_t *aes_d7s =
             n_aes_d7 ? voleith_gf8_circuit_aes_d7_constraints(circuit) : NULL;
-        const gf8_wire_id *aes_d7_wires =
+        const voleith_gf8_wire_id *aes_d7_wires =
             n_aes_d7 ? voleith_gf8_circuit_aes_d7_wires(circuit) : NULL;
         size_t n_gd7 = voleith_gf8_circuit_grostl_d7_count(circuit);
-        const gf8_grostl_d7_entry_t *gd7s =
+        const voleith_gf8_grostl_d7_entry_t *gd7s =
             n_gd7 ? voleith_gf8_circuit_grostl_d7_constraints(circuit) : NULL;
-        const gf8_wire_id *gd7_wires =
+        const voleith_gf8_wire_id *gd7_wires =
             n_gd7 ? voleith_gf8_circuit_grostl_d7_wires(circuit) : NULL;
 
         /* INFO-3 defense in depth: reject a zero / over-wide LT or syndrome and
@@ -2299,7 +2353,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
          * threaded per-item work runs only on validated entries. */
         for (size_t li = 0; li < n_lt; li++) {
             unsigned int w = lts[li].width;
-            const gf8_wire_id *bits = lt_bits + lts[li].bits_off;
+            const voleith_gf8_wire_id *bits = lt_bits + lts[li].bits_off;
             if (w == 0 || w > VOLEITH_QS_D_MAX - 1u)
                 goto oom;
             for (unsigned int j = 0; j < 2u * w; j++)
@@ -2307,7 +2361,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                     goto oom;
         }
         for (size_t si = 0; si < n_syn; si++) {
-            const gf8_syndrome_entry_t *sy = &syn[si];
+            const voleith_gf8_syndrome_entry_t *sy = &syn[si];
             size_t cnt = (size_t)sy->t * sy->idx_bits + (size_t)sy->p;
             if (sy->t == 0 || sy->idx_bits == 0 || sy->p == 0 || sy->n0 == 0 ||
                 sy->idx_bits > VOLEITH_QS_D_MAX - 1u)
@@ -2318,15 +2372,15 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
         }
 
         /* MUL item list in ascending wire id (the serial MUL order). */
-        gf8_wire_id *mul_ids = NULL;
+        voleith_gf8_wire_id *mul_ids = NULL;
         if (n_mul > 0) {
             mul_ids = calloc(n_mul, sizeof(*mul_ids));
             if (!mul_ids)
                 goto oom;
             size_t mi = 0;
             for (size_t w = 0; w < n_wires; w++)
-                if (wires[w].kind == GF8_WIRE_MUL)
-                    mul_ids[mi++] = (gf8_wire_id)w;
+                if (wires[w].kind == VOLEITH_GF8_WIRE_MUL)
+                    mul_ids[mi++] = (voleith_gf8_wire_id)w;
         }
 
         size_t c0 = n_mul;
@@ -2414,7 +2468,8 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
         }
 
         for (size_t b = 0; b < W; b++)
-            gf8v_zk_hash_init(&hashers[b], chall_2, lambda);
+            gf8v_zk_hash_init(&hashers[b], chall_2, lambda, bctx.cdeg,
+                              bctx.dpow);
 
         gf8v_accum_shared_t sh;
         memset(&sh, 0, sizeof(sh));
@@ -2459,7 +2514,6 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
         sh.lambda = lambda;
         sh.nb = nb;
         sh.syn_ref_mode = voleith_gf8_syndrome_ref_mode;
-        sh.zero_form = v3;
 
         int perr;
         if (W > 1 && n_syn > 0) {
@@ -2470,7 +2524,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
             perr = gf8v_accum_phase(&sh, pool, 0, c2, W, offs, hashers, &bctx,
                                     chall_2, lambda, nb);
             for (size_t e = c2; perr == 0 && e < c3; e++) {
-                const gf8_syndrome_entry_t *sy = &sh.syn[e - c2];
+                const voleith_gf8_syndrome_entry_t *sy = &sh.syn[e - c2];
                 perr = sh.syn_ref_mode
                            ? gf8v_accumulate_syndrome_ref(
                                  &bctx, sy, sh.syn_bits, sh.bit_keys, sh.delta,
@@ -2494,6 +2548,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
                 uint8_t spow[32], tpow[32];
                 for (size_t b = 0; b < W; b++) {
                     gf8v_zk_hash_ctx *hb = &hashers[b];
+                    bctx.err |= hb->err;
                     gf8v_gf_pow(spow, bctx.s, hb->n_upd, lambda, nb);
                     gf8v_gf_pow(tpow, bctx.t, hb->n_upd, lambda, nb);
                     gf8v_gf_mul(tmp1, bctx.h0, spow, lambda);
@@ -2535,7 +2590,7 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
      * at corr_start + j*lambda.  At d=2: q_star_0 + delta * q_star_1.
      * ------------------------------------------------------------------ */
     /* open_deg (opening count) was derived from qs_degree at entry: d for v2,
-     * d-1 for v3 (the degree-d zero error is dropped). */
+     * d-1 for v3 (a_d, the hash of the constraint values, is not sent). */
     uint8_t q_star[32];
     {
         uint8_t q_star_j[32], delta_pow[32], term[32];
@@ -2567,6 +2622,11 @@ gf8_qs_verify_impl(const voleith_gf8_circuit_t *circuit,
     /* ------------------------------------------------------------------
      * Step 4: Finalize zk_hash to get q_tilde.
      * ------------------------------------------------------------------ */
+    /* A constraint whose degree is above the check degree cannot be checked
+     * (for example a degree-3 norm constraint in a degree-2 circuit on a v3
+     * set): reject. */
+    if (bctx.err)
+        goto oom;
     uint8_t q_tilde[32];
     gf8v_zk_hash_finalize(q_tilde, &bctx, q_star, chall_2, tmp1, tmp2);
     voleith_secure_zero(&bctx, sizeof(bctx));
@@ -2610,7 +2670,7 @@ voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
                          struct ichor_pool *pool)
 {
     return gf8_qs_verify_impl(circuit, instance, lambda, Q, d, NULL, delta,
-                              chall_2, a_in, a0_tilde_out, pool);
+                              chall_2, a_in, a0_tilde_out, pool, 0);
 }
 
 /*
@@ -2627,12 +2687,12 @@ voleith_gf8_qs_verify_crt(const voleith_gf8_circuit_t *circuit,
                           const uint8_t **Q, const uint8_t *d,
                           const uint8_t *qbar, const uint8_t *delta,
                           const uint8_t *chall_2, const uint8_t *const *a_in,
-                          uint8_t *a0_tilde_out)
+                          uint8_t *a0_tilde_out, size_t ell_pfx)
 {
     if (!qbar)
         return -1;
     return gf8_qs_verify_impl(circuit, instance, lambda, Q, d, qbar, delta,
-                              chall_2, a_in, a0_tilde_out, NULL);
+                              chall_2, a_in, a0_tilde_out, NULL, ell_pfx);
 }
 
 /* Serial wrapper: the historical signature, pool == NULL (no threading). */

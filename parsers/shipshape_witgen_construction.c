@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * parsers/shipshape_witgen_construction.c - Tier 2a native witness backends for
- * the crypto-v2 hash-parametric CONSTRUCTION registry entries (W8.5b).
+ * three hash-parametric registry entries: merkle/path_secret,
+ * indexed_merkle/nonmember_secret and ring_sig/v1.  The other three
+ * (node_hash/leaf, node_hash/inode, merkle/path_from_leaf) have no backend;
+ * the generic generator fills them.
  *
  * Each backend composes the node-hash vt's leaf_build_witness with a per-level
  * inode_build_witness walk to fill a region's INTERNAL inv-witness span:
@@ -27,7 +30,7 @@
  *
  * Every backend is fail-closed: it re-checks ext, ext_len, the region witness
  * span, and the vt resolution, and returns -1 on any mismatch.  The dispatcher
- * only calls a backend on a confirmed bracketed-name match against a crypto-v2
+ * only calls a backend on a confirmed bracketed-name match against a
  * construction region carrying the resolved parameters, so the shape is
  * guaranteed in practice; these checks are belt-and-suspenders.
  *
@@ -42,6 +45,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ct_mask.h"
 #include "node_hash_vt.h"
 #include "shipshape.h"
 #include "shipshape_node_hash_types.h"
@@ -73,12 +77,13 @@ compose_leaf_inode_span(const voleith_shipshape_region_t *region,
     size_t expected_span;
     size_t off;
     size_t k;
-    uint8_t current[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t next[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t current[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t next[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t lr[2u * VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     int rc = -1;
 
     node_bytes = vt->node_bytes;
-    if (node_bytes > MERKLE_VT_MAX_NODE_BYTES)
+    if (node_bytes > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
 
     leaf_invin_bytes = vt->leaf_invin_bytes(leaf_data_bytes);
@@ -101,14 +106,19 @@ compose_leaf_inode_span(const voleith_shipshape_region_t *region,
 
     for (k = 0; k < depth; k++) {
         const uint8_t *sib = siblings + k * node_bytes;
-        uint8_t dir = dirs[k];
-        const uint8_t *left = dir ? sib : current;
-        const uint8_t *right = dir ? current : sib;
+        /*
+         * The direction byte is the signer's path: a secret.  The pair is
+         * ordered under a mask (core/ct_mask.h), as in the ring-signature
+         * packers this walk mirrors.  Any nonzero byte counts as 1, as
+         * before; the circuit constrains the wire to be a bit.
+         */
+        unsigned int dir = ((unsigned int)dirs[k] + 0xffu) >> 8;
 
-        if (vt->inode_build_witness(left, right, full + off) != 0)
+        voleith_ct_order_pair(lr, current, sib, node_bytes, dir);
+        if (vt->inode_build_witness(lr, lr + node_bytes, full + off) != 0)
             goto out;
         off += inode_invin_bytes;
-        if (vt->inode_hash(left, right, next) != 0)
+        if (vt->inode_hash(lr, lr + node_bytes, next) != 0)
             goto out;
         memcpy(current, next, node_bytes);
     }
@@ -118,6 +128,7 @@ compose_leaf_inode_span(const voleith_shipshape_region_t *region,
 out:
     voleith_secure_zero(current, sizeof(current));
     voleith_secure_zero(next, sizeof(next));
+    voleith_secure_zero(lr, sizeof(lr));
     return rc;
 }
 
@@ -140,17 +151,17 @@ witgen_merkle_secret(const voleith_shipshape_region_t *region,
     const uint8_t *siblings;
     const uint8_t *dirs;
 
-    nht = voleith_shipshape_node_hash_type_by_id(region->cv2_type_id);
+    nht = voleith_shipshape_node_hash_type_by_id(region->hash_type_id);
     if (nht == NULL || nht->vt == NULL)
         return -1;
     vt = nht->vt;
     node_bytes = vt->node_bytes;
 
-    if (region->cv2_depth_param >= region->cv2_n_params ||
-        region->cv2_leaf_param >= region->cv2_n_params)
+    if (region->hash_depth_param >= region->hash_n_params ||
+        region->hash_leaf_param >= region->hash_n_params)
         return -1;
-    depth = region->cv2_params[region->cv2_depth_param];
-    leaf_bytes = region->cv2_params[region->cv2_leaf_param];
+    depth = region->hash_params[region->hash_depth_param];
+    leaf_bytes = region->hash_params[region->hash_leaf_param];
 
     need = leaf_bytes + depth * node_bytes + depth;
     if (ext == NULL && need > 0)
@@ -186,17 +197,17 @@ witgen_ring_sig_v1(const voleith_shipshape_region_t *region, const uint8_t *ext,
     const uint8_t *siblings;
     const uint8_t *dirs;
 
-    nht = voleith_shipshape_node_hash_type_by_id(region->cv2_type_id);
+    nht = voleith_shipshape_node_hash_type_by_id(region->hash_type_id);
     if (nht == NULL || nht->vt == NULL)
         return -1;
     vt = nht->vt;
     node_bytes = vt->node_bytes;
 
-    if (region->cv2_depth_param >= region->cv2_n_params ||
-        region->cv2_leaf_param >= region->cv2_n_params)
+    if (region->hash_depth_param >= region->hash_n_params ||
+        region->hash_leaf_param >= region->hash_n_params)
         return -1;
-    depth = region->cv2_params[region->cv2_depth_param];
-    sk_bytes = region->cv2_params[region->cv2_leaf_param];
+    depth = region->hash_params[region->hash_depth_param];
+    sk_bytes = region->hash_params[region->hash_leaf_param];
 
     /* ext also carries the trailing root(node) bytes; require them present. */
     need = sk_bytes + depth + depth * node_bytes + node_bytes;
@@ -224,10 +235,10 @@ witgen_ring_sig_v1(const voleith_shipshape_region_t *region, const uint8_t *ext,
  *   siblings = ext + 3*tb + ib;  dirs = ext + 3*tb + ib + depth*node
  *   span  = leaf_invin(2*tb + ib) + depth * inode_invin
  *
- * cv2_params layout for this entry: [0]=tb, [1]=ib, [2]=depth.
- * cv2_leaf_param == 0 (tb), cv2_depth_param == 2 (depth); both read from the
- * region.  ib is read from cv2_params[1] directly (it has no dedicated role
- * index, the registry signature fixes its position).
+ * hash_params layout for this entry: [0]=tb, [1]=ib, [2]=depth.
+ * hash_leaf_param == 0 (tb), hash_depth_param == 2 (depth); both read from the
+ * region.  ib is read from hash_params[1] directly: the indexed-record leaf
+ * rule fixes it at hash_leaf_param + 1.
  * ================================================================ */
 static int
 witgen_indexed_secret(const voleith_shipshape_region_t *region,
@@ -240,20 +251,21 @@ witgen_indexed_secret(const voleith_shipshape_region_t *region,
     const uint8_t *siblings;
     const uint8_t *dirs;
 
-    nht = voleith_shipshape_node_hash_type_by_id(region->cv2_type_id);
+    nht = voleith_shipshape_node_hash_type_by_id(region->hash_type_id);
     if (nht == NULL || nht->vt == NULL)
         return -1;
     vt = nht->vt;
     node_bytes = vt->node_bytes;
 
-    if (region->cv2_n_params < 3)
+    if (region->hash_n_params < 3)
         return -1;
-    if (region->cv2_depth_param >= region->cv2_n_params ||
-        region->cv2_leaf_param >= region->cv2_n_params)
+    if (region->hash_depth_param >= region->hash_n_params ||
+        region->hash_leaf_param >= region->hash_n_params)
         return -1;
-    tb = region->cv2_params[region->cv2_leaf_param]; /* leaf_param == 0 */
-    ib = region->cv2_params[1];
-    depth = region->cv2_params[region->cv2_depth_param]; /* depth_param == 2 */
+    tb = region->hash_params[region->hash_leaf_param]; /* leaf_param == 0 */
+    ib = region->hash_params[1];
+    depth =
+        region->hash_params[region->hash_depth_param]; /* depth_param == 2 */
 
     leaf_bytes = 2 * tb + ib;
 
@@ -281,7 +293,7 @@ witgen_indexed_secret(const voleith_shipshape_region_t *region,
  * ================================================================ */
 
 typedef struct {
-    const char *entry; /* crypto-v2 construction fqn (without bracket) */
+    const char *entry; /* construction fqn (without bracket) */
     voleith_shipshape_witgen_backend_fn fn;
 } witgen_construction_entry_t;
 
@@ -297,11 +309,10 @@ static const witgen_construction_entry_t s_constructions[] = {
  * Static storage for the bracketed names.  register_construction borrows the
  * pointer, so the buffers must outlive every dispatch.  Sized for one name per
  * (construction, node-hash type) pair.  The bound below must be >=
- * voleith_shipshape_node_hash_types_count (16: the append-only type table, 10
- * crypto-v2 + 6 crypto-v3 norm); register_constructions returns -1 if the live
- * count ever exceeds it.
+ * voleith_shipshape_node_hash_types_count (the sixteen types of format major
+ * 2); register_constructions returns -1 if the live count ever exceeds it.
  */
-#define N_NODE_HASH_TYPES_MAX 16u
+#define N_NODE_HASH_TYPES_MAX VOLEITH_SHIPSHAPE_NHT_COUNT
 #define BRACKETED_NAME_MAX 96u
 
 static char s_names[N_CONSTRUCTIONS * N_NODE_HASH_TYPES_MAX]

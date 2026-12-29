@@ -23,13 +23,101 @@ absorb_u8(voleith_hash_ctx_t *ctx, uint8_t v)
 }
 
 /*
- * Normalize an operand: GF16_WIRE_ID_INVALID maps to 0 on the wire so the
+ * Normalize an operand: VOLEITH_GF16_WIRE_ID_INVALID maps to 0 on the wire so the
  * fingerprint does not depend on which sentinel a producer uses for "unused".
  */
 static uint32_t
-normalize_operand(gf16_wire_id w)
+normalize_operand(voleith_gf16_wire_id w)
 {
-    return (w == GF16_WIRE_ID_INVALID) ? 0u : (uint32_t)w;
+    return (w == VOLEITH_GF16_WIRE_ID_INVALID) ? 0u : (uint32_t)w;
+}
+
+/*
+ * Section tags, one per constraint table.  The numbers are shared with the
+ * GF(2) and GF(2^8) fingerprints; a GF(2^16) circuit has these two tables.
+ * The sections follow the constraint list in ascending tag order and both are
+ * absorbed, with count 0 for an empty table.
+ */
+enum { FP_SECTION_LT = 0x03, FP_SECTION_SYNDROME = 0x07 };
+
+/* Section header: the tag byte, then the entry count. */
+static int
+absorb_section(voleith_hash_ctx_t *ctx, uint8_t tag, size_t n_entries)
+{
+    int rc;
+
+    rc = absorb_u8(ctx, tag);
+    rc |= voleith_shake128_absorb_u32_le(ctx, (uint32_t)n_entries);
+    return rc;
+}
+
+/*
+ * A run of wire ids from a table's pool, as stored.  A table entry has no
+ * unused wire position, so there is nothing to normalize.
+ */
+static int
+absorb_wire_ids(voleith_hash_ctx_t *ctx, const voleith_gf16_wire_id *pool,
+                size_t off, size_t n)
+{
+    size_t k;
+    int rc = 0;
+
+    for (k = 0; k < n; k++)
+        rc |= voleith_shake128_absorb_u32_le(ctx, (uint32_t)pool[off + k]);
+    return rc;
+}
+
+static int
+absorb_lt(voleith_hash_ctx_t *ctx, const voleith_gf16_circuit_t *circuit)
+{
+    const voleith_gf16_lt_entry_t *e;
+    const voleith_gf16_wire_id *pool;
+    size_t n, j;
+    int rc;
+
+    n = voleith_gf16_circuit_lt_count(circuit);
+    e = voleith_gf16_circuit_lt_constraints(circuit);
+    pool = voleith_gf16_circuit_lt_bits(circuit);
+
+    rc = absorb_section(ctx, FP_SECTION_LT, n);
+    for (j = 0; j < n; j++) {
+        rc |= voleith_shake128_absorb_u32_le(ctx, (uint32_t)e[j].width);
+        rc |= absorb_wire_ids(ctx, pool, e[j].bits_off, (size_t)2 * e[j].width);
+    }
+    return rc;
+}
+
+/*
+ * The public matrix M is absorbed in full, with its length first.  The index
+ * bit wires and the syndrome bit wires are absorbed from their own pool
+ * offsets, so the result does not depend on how the pool is laid out.
+ */
+static int
+absorb_syndrome(voleith_hash_ctx_t *ctx, const voleith_gf16_circuit_t *circuit)
+{
+    const voleith_gf16_syndrome_entry_t *e;
+    const voleith_gf16_wire_id *pool;
+    size_t n, j;
+    int rc;
+
+    n = voleith_gf16_circuit_syndrome_count(circuit);
+    e = voleith_gf16_circuit_syndrome_constraints(circuit);
+    pool = voleith_gf16_circuit_syndrome_bits(circuit);
+
+    rc = absorb_section(ctx, FP_SECTION_SYNDROME, n);
+    for (j = 0; j < n; j++) {
+        rc |= voleith_shake128_absorb_u32_le(ctx, e[j].t);
+        rc |= voleith_shake128_absorb_u32_le(ctx, e[j].idx_bits);
+        rc |= voleith_shake128_absorb_u32_le(ctx, e[j].p);
+        rc |= voleith_shake128_absorb_u32_le(ctx, e[j].n0);
+        rc |= voleith_shake128_absorb_u64_le(ctx, (uint64_t)e[j].m_bytes);
+        if (e[j].m_bytes > 0)
+            rc |= voleith_shake128_absorb(ctx, e[j].M, e[j].m_bytes);
+        rc |= absorb_wire_ids(ctx, pool, e[j].idx_off,
+                              (size_t)e[j].t * e[j].idx_bits);
+        rc |= absorb_wire_ids(ctx, pool, e[j].s_off, (size_t)e[j].p);
+    }
+    return rc;
 }
 
 int
@@ -38,8 +126,8 @@ voleith_gf16_circuit_fingerprint(
     uint8_t out[VOLEITH_GF16_CIRCUIT_FINGERPRINT_BYTES])
 {
     voleith_hash_ctx_t ctx;
-    const gf16_wire_entry_t *wires;
-    const gf16_constraint_entry_t *constraints;
+    const voleith_gf16_wire_entry_t *wires;
+    const voleith_gf16_constraint_entry_t *constraints;
     size_t n_wires, n_constraints, i;
     int rc = 0;
     /*
@@ -70,6 +158,14 @@ voleith_gf16_circuit_fingerprint(
     rc |= voleith_shake128_absorb_u32_le(
         &ctx, (uint32_t)voleith_gf16_circuit_mul_count(circuit));
     rc |= voleith_shake128_absorb_u32_le(&ctx, (uint32_t)n_constraints);
+    /*
+     * The opening degree is derived from the tables below, except for a
+     * degree declared through voleith_gf16_circuit_set_max_qs_degree, which
+     * no table records.  It sets the number of opened coefficients, so it is
+     * part of the circuit's identity.
+     */
+    rc |= voleith_shake128_absorb_u32_le(
+        &ctx, (uint32_t)voleith_gf16_circuit_qs_degree(circuit));
 
     for (i = 0; i < n_wires; i++) {
         rc |= absorb_u8(&ctx, (uint8_t)wires[i].kind);
@@ -104,6 +200,9 @@ voleith_gf16_circuit_fingerprint(
         rc |= voleith_shake128_absorb_u32_le(
             &ctx, normalize_operand(constraints[i].c));
     }
+
+    rc |= absorb_lt(&ctx, circuit);
+    rc |= absorb_syndrome(&ctx, circuit);
 
     /* nonzero only on absorb-after-squeeze (unreachable here, single squeeze
      * below); propagated defensively rather than silently dropped. */

@@ -38,8 +38,8 @@
 #define VOLEITH_RSV1_BIT_CONFIG_FINGERPRINT_BYTES 16u
 #define VOLEITH_RSV1_BIT_CONFIG_FINGERPRINT_DOMAIN_TAG "voleith-rsv1-bit-cf-v1"
 
-/* fs_seed. */
-#define VOLEITH_RSV1_BIT_FS_SEED_BYTES 16u
+/* fs_seed.  64 bytes: see VOLEITH_RSV1_FS_SEED_BYTES in ring_sig_v1_gf8.h. */
+#define VOLEITH_RSV1_BIT_FS_SEED_BYTES 64u
 #define VOLEITH_RSV1_BIT_FS_SEED_FMT_VERSION 0x01u
 #define VOLEITH_RSV1_BIT_DOMAIN_TAG_BYTES 16u
 
@@ -103,6 +103,17 @@ voleith_rsv1_bit_compute_fs_seed(const voleith_rs_membership_bit_config_t *cfg,
  * voleith_ring_sig_bit_free).  Revocation args are required iff
  * cfg->depth_r > 0 and forbidden otherwise.
  *
+ * opts is the threading options (voleith_threading_opts_t, proof.h): NULL is
+ * single-threaded, and the signature bytes do not depend on the worker
+ * count.  seed is an optional params->lambda / 8 bytes of caller randomness,
+ * passed to voleith_prove and absorbed there as rho.
+ *
+ * Randomness.  The library has no random source.  With seed == NULL signing
+ * is deterministic in (cfg, params, sk, roots, paths, m): the same inputs
+ * give the same bytes, and anyone who holds them can recompute the signature
+ * and compare.  A seed makes each signature different; it must come from the
+ * caller's random source and be used once.
+ *
  * Returns 0 on success, -1 on error (including a witness that does not
  * walk to membership_root).
  */
@@ -113,19 +124,23 @@ int voleith_rsv1_bit_sign(voleith_ring_sig_bit_t *sig_out,
                           const voleith_rs_membership_bit_path_t *membership,
                           const uint8_t *revocation_root,
                           const voleith_rs_membership_bit_path_t *revocation,
-                          const uint8_t *m, size_t m_len);
+                          const uint8_t *m, size_t m_len,
+                          const voleith_threading_opts_t *opts,
+                          const uint8_t *seed);
 
 /*
  * Verify a signature against (cfg, params, roots, m).  Returns 0 if
  * valid, -1 otherwise.  revocation_root_or_null must be non-NULL iff
- * cfg->depth_r > 0.
+ * cfg->depth_r > 0.  opts is the threading options; NULL is
+ * single-threaded and the verdict does not depend on it.
  */
 int voleith_rsv1_bit_verify(const voleith_ring_sig_bit_t *sig,
                             const voleith_rs_membership_bit_config_t *cfg,
                             const voleith_params_t *params,
                             const uint8_t *membership_root,
                             const uint8_t *revocation_root_or_null,
-                            const uint8_t *m, size_t m_len);
+                            const uint8_t *m, size_t m_len,
+                            const voleith_threading_opts_t *opts);
 
 /* ================================================================
  * Serialization envelope ("VRB1").
@@ -135,7 +150,9 @@ int voleith_rsv1_bit_verify(const voleith_ring_sig_bit_t *sig,
 #define VOLEITH_RING_SIG_BIT_MAGIC_1 'R'
 #define VOLEITH_RING_SIG_BIT_MAGIC_2 'B'
 #define VOLEITH_RING_SIG_BIT_MAGIC_3 '1'
-#define VOLEITH_RING_SIG_BIT_FORMAT_VERSION 1u
+/* Version 1 is the 1.x envelope: same layout, but the signature inside does
+ * not verify under 2.0.0, so unpack rejects it on this byte. */
+#define VOLEITH_RING_SIG_BIT_FORMAT_VERSION 2u
 
 #define VOLEITH_RING_SIG_BIT_HEADER_BYTES                                      \
     (4u + 1u + VOLEITH_RSV1_BIT_CONFIG_FINGERPRINT_BYTES +                     \

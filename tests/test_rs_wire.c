@@ -340,8 +340,17 @@ test_header_rejects(void)
         return;
     }
 
+    /* The 1.x header version (0x01) is rejected. */
+    buf[0] = 0x01;
+    if (voleith_rs_chunk_header_parse(cr, buf, wrote, NULL, NULL, &cert_p,
+                                      &cert_len, NULL, NULL,
+                                      NULL) != VOLEITH_EC_ERR_PARAM) {
+        FAIL("1.x header version accepted");
+        return;
+    }
+
     /* Bad version byte. */
-    buf[0] = 0x02;
+    buf[0] = (uint8_t)(VOLEITH_RS_HEADER_VERSION + 1u);
     if (voleith_rs_chunk_header_parse(cr, buf, wrote, NULL, NULL, &cert_p,
                                       &cert_len, NULL, NULL,
                                       NULL) != VOLEITH_EC_ERR_PARAM) {

@@ -41,9 +41,12 @@
  * the all-zero sentinel node (an all-zero node cannot collide with a real
  * leaf hash), matching the ring builder's convention.
  *
- * This is a plaintext data layer; it is not constant-time.  It does, however,
- * touch the FWK (secret witness material): the leaf-preimage scratch buffer
- * is zeroized after each hash.
+ * This is a plaintext data layer.  It touches the FWK (secret witness
+ * material): the functions that take it have no branch, loop count or
+ * address that depends on it, and the leaf-preimage scratch buffer is
+ * zeroized after each hash.  A hidden chunk index is another matter: the
+ * sibling path selects under a mask, but voleith_rs_recover_index is not
+ * constant-time in the index (erasure/rs_retriever.h, "Timing").
  *
  * Naming note: the ring-signature stack in proof/ uses the voleith_rs_*
  * namespace for a Merkle membership proof over public keys.  The Reed-Solomon
@@ -61,6 +64,7 @@
 
 #include "erasure.h"
 #include "node_hash_vt.h"
+#include "proof.h" /* voleith_params_t */
 #include "rs_dataset.h"
 
 /* ========================================================================
@@ -145,31 +149,46 @@ voleith_rs_fwk_bytes(voleith_rs_cr_profile_t cr)
 }
 
 /*
- * Returns the DEFAULT node-hash vt for a profile: grostl256_fixed (128-bit CR,
- * 32-byte nodes) or grostl512_fixed (256-bit CR, 64-byte nodes), or NULL for an
- * unknown profile.  This is the vt used whenever a caller passes node_vt ==
- * NULL below; callers may instead supply any conforming vt (e.g. a norm twin).
+ * Returns the DEFAULT node-hash vt for a profile and a parameter set:
+ * fixed-input Grøstl-256 (128-bit CR, 32-byte nodes) or fixed-input
+ * Grøstl-512 (256-bit CR, 64-byte nodes), in the S-box form the parameter
+ * set proves: the norm form on a v2 set, the d7 form on a v3 set (the rule
+ * the ring-signature nullifier follows).  Returns NULL for an unknown
+ * profile.  This is the vt used whenever a caller passes node_vt == NULL
+ * below.
+ *
+ * params may be NULL when the vt is used only to hash (leaf, tree root,
+ * sibling path).  Both forms compute the same hash, so the tree and its root
+ * do not depend on the form; the norm form is returned.  A circuit or a
+ * proof needs the form that matches its parameter set, so the circuit
+ * builders and the proof functions pass their params.
  */
 const voleith_node_hash_vt *
-voleith_rs_chunk_node_vt(voleith_rs_cr_profile_t cr);
+voleith_rs_chunk_node_vt(voleith_rs_cr_profile_t cr,
+                         const voleith_params_t *params);
 
 /*
  * Node-hash selection: throughout the chunk-cert / erasure API a
  * `const voleith_node_hash_vt *node_vt` argument selects the chunk tree's
- * node hash.  NULL selects the profile default (voleith_rs_chunk_node_vt).  A
- * non-NULL vt must CONFORM to the profile: node_bytes ==
- * voleith_rs_cr_digest_bytes(cr) and cr_bits >= the profile strength (128 /
- * 256); a non-conforming vt is rejected with VOLEITH_EC_ERR_FIELD.  The chosen
- * vt is part of the proven statement, so a dataset's tree, its cert circuit,
- * and the verifier must all use the same vt (the circuit rebuild enforces this:
- * a mismatch yields a different constraint system and fails verification).
+ * node hash.  NULL selects the default for the profile and parameter set
+ * (voleith_rs_chunk_node_vt).  A non-NULL vt must CONFORM to the profile:
+ * node_bytes == voleith_rs_cr_digest_bytes(cr) and cr_bits >= the profile
+ * strength (128 / 256); a non-conforming vt is rejected with
+ * VOLEITH_EC_ERR_FIELD.  A non-NULL vt is used as given: the caller picks a
+ * form its parameter set accepts (norm on v2, d7 on v3), and the prover
+ * rejects the other.  The chosen vt is part of the proven statement, so a
+ * dataset's cert circuit and the verifier must use the same vt (the circuit
+ * rebuild enforces this: a mismatch yields a different constraint system and
+ * fails verification).
  *
- * Returns the resolved vt for (cr, node_vt), or NULL if the profile is unknown
- * or node_vt is non-NULL and non-conforming.
+ * params is as for voleith_rs_chunk_node_vt and is read only when node_vt is
+ * NULL.  Returns the resolved vt, or NULL if the profile is unknown or
+ * node_vt is non-NULL and non-conforming.
  */
 const voleith_node_hash_vt *
 voleith_rs_chunk_node_vt_resolve(voleith_rs_cr_profile_t cr,
-                                 const voleith_node_hash_vt *node_vt);
+                                 const voleith_node_hash_vt *node_vt,
+                                 const voleith_params_t *params);
 
 /* ========================================================================
  * Chunk digest and leaf hash

@@ -84,16 +84,15 @@ voleith_rlnc_confidential_gf16_n_witness(size_t m, size_t l, int with_cert)
  *
  * Asserts data == T^{-1}(permute(T(L.P))) element-by-element; enforces
  * permutation control-bit booleanity; and, if coeff_inv_wires != NULL, asserts
- * L . Linv = I_m.  Errors (allocation / limits) surface via
+ * L . Linv = I_m.  Errors (an invalid argument, allocation, limits) surface via
  * voleith_gf16_circuit_ok().
  */
-void voleith_rlnc_confidential_gf16_circuit(voleith_gf16_circuit_t *c,
-                                            const voleith_gf16_t *source,
-                                            const gf16_wire_id *coeff_wires,
-                                            const gf16_wire_id *coeff_inv_wires,
-                                            const gf16_wire_id *ctrl_wires,
-                                            const gf16_wire_id *data_wires,
-                                            size_t m, size_t l);
+void voleith_rlnc_confidential_gf16_circuit(
+    voleith_gf16_circuit_t *c, const voleith_gf16_t *source,
+    const voleith_gf16_wire_id *coeff_wires,
+    const voleith_gf16_wire_id *coeff_inv_wires,
+    const voleith_gf16_wire_id *ctrl_wires,
+    const voleith_gf16_wire_id *data_wires, size_t m, size_t l);
 
 /*
  * Build the witness element array in the layout above:

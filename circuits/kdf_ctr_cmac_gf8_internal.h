@@ -6,25 +6,21 @@
  * (NIST SP 800-108r1-upd1 Section 4.1) over AES-CMAC.
  *
  * KDF-CTR is CTR-mode iteration over a CMAC PRF: the counter construction,
- * fixed-input layout, output truncation, and witness layout are identical
- * whether the inner CMAC uses the frozen 8-bit-inverse AES or the FAEST
- * paired-round norm AES.  Both translation units (kdf_ctr_cmac_gf8_circuit.c
- * and kdf_ctr_cmac_norm_gf8_circuit.c) drive the same skeletons here with a
- * `norm` flag, so the mode logic is a single source of truth and the frozen
- * and norm KDFs cannot drift.
+ * fixed-input layout, output truncation, and witness layout are the same
+ * whatever form the inner CMAC takes.  Both translation units
+ * (kdf_ctr_cmac_norm_gf8_circuit.c and kdf_ctr_cmac_d7_gf8_circuit.c) drive
+ * the same skeletons here with a `variant` argument (1 = norm, 2 = d7), so
+ * the mode logic is a single source of truth and the norm and d7 KDFs cannot
+ * drift.
  *
- * The flag selects the CMAC call (circuit, witness, and witness-size) at the
- * three sites where it matters; everything else is byte identical.  For
- * norm = 0 the skeletons emit exactly the gates the frozen circuit emitted
- * before this header existed, so the frozen circuit's output, fingerprint and
- * KATs are unchanged.
+ * The argument selects the CMAC call (circuit, witness, and witness-size) at
+ * the three sites where it matters; everything else is byte identical.
  */
 
 #ifndef VOLEITH_KDF_CTR_CMAC_GF8_INTERNAL_H
 #define VOLEITH_KDF_CTR_CMAC_GF8_INTERNAL_H
 
 #include "../proof/gf8_circuit.h"
-#include "aes_cmac_gf8_circuit.h"      /* frozen CMAC */
 #include "aes_cmac_norm_gf8_circuit.h" /* norm CMAC */
 #include "aes_cmac_d7_gf8_circuit.h"   /* degree-7 CMAC */
 #include "circuit.h"                   /* VOLEITH_STACK_BUF_MAX */
@@ -36,28 +32,27 @@
 
 /*
  * Maximum per-iteration message size (in byte-wires) to place on the stack.
- * msg_bytes = 4 + fixed_input_bytes; each gf8_wire_id is sizeof(gf8_wire_id).
+ * msg_bytes = 4 + fixed_input_bytes; each voleith_gf8_wire_id is sizeof(voleith_gf8_wire_id).
  */
-#define KDF_GF8_MSG_MAX_BYTES (VOLEITH_STACK_BUF_MAX / sizeof(gf8_wire_id))
+#define KDF_GF8_MSG_MAX_BYTES                                                  \
+    (VOLEITH_STACK_BUF_MAX / sizeof(voleith_gf8_wire_id))
 
 /* ================================================================
  * CMAC dispatch (the only variation points).
  * ================================================================ */
 
 static inline void
-kdf_cmac_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
-                 size_t key_bytes, const gf8_wire_id *msg, size_t msg_bytes,
-                 gf8_wire_id tag[16], int variant)
+kdf_cmac_circuit(voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *key,
+                 size_t key_bytes, const voleith_gf8_wire_id *msg,
+                 size_t msg_bytes, voleith_gf8_wire_id tag[16], int variant)
 {
     switch (variant) {
-    case 1:
-        aes_cmac_norm_gf8_circuit(c, key, key_bytes, msg, msg_bytes, tag);
-        break;
     case 2:
-        aes_cmac_d7_gf8_circuit(c, key, key_bytes, msg, msg_bytes, tag);
+        voleith_aes_cmac_d7_gf8_circuit(c, key, key_bytes, msg, msg_bytes, tag);
         break;
     default:
-        aes_cmac_gf8_circuit(c, key, key_bytes, msg, msg_bytes, tag);
+        voleith_aes_cmac_norm_gf8_circuit(c, key, key_bytes, msg, msg_bytes,
+                                          tag);
         break;
     }
 }
@@ -66,51 +61,67 @@ static inline size_t
 kdf_cmac_witness_bytes(size_t key_bytes, size_t msg_bytes, int variant)
 {
     switch (variant) {
-    case 1:
-        return aes_cmac_norm_gf8_witness_bytes(key_bytes, msg_bytes);
     case 2:
-        return aes_cmac_d7_gf8_witness_bytes(key_bytes, msg_bytes);
+        return voleith_aes_cmac_d7_gf8_witness_bytes(key_bytes, msg_bytes);
     default:
-        return aes_cmac_gf8_witness_bytes(key_bytes, msg_bytes);
+        return voleith_aes_cmac_norm_gf8_witness_bytes(key_bytes, msg_bytes);
     }
 }
 
-static inline void
+static inline int
 kdf_cmac_build_witness(const uint8_t *key, size_t key_bytes, const uint8_t *msg,
                        size_t msg_bytes, uint8_t *w, uint8_t tag[16],
                        int variant)
 {
     switch (variant) {
-    case 1:
-        aes_cmac_norm_gf8_build_witness(key, key_bytes, msg, msg_bytes, w, tag);
-        break;
     case 2:
-        aes_cmac_d7_gf8_build_witness(key, key_bytes, msg, msg_bytes, w, tag);
-        break;
+        return voleith_aes_cmac_d7_gf8_build_witness(key, key_bytes, msg,
+                                                     msg_bytes, w, tag);
     default:
-        aes_cmac_gf8_build_witness(key, key_bytes, msg, msg_bytes, w, tag);
-        break;
+        return voleith_aes_cmac_norm_gf8_build_witness(key, key_bytes, msg,
+                                                       msg_bytes, w, tag);
     }
+}
+
+/*
+ * An output length the KDF can make: at least one byte, and at most 2^32 - 1
+ * blocks of 16 bytes, the range of the counter [i]_32 (SP 800-108, counter
+ * mode).  Written so that the block count (output_bytes + 15) / 16 cannot
+ * wrap: a length near SIZE_MAX gave a count of 0, nothing was built and the
+ * call returned success.
+ */
+static inline int
+kdf_output_bytes_ok(size_t output_bytes)
+{
+    return output_bytes != 0 && output_bytes <= SIZE_MAX - 15u &&
+           (uint64_t)((output_bytes + 15u) / 16u) <= UINT32_MAX;
 }
 
 /* ================================================================
  * Circuit skeleton.  Returns 0, or -1 if (4 + fixed_input_bytes) exceeds the
- * stack-VLA bound (circuit left unchanged).
+ * stack-VLA bound, key_bytes is not 16 or 32, output_bytes is 0, or key,
+ * output (or fixed_input with fixed_input_bytes > 0) is NULL (circuit left
+ * unchanged).
  * ================================================================ */
 
 static inline int
-kdf_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
-                     size_t key_bytes, const gf8_wire_id *fixed_input,
-                     size_t fixed_input_bytes, gf8_wire_id *output,
+kdf_circuit_skeleton(voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *key,
+                     size_t key_bytes, const voleith_gf8_wire_id *fixed_input,
+                     size_t fixed_input_bytes, voleith_gf8_wire_id *output,
                      size_t output_bytes, int variant)
 {
     size_t n = (output_bytes + 15) / 16; /* ceil(output_bytes / 16) */
     size_t msg_bytes = 4 + fixed_input_bytes;
 
-    if (msg_bytes > KDF_GF8_MSG_MAX_BYTES)
+    /* The first test is written so that 4 + fixed_input_bytes cannot wrap. */
+    if (fixed_input_bytes > KDF_GF8_MSG_MAX_BYTES - 4 ||
+        (key_bytes != 16 && key_bytes != 32) || key == NULL ||
+        (fixed_input == NULL && fixed_input_bytes != 0) || output == NULL ||
+        !kdf_output_bytes_ok(output_bytes))
         return -1;
 
-    gf8_wire_id msg[msg_bytes]; /* VLA; bounded by KDF_GF8_MSG_MAX_BYTES */
+    voleith_gf8_wire_id
+        msg[msg_bytes]; /* VLA; bounded by KDF_GF8_MSG_MAX_BYTES */
 
     /* fixed_input portion is the same wires across all iterations. */
     for (size_t b = 0; b < fixed_input_bytes; b++)
@@ -123,7 +134,7 @@ kdf_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
         msg[2] = voleith_gf8_add_const(c, (uint8_t)((ctr >> 8) & 0xFF));
         msg[3] = voleith_gf8_add_const(c, (uint8_t)((ctr >> 0) & 0xFF));
 
-        gf8_wire_id Ki[16];
+        voleith_gf8_wire_id Ki[16];
         kdf_cmac_circuit(c, key, key_bytes, msg, msg_bytes, Ki, variant);
 
         size_t out_offset = (i - 1) * 16;
@@ -137,7 +148,12 @@ kdf_circuit_skeleton(voleith_gf8_circuit_t *c, const gf8_wire_id *key,
 }
 
 /* ================================================================
- * Witness skeleton.  Returns 0, or -1 on allocation failure.
+ * Witness skeleton.  Returns 0, or -1 on allocation failure or an argument
+ * the circuit skeleton refuses: a key length other than 16 or 32, a fixed
+ * input above the builder's limit or NULL with a length, an output_bytes of
+ * 0 or beyond the counter's range; and -1 for a witness whose size does not
+ * fit a size_t.  Nothing is written then: the two allocations are made
+ * before the key is copied to the head of witness_out.
  * ================================================================ */
 
 static inline int
@@ -146,15 +162,31 @@ kdf_witness_skeleton(const uint8_t *key, size_t key_bytes,
                      size_t output_bytes, uint8_t *witness_out,
                      uint8_t *output_out, int variant)
 {
+    /* The second test is written so that 4 + fixed_input_bytes cannot
+     * wrap. */
+    if (key == NULL || witness_out == NULL ||
+        fixed_input_bytes > KDF_GF8_MSG_MAX_BYTES - 4 ||
+        (key_bytes != 16 && key_bytes != 32) ||
+        (fixed_input == NULL && fixed_input_bytes != 0) ||
+        !kdf_output_bytes_ok(output_bytes))
+        return -1;
+
     /* Witness layout: [key_bytes key] [inv_in for all AES calls, in order]. */
-    memcpy(witness_out, key, key_bytes);
     uint8_t *inv_ptr = witness_out + key_bytes;
 
     size_t n = (output_bytes + 15) / 16;
     size_t msg_bytes = 4 + fixed_input_bytes;
+    int rc = 0;
 
     size_t cmac_w_bytes = kdf_cmac_witness_bytes(key_bytes, msg_bytes, variant);
     size_t inv_per_cmac = cmac_w_bytes - key_bytes;
+
+    /* key_bytes + n * inv_per_cmac bytes are written.  A sum that does not
+     * fit a size_t is refused, as the size function gives 0 for it (the
+     * same product, so the two agree); with a size_t of 64 bits no length
+     * accepted above reaches it. */
+    if (n > (SIZE_MAX - key_bytes) / inv_per_cmac)
+        return -1;
 
     uint8_t *cmac_w = malloc(cmac_w_bytes);
     uint8_t *msg = malloc(msg_bytes ? msg_bytes : 1);
@@ -164,7 +196,11 @@ kdf_witness_skeleton(const uint8_t *key, size_t key_bytes,
         return -1;
     }
 
-    if (fixed_input_bytes > 0 && fixed_input)
+    /* The first write, after the last point at which the call can fail for
+     * want of memory. */
+    memcpy(witness_out, key, key_bytes);
+
+    if (fixed_input_bytes > 0)
         memcpy(msg + 4, fixed_input, fixed_input_bytes);
 
     for (size_t i = 1; i <= n; i++) {
@@ -174,8 +210,11 @@ kdf_witness_skeleton(const uint8_t *key, size_t key_bytes,
         msg[3] = (uint8_t)((i >> 0) & 0xFF);
 
         uint8_t tag[16];
-        kdf_cmac_build_witness(key, key_bytes, msg, msg_bytes, cmac_w, tag,
-                               variant);
+        if (kdf_cmac_build_witness(key, key_bytes, msg, msg_bytes, cmac_w, tag,
+                                   variant) != 0) {
+            rc = -1;
+            break;
+        }
 
         /* Extract only the inv_in portion (skip the key prefix). */
         memcpy(inv_ptr, cmac_w + key_bytes, inv_per_cmac);
@@ -195,7 +234,7 @@ kdf_witness_skeleton(const uint8_t *key, size_t key_bytes,
     voleith_secure_zero(msg, msg_bytes ? msg_bytes : 1);
     free(msg);
     free(cmac_w);
-    return 0;
+    return rc;
 }
 
 #endif /* VOLEITH_KDF_CTR_CMAC_GF8_INTERNAL_H */

@@ -12,6 +12,10 @@
  *   4: full prove + verify roundtrip over the native gf16 proof system
  *   5: a singular C is rejected at witness-build time (no satisfying witness)
  *   6: a tampered Cinv witness fails eval and is rejected at prove time
+ *
+ * Tests 4 and 6 run twice: on the v2 prover (em_128f) and on the v3 prover
+ * (em_128f_v3).  Test 4 also checks that a tampered proof and the other
+ * prover's parameter set are rejected at verify time.
  */
 
 #include "rlnc_gf16_cert_circuit.h"
@@ -30,6 +34,15 @@
 static int test_count = 0;
 static int pass_count = 0;
 
+/*
+ * The parameter set the proving tests run under, the set of the other prover
+ * at the same level, and a tag for failure messages.  main() runs the proving
+ * tests once per prover.
+ */
+static const voleith_params_t *g_params = &voleith_params_em_128f;
+static const voleith_params_t *g_other = &voleith_params_em_128f_v3;
+static const char *g_tag = "v2";
+
 static void
 check(const char *name, int cond)
 {
@@ -37,7 +50,7 @@ check(const char *name, int cond)
     if (cond) {
         pass_count++;
     } else {
-        printf("  FAIL: %s\n", name);
+        printf("  FAIL [%s]: %s\n", g_tag, name);
     }
 }
 
@@ -65,7 +78,7 @@ make_full_rank_C(voleith_gf16_t *c_mat)
 
 /* Build a fresh certificate circuit with C / Cinv witness wires filled. */
 static voleith_gf16_circuit_t *
-build_circuit(gf16_wire_id *c_wires, gf16_wire_id *cinv_wires)
+build_circuit(voleith_gf16_wire_id *c_wires, voleith_gf16_wire_id *cinv_wires)
 {
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
     if (!c)
@@ -84,7 +97,7 @@ build_circuit(gf16_wire_id *c_wires, gf16_wire_id *cinv_wires)
 static void
 test_shape(void)
 {
-    gf16_wire_id c_wires[M * M], cinv_wires[M * M];
+    voleith_gf16_wire_id c_wires[M * M], cinv_wires[M * M];
     voleith_gf16_circuit_t *c = build_circuit(c_wires, cinv_wires);
 
     check("circuit builds ok", c && voleith_gf16_circuit_ok(c));
@@ -116,7 +129,7 @@ test_valid_eval(void)
     int wb = voleith_rlnc_gf16_cert_build_witness(c_mat, M, witness);
     check("witness builds (C invertible)", wb == 0);
 
-    gf16_wire_id c_wires[M * M], cinv_wires[M * M];
+    voleith_gf16_wire_id c_wires[M * M], cinv_wires[M * M];
     voleith_gf16_circuit_t *c = build_circuit(c_wires, cinv_wires);
 
     size_t n = voleith_gf16_circuit_wire_count(c);
@@ -181,21 +194,36 @@ test_roundtrip(void)
         return;
     }
 
-    gf16_wire_id c_wires[M * M], cinv_wires[M * M];
+    voleith_gf16_wire_id c_wires[M * M], cinv_wires[M * M];
     voleith_gf16_circuit_t *c = build_circuit(c_wires, cinv_wires);
 
     uint8_t fs_seed[16];
     memset(fs_seed, 0x5a, sizeof(fs_seed));
 
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, witness,
-                                  NULL, fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, g_params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), NULL,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("prove succeeds", pret == 0);
 
     if (pret == 0) {
-        int vret = voleith_gf16_verify(&proof, &voleith_params_em_128f, c, NULL,
-                                       fs_seed, sizeof(fs_seed));
+        int vret = voleith_gf16_verify(&proof, g_params, c, NULL,
+                                       voleith_gf16_circuit_instance_len(c),
+                                       fs_seed, sizeof(fs_seed), NULL);
         check("verify accepts valid decodability certificate", vret == 0);
+
+        /* Rejections at verify time. */
+        proof.data[proof.len / 2] ^= 0x01;
+        check("verify rejects a tampered proof",
+              voleith_gf16_verify(&proof, g_params, c, NULL,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL) != 0);
+        proof.data[proof.len / 2] ^= 0x01;
+        check("verify rejects the other prover's parameter set",
+              voleith_gf16_verify(&proof, g_other, c, NULL,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL) != 0);
         voleith_proof_free(&proof);
     }
 
@@ -241,7 +269,7 @@ test_tamper_rejected(void)
     }
     witness[M * M] ^= 0x0001; /* corrupt one entry of Cinv */
 
-    gf16_wire_id c_wires[M * M], cinv_wires[M * M];
+    voleith_gf16_wire_id c_wires[M * M], cinv_wires[M * M];
     voleith_gf16_circuit_t *c = build_circuit(c_wires, cinv_wires);
 
     size_t n = voleith_gf16_circuit_wire_count(c);
@@ -253,8 +281,10 @@ test_tamper_rejected(void)
     uint8_t fs_seed[16];
     memset(fs_seed, 0x33, sizeof(fs_seed));
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, witness,
-                                  NULL, fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, g_params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), NULL,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("prove rejects tampered Cinv", pret != 0);
     if (pret == 0)
         voleith_proof_free(&proof);
@@ -269,9 +299,21 @@ main(void)
     test_shape();
     test_valid_eval();
     test_plaintext_crosscheck();
-    test_roundtrip();
     test_singular_rejected();
-    test_tamper_rejected();
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0) {
+            g_params = &voleith_params_em_128f;
+            g_other = &voleith_params_em_128f_v3;
+            g_tag = "v2";
+        } else {
+            g_params = &voleith_params_em_128f_v3;
+            g_other = &voleith_params_em_128f;
+            g_tag = "v3";
+        }
+        printf("  proving tests on the %s prover\n", g_tag);
+        test_roundtrip();
+        test_tamper_rejected();
+    }
     printf("%d/%d tests passed\n", pass_count, test_count);
     return pass_count == test_count ? 0 : 1;
 }

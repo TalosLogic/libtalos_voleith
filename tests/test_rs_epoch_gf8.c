@@ -305,7 +305,7 @@ validate_epoch_path(const voleith_node_hash_vt *vt, const uint8_t *leaf_node,
 static void
 test_keygen(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed_norm;
     size_t W = vt->node_bytes; /* 32 */
     voleith_rs_config_t cfg;
     voleith_rs_epoch_state_t st;
@@ -390,7 +390,7 @@ test_keygen_salt(void)
     uint8_t salt[8] = {1, 2, 3, 4, 5, 6, 7, 8};
 
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.depth_m = 3;
     cfg.membership.sk_bytes = 0;
     cfg.depth_e = 4;
@@ -419,7 +419,7 @@ state_test_cfg(void)
 {
     voleith_rs_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.depth_m = 3;
     cfg.membership.sk_bytes = 0;
     cfg.depth_e = 4;
@@ -506,7 +506,8 @@ test_state_serialize(void)
     /* Wrong cfg (different epoch_hash name -> different fingerprint). */
     {
         voleith_rs_config_t cfg2 = state_test_cfg();
-        cfg2.epoch_hash = &voleith_node_hash_hirose_fixed32; /* node 32 too */
+        cfg2.epoch_hash =
+            &voleith_node_hash_hirose_fixed32_norm; /* node 32 too */
         check("load: mismatched cfg rejected",
               voleith_rs_epoch_state_load(&st2, &cfg2, buf, need) == -1);
     }

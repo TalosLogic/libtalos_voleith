@@ -18,6 +18,7 @@
  */
 
 #include "keccak_roundmatch.h"
+#include "../core/util.h" /* voleith_secure_zero */
 #include "qs_highdeg.h"
 
 #include <stdlib.h>
@@ -26,25 +27,27 @@
 typedef uint8_t rm_poly[KECCAK_RM_COEFFS][KECCAK_RM_ROW];
 
 #define KBIT voleith_keccak_bit
-#define NP KECCAK_STATE_BITS /* 1600 */
-#define NPAR (5u * 64u)      /* 320 column-parity bits */
+#define NP VOLEITH_KECCAK_STATE_BITS /* 1600 */
+#define NPAR (5u * 64u)              /* 320 column-parity bits */
 
 /* ================================================================
- * theta^{-1} parity-recovery matrix (built once).
+ * theta^{-1} parity-recovery matrix (a constant).
  *
  * theta changes the column parities by P'[x] = P[x] ^ P[x-1] ^ rot(P[x+1],1).
- * Recovering P from P' is a fixed GF(2) linear map on the 320 parity bits;
- * compute its inverse once by Gaussian elimination (exact, no hand-derived
- * closed form).  theta_minv[o] is the set of P' bits that XOR to P bit o.
+ * Recovering P from P' is a fixed GF(2) linear map on the 320 parity bits.
+ * theta_minv[o] is the set of P' bits that XOR to P bit o.
+ *
+ * The table is generated (tools/keccak_theta_minv/gen.py, checked by
+ * tests/test_keccak_theta_minv.c) and const.  It used to be built at first
+ * use into a writable process-global array; two application threads making
+ * their first Keccak call at the same time ran two builds over the same
+ * memory, which wrote past the arrays or left a wrong table for the rest of
+ * the process.  This file has no writable state now, so any number of
+ * threads may call into it.
  * ================================================================ */
-static uint64_t theta_minv[NPAR][5];
-static int theta_minv_ready = 0;
+#include "keccak_theta_minv_table.inc"
 
-static inline void
-par_setbit(uint64_t row[5], unsigned int bit)
-{
-    row[bit >> 6] |= (uint64_t)1u << (bit & 63u);
-}
+#define theta_minv voleith_keccak_theta_minv
 
 static inline unsigned int
 par_getbit(const uint64_t row[5], unsigned int bit)
@@ -59,64 +62,19 @@ par_idx(unsigned int x, unsigned int z)
     return x * 64u + z;
 }
 
-static void
-build_theta_minv(void)
-{
-    static uint64_t m[NPAR][5];
-
-    memset(m, 0, sizeof(m));
-    memset(theta_minv, 0, sizeof(theta_minv));
-    for (unsigned int i = 0; i < NPAR; i++)
-        par_setbit(theta_minv[i], i); /* augment with the identity */
-
-    /* M: P'[x][z] = P[x][z] ^ P[x-1][z] ^ P[x+1][z-1]. */
-    for (unsigned int x = 0; x < 5; x++)
-        for (unsigned int z = 0; z < 64; z++) {
-            unsigned int o = par_idx(x, z);
-            par_setbit(m[o], par_idx(x, z));
-            par_setbit(m[o], par_idx((x + 4u) % 5u, z));
-            par_setbit(m[o], par_idx((x + 1u) % 5u, (z + 63u) % 64u));
-        }
-
-    /* Gauss-Jordan: reduce m to the identity, carrying the ops into theta_minv. */
-    for (unsigned int col = 0; col < NPAR; col++) {
-        unsigned int piv = col;
-        while (piv < NPAR && !par_getbit(m[piv], col))
-            piv++;
-        if (piv != col) {
-            for (unsigned int k = 0; k < 5; k++) {
-                uint64_t t = m[col][k];
-                m[col][k] = m[piv][k];
-                m[piv][k] = t;
-                t = theta_minv[col][k];
-                theta_minv[col][k] = theta_minv[piv][k];
-                theta_minv[piv][k] = t;
-            }
-        }
-        for (unsigned int r = 0; r < NPAR; r++) {
-            if (r == col || !par_getbit(m[r], col))
-                continue;
-            for (unsigned int k = 0; k < 5; k++) {
-                m[r][k] ^= m[col][k];
-                theta_minv[r][k] ^= theta_minv[col][k];
-            }
-        }
-    }
-    theta_minv_ready = 1;
-}
-
 /*
- * Build the theta^{-1} table up front on the serial thread.  Pooled provers and
- * verifiers call this before dispatching workers so the lazy build inside the
- * segment helpers never runs concurrently (see keccak_roundmatch.h).  Safe to
- * call repeatedly; a no-op once the table is ready.  Not itself thread-safe, so
- * it must be called from a single thread.
+ * Wipe and free one scratch array of the prover-side engine.  The
+ * polynomials hold the VOLE tags and, in the top coefficient, the clear
+ * Keccak state, so no exit of the functions below frees one unwiped.
+ * NULL is accepted (an allocation that failed).
  */
-void
-voleith_keccak_rm_init(void)
+static void
+rm_poly_free(rm_poly *p, size_t n)
 {
-    if (!theta_minv_ready)
-        build_theta_minv();
+    if (p == NULL)
+        return;
+    voleith_secure_zero(p, n * sizeof(rm_poly));
+    free(p);
 }
 
 /* ================================================================
@@ -264,6 +222,9 @@ chi_poly(rm_poly *in, rm_poly *out, unsigned int delta, unsigned int lambda,
                     for (unsigned int b = 0; b < nb; b++)
                         out[i0][k][b] = term1[k][b] ^ term2[k][b];
             }
+    voleith_secure_zero(tmp_not, sizeof(tmp_not));
+    voleith_secure_zero(term1, sizeof(term1));
+    voleith_secure_zero(term2, sizeof(term2));
 }
 
 /* chi^{-1} over polynomials: delta -> 3*delta.
@@ -299,6 +260,12 @@ chi_inv_poly(rm_poly *in, rm_poly *out, unsigned int delta, unsigned int lambda,
                 pcopy(out[i0], lift, 3u * delta + 1u, nb);
                 padd(out[i0], outer, 3u * delta + 1u, nb);
             }
+    voleith_secure_zero(f3, sizeof(f3));
+    voleith_secure_zero(inner, sizeof(inner));
+    voleith_secure_zero(mid, sizeof(mid));
+    voleith_secure_zero(f1, sizeof(f1));
+    voleith_secure_zero(outer, sizeof(outer));
+    voleith_secure_zero(lift, sizeof(lift));
 }
 
 /* iota over polynomials at degree `deg` (top coefficient). */
@@ -327,9 +294,9 @@ forward_poly(uint8_t in_lines[NP][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     unsigned int delta = 1u;
 
     if (!a || !b || !c) {
-        free(a);
-        free(b);
-        free(c);
+        rm_poly_free(a, NP);
+        rm_poly_free(b, NP);
+        rm_poly_free(c, NPAR);
         return -1;
     }
     for (unsigned int p = 0; p < NP; p++) {
@@ -339,7 +306,7 @@ forward_poly(uint8_t in_lines[NP][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     }
     pin = a;
     pout = b;
-    for (unsigned int r = 0; r < KECCAK_D16_FWD; r++) {
+    for (unsigned int r = 0; r < VOLEITH_KECCAK_D16_FWD; r++) {
         unsigned int ncoeff = delta + 1u;
         theta_poly(pin, pout, c, ncoeff, nb);
         rho_pi_poly(pout, pin, ncoeff, nb);
@@ -354,9 +321,9 @@ forward_poly(uint8_t in_lines[NP][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     }
     for (unsigned int p = 0; p < NP; p++)
         pcopy(out[p], pin[p], KECCAK_RM_COEFFS, nb);
-    free(a);
-    free(b);
-    free(c);
+    rm_poly_free(a, NP);
+    rm_poly_free(b, NP);
+    rm_poly_free(c, NPAR);
     return 0;
 }
 
@@ -376,14 +343,12 @@ backward_poly(uint8_t in_lines[NP][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     unsigned int delta = 1u;
 
     if (!a || !b || !pp || !pq) {
-        free(a);
-        free(b);
-        free(pp);
-        free(pq);
+        rm_poly_free(a, NP);
+        rm_poly_free(b, NP);
+        rm_poly_free(pp, NPAR);
+        rm_poly_free(pq, NPAR);
         return -1;
     }
-    if (!theta_minv_ready)
-        build_theta_minv();
     rounds[0] = round_hi;
     rounds[1] = round_lo;
     for (unsigned int p = 0; p < NP; p++) {
@@ -393,7 +358,7 @@ backward_poly(uint8_t in_lines[NP][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     }
     pin = a;
     pout = b;
-    for (unsigned int r = 0; r < KECCAK_D16_BACK; r++) {
+    for (unsigned int r = 0; r < VOLEITH_KECCAK_D16_BACK; r++) {
         unsigned int ncoeff = delta + 1u;
         iota_poly(pin, rounds[r], delta); /* undo iota (degree delta) */
         chi_inv_poly(pin, pout, delta, lambda, nb); /* delta -> 3*delta */
@@ -409,17 +374,18 @@ backward_poly(uint8_t in_lines[NP][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     }
     for (unsigned int p = 0; p < NP; p++)
         pcopy(out[p], pin[p], KECCAK_RM_COEFFS, nb);
-    free(a);
-    free(b);
-    free(pp);
-    free(pq);
+    rm_poly_free(a, NP);
+    rm_poly_free(b, NP);
+    rm_poly_free(pp, NPAR);
+    rm_poly_free(pq, NPAR);
     return 0;
 }
 
 int
 voleith_keccak_rm_forward_poly(
-    uint8_t in_lines[KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
-    uint8_t out[KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
+    uint8_t in_lines[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_COEFFS]
+                    [KECCAK_RM_ROW],
+    uint8_t out[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     unsigned int lambda)
 {
     return forward_poly(in_lines, out, 0u, lambda);
@@ -427,41 +393,41 @@ voleith_keccak_rm_forward_poly(
 
 int
 voleith_keccak_rm_segment_poly(
-    uint8_t a_lines[KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
-    uint8_t b_lines[KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
+    uint8_t a_lines[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
+    uint8_t b_lines[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     unsigned int base_round,
-    uint8_t out[KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
+    uint8_t out[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_COEFFS][KECCAK_RM_ROW],
     unsigned int lambda)
 {
     unsigned int nb = lambda / 8u;
-    unsigned int lift = KECCAK_D16_DEGREE - 9u; /* 16 - 9 = 7 */
+    unsigned int lift = VOLEITH_KECCAK_D16_DEGREE - 9u; /* 16 - 9 = 7 */
     rm_poly *f = malloc((size_t)NP * sizeof(rm_poly));
     rm_poly *b = malloc((size_t)NP * sizeof(rm_poly));
 
     if (!f || !b) {
-        free(f);
-        free(b);
+        rm_poly_free(f, NP);
+        rm_poly_free(b, NP);
         return -1;
     }
     if (forward_poly(a_lines, f, base_round, lambda) != 0 ||
         backward_poly(b_lines, b, base_round + 5u, base_round + 4u, lambda) !=
             0) {
-        free(f);
-        free(b);
+        rm_poly_free(f, NP);
+        rm_poly_free(b, NP);
         return -1;
     }
     /* out = forward ^ (backward lifted by X^7).  forward is degree 16; backward
      * is degree 9, its clear value at X^9 moving to X^16 under the lift. */
     for (unsigned int p = 0; p < NP; p++) {
         pzero(out[p], KECCAK_RM_COEFFS, nb);
-        for (unsigned int k = 0; k <= KECCAK_D16_DEGREE; k++)
+        for (unsigned int k = 0; k <= VOLEITH_KECCAK_D16_DEGREE; k++)
             memcpy(out[p][k], f[p][k], nb);
         for (unsigned int k = 0; k <= 9u; k++)
             for (unsigned int bb = 0; bb < nb; bb++)
                 out[p][k + lift][bb] ^= b[p][k][bb];
     }
-    free(f);
-    free(b);
+    rm_poly_free(f, NP);
+    rm_poly_free(b, NP);
     return 0;
 }
 
@@ -620,11 +586,11 @@ field_iota(fld *state, unsigned int round, const fld dpdeg)
 }
 
 int
-voleith_keccak_rm_segment_field(uint8_t qa[KECCAK_STATE_BITS][KECCAK_RM_ROW],
-                                uint8_t qb[KECCAK_STATE_BITS][KECCAK_RM_ROW],
-                                const uint8_t *delta, unsigned int base_round,
-                                uint8_t out[KECCAK_STATE_BITS][KECCAK_RM_ROW],
-                                unsigned int lambda)
+voleith_keccak_rm_segment_field(
+    uint8_t qa[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_ROW],
+    uint8_t qb[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_ROW], const uint8_t *delta,
+    unsigned int base_round,
+    uint8_t out[VOLEITH_KECCAK_STATE_BITS][KECCAK_RM_ROW], unsigned int lambda)
 {
     unsigned int nb = lambda / 8u;
     fld dpow[KECCAK_RM_COEFFS]; /* Delta^0 .. Delta^16 */
@@ -644,8 +610,6 @@ voleith_keccak_rm_segment_field(uint8_t qa[KECCAK_STATE_BITS][KECCAK_RM_ROW],
         free(pq);
         return -1;
     }
-    if (!theta_minv_ready)
-        build_theta_minv();
 
     memset(dpow[0], 0, KECCAK_RM_ROW);
     dpow[0][0] = 1u;
@@ -662,7 +626,7 @@ voleith_keccak_rm_segment_field(uint8_t qa[KECCAK_STATE_BITS][KECCAK_RM_ROW],
     pin = fa;
     pout = fb;
     delta_lvl = 1u;
-    for (unsigned int r = 0; r < KECCAK_D16_FWD; r++) {
+    for (unsigned int r = 0; r < VOLEITH_KECCAK_D16_FWD; r++) {
         field_theta(pin, pout, c, nb);
         field_rho_pi(pout, pin, nb);
         field_chi(pin, pout, dpow[delta_lvl], lambda, nb);
@@ -688,7 +652,7 @@ voleith_keccak_rm_segment_field(uint8_t qa[KECCAK_STATE_BITS][KECCAK_RM_ROW],
     delta_lvl = 1u;
     {
         unsigned int rounds[2] = {base_round + 5u, base_round + 4u};
-        for (unsigned int r = 0; r < KECCAK_D16_BACK; r++) {
+        for (unsigned int r = 0; r < VOLEITH_KECCAK_D16_BACK; r++) {
             field_iota(pin, rounds[r], dpow[delta_lvl]);
             field_chi_inv(pin, pout, dpow[delta_lvl], dpow[2u * delta_lvl],
                           lambda, nb);
@@ -705,7 +669,7 @@ voleith_keccak_rm_segment_field(uint8_t qa[KECCAK_STATE_BITS][KECCAK_RM_ROW],
     /* out ^= Delta^7 * backward (lift degree 9 -> 16). */
     {
         fld d7;
-        memcpy(d7, dpow[KECCAK_D16_DEGREE - 9u], KECCAK_RM_ROW);
+        memcpy(d7, dpow[VOLEITH_KECCAK_D16_DEGREE - 9u], KECCAK_RM_ROW);
         for (unsigned int p = 0; p < NP; p++) {
             fld t;
             fmul(t, pin[p], d7, lambda);

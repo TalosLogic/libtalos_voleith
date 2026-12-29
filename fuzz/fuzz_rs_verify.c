@@ -32,17 +32,17 @@
 static voleith_rs_config_t g_cfg;
 static voleith_params_t g_params;
 static voleith_rs_public_t g_pub;
-static uint8_t g_root[MERKLE_VT_MAX_NODE_BYTES];
+static uint8_t g_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
 static int g_ready;
 
 int
 LLVMFuzzerInitialize(int *argc, char ***argv)
 {
     uint8_t sks[FUZZ_RS_N_MEMBERS * FUZZ_RS_SK_BYTES];
-    /* depth_m * node_bytes per member; MERKLE_VT_MAX_NODE_BYTES is a safe
+    /* depth_m * node_bytes per member; VOLEITH_MERKLE_VT_MAX_NODE_BYTES is a safe
      * upper bound for the AES-DM 16-byte node. */
-    static uint8_t
-        sib[FUZZ_RS_N_MEMBERS * FUZZ_RS_DEPTH_M * MERKLE_VT_MAX_NODE_BYTES];
+    static uint8_t sib[FUZZ_RS_N_MEMBERS * FUZZ_RS_DEPTH_M *
+                       VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     voleith_rs_path_t paths[FUZZ_RS_N_MEMBERS];
 
     (void)argc;
@@ -83,7 +83,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     (void)voleith_rs_verify(&sig, &g_cfg, &g_params, &g_pub,
                             (const uint8_t *)FUZZ_RS_MESSAGE,
-                            FUZZ_RS_MESSAGE_LEN);
+                            FUZZ_RS_MESSAGE_LEN, NULL);
 
     free(copy);
     return 0;

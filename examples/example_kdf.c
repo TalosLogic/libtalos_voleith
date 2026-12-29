@@ -14,21 +14,17 @@
  * Circuit:
  *   128 witness wires (KDK bits)
  *   480 instance wires (FI bits) + 128 instance wires (KO bits)
- *   → kdf_ctr_cmac_circuit() with 1 iteration, 60-byte FI
+ *   → voleith_kdf_ctr_cmac_circuit() with 1 iteration, 60-byte FI
  *   → 128 output wires compared to 128 instance wires (KO)
  *
  * AND gate cost for 1 iteration, msg=4+60=64 bytes (4 complete AES blocks):
- *   n_aes = 1 (subkey) + 4 (CBC) = 5 AES calls = 5 x 7,200 = 36,000 AND gates
- * ell = 128 + 36,000 = 36,128
+ *   n_aes = 1 (subkey) + 4 (CBC) = 5 AES calls = 5 x 6,400 = 32,000 AND gates
+ * ell = 128 + 32,000 = 32,128
  *
  * Test vector: NIST CAVS 14.4, SP800-108 Counter Mode, CMAC_AES128,
  *              CTRLOCATION=BEFORE_FIXED, RLEN=32_BITS, COUNT=0, L=128
  */
-
-#include "circuit.h"
-#include "proof.h"
-#include "prover.h"
-#include "kdf_ctr_cmac_circuit.h"
+#include "voleith.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -64,12 +60,12 @@ main(void)
     }
 
     /* KDK: 128 private witness wires */
-    wire_id ki_wires[128];
+    voleith_wire_id ki_wires[128];
     for (int i = 0; i < 128; i++)
         ki_wires[i] = voleith_circuit_add_witness(c);
 
     /* FixedInputData: 60 * 8 = 480 public instance wires */
-    wire_id *fi_wires = calloc(60 * 8, sizeof(wire_id));
+    voleith_wire_id *fi_wires = calloc(60 * 8, sizeof(voleith_wire_id));
     if (!fi_wires) {
         voleith_circuit_free(c);
         return 1;
@@ -78,22 +74,23 @@ main(void)
         fi_wires[i] = voleith_circuit_add_instance(c);
 
     /* KDF: 1 iteration, 16-byte output */
-    wire_id ko_computed[128];
-    kdf_ctr_cmac_circuit(c, ki_wires, 128, fi_wires, 60 * 8, ko_computed, 128);
+    voleith_wire_id ko_computed[128];
+    voleith_kdf_ctr_cmac_circuit(c, ki_wires, 128, fi_wires, 60 * 8,
+                                 ko_computed, 128);
     free(fi_wires);
 
     /* Expected derived key: 128 public instance wires; assert equal */
     for (int i = 0; i < 128; i++) {
-        wire_id ko_inst = voleith_circuit_add_instance(c);
+        voleith_wire_id ko_inst = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, ko_computed[i], ko_inst);
     }
 
     size_t ell = voleith_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_proof_byte_size(params, ell);
+    size_t proof_bytes = voleith_proof_byte_size(params, c);
 
     printf("Circuit statistics:\n");
-    printf("  AND gates:       %zu (5 AES calls x 7,200)\n",
+    printf("  AND gates:       %zu (5 AES calls x 6,400)\n",
            voleith_circuit_and_gate_count(c));
     printf("  Witness wires:   %zu\n", voleith_circuit_witness_count(c));
     printf("  Instance wires:  %zu (480 FI bits + 128 KO bits)\n",
@@ -116,12 +113,12 @@ main(void)
     /* 3. Prove                                                             */
     /* ------------------------------------------------------------------ */
     voleith_proof_t proof = {0};
-    int rc = voleith_prove_v2(&proof, params, c, witness,
-                              voleith_circuit_witness_byte_len(c), instance,
-                              voleith_circuit_instance_byte_len(c), FS_SEED,
-                              sizeof(FS_SEED) - 1);
+    int rc = voleith_prove(&proof, params, c, witness,
+                           voleith_circuit_witness_byte_len(c), instance,
+                           voleith_circuit_instance_byte_len(c), FS_SEED,
+                           sizeof(FS_SEED) - 1, NULL, NULL);
     if (rc != 0) {
-        fprintf(stderr, "voleith_prove_v2 failed\n");
+        fprintf(stderr, "voleith_prove failed\n");
         voleith_circuit_free(c);
         return 1;
     }
@@ -130,9 +127,9 @@ main(void)
     /* ------------------------------------------------------------------ */
     /* 4. Verify                                                            */
     /* ------------------------------------------------------------------ */
-    rc = voleith_verify_v2(&proof, params, c, instance,
-                           voleith_circuit_instance_byte_len(c), FS_SEED,
-                           sizeof(FS_SEED) - 1);
+    rc = voleith_verify(&proof, params, c, instance,
+                        voleith_circuit_instance_byte_len(c), FS_SEED,
+                        sizeof(FS_SEED) - 1, NULL);
     printf("Verification: %s\n", (rc == 0) ? "PASS" : "FAIL");
 
     voleith_proof_free(&proof);

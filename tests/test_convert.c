@@ -8,11 +8,13 @@
  *   1-3:  ConvertToVOLE standalone properties
  *   4-6:  VOLE commit properties
  *   7-9:  VOLE round-trip (commit + open + reconstruct)
+ *         (1-9 on the named set EM-128f: voleith_vc_params_init takes the
+ *         tuples of the named sets only)
  *   10-13: Cross-validation against faest-ref test vectors (FAEST_EM_128F)
  */
 
 #include "convert.h"
-#include "voleith.h"
+#include "vole.h"
 #include "vc.h"
 #include "prg.h"
 #include "hash.h"
@@ -58,38 +60,61 @@ decode_challenge(const uint8_t *chall, const voleith_vc_params_t *params,
  * ================================================================ */
 
 /*
- * Test 1: convert_to_vole returns correct depth
+ * The tests below run on the named set EM-128f (lambda 128, tau 16,
+ * w_grind 8, T_open 112): k = 8, vectors 0..7 have 256 leaves and depth 8,
+ * vectors 8..15 have 128 leaves and depth 7, L = 3,072.
+ * voleith_vc_params_init takes the tuples of the named sets only.
+ */
+#define CV_LAMBDA 128
+#define CV_TAU 16
+#define CV_W_GRIND 8
+#define CV_T_OPEN 112
+#define CV_SEED_BYTES 16u /* lambda / 8 */
+#define CV_OUTLEN 32u     /* bytes of one PRG output in tests 1 to 3 */
+#define CV_MAX_N 256u     /* leaves of the larger vectors: 2^k */
+#define CV_MAX_DEPTH 8u   /* k */
+
+/* Deterministic seeds for one vector: CV_MAX_N seeds, all different. */
+static void
+cv_fill_seeds(uint8_t *sd, uint8_t salt)
+{
+    for (size_t j = 0; j < CV_MAX_N; j++)
+        for (size_t b = 0; b < CV_SEED_BYTES; b++)
+            sd[j * CV_SEED_BYTES + b] =
+                (uint8_t)(salt + 31u * j + 7u * b + (j >> 3));
+}
+
+/*
+ * Test 1: convert_to_vole returns the depth of the vector
  */
 static void
 test_convert_depth(void)
 {
+    static uint8_t sd[CV_MAX_N * CV_SEED_BYTES];
+    static uint8_t rbuf[2u * CV_MAX_N * CV_OUTLEN]; /* 2 * N_i * outlen */
+    static uint8_t vrows[CV_MAX_DEPTH][CV_OUTLEN];
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
-    /* k=1, tau1=8: vectors 0..7 have depth k=1, vectors 8..15 have k-1=0 */
-
-    /* Allocate minimal seeds and buffers */
-    size_t outlen = 32;
     uint8_t iv[16] = {0};
+    uint8_t u[CV_OUTLEN];
+    uint8_t *v_bufs[CV_MAX_DEPTH];
+    int d0, d8;
 
-    /* Vector 0: N_i = 2, depth should be 1 */
-    uint8_t sd0[32]; /* 2 seeds */
-    memset(sd0, 0x11, 32);
-    uint8_t u[32];
-    uint8_t *v_bufs[1];
-    uint8_t v0[32];
-    v_bufs[0] = v0;
-    uint8_t rbuf[256]; /* convert butterfly scratch, >= 2*N_i*outlen */
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
+    for (unsigned int d = 0; d < CV_MAX_DEPTH; d++)
+        v_bufs[d] = vrows[d];
+    cv_fill_seeds(sd, 0x11);
 
-    int d0 =
-        voleith_convert_to_vole(iv, sd0, false, 0, outlen, u, v_bufs, &p, rbuf);
-    check("convert_depth: vec 0 depth=1", d0 == 1);
+    /* Vector 0: N_i = 2^k = 256, depth k = 8 */
+    check("convert_depth: vec 0 has 256 leaves", voleith_vc_N(&p, 0) == 256);
+    d0 = voleith_convert_to_vole(iv, sd, false, 0, CV_OUTLEN, u, v_bufs, &p,
+                                 rbuf);
+    check("convert_depth: vec 0 depth=8", d0 == 8);
 
-    /* Vector 8: N_i = 1, depth should be 0 */
-    uint8_t sd8[16]; /* 1 seed */
-    memset(sd8, 0x22, 16);
-    int d8 =
-        voleith_convert_to_vole(iv, sd8, false, 8, outlen, u, v_bufs, &p, rbuf);
-    check("convert_depth: vec 8 depth=0", d8 == 0);
+    /* Vector 8: N_i = 2^(k-1) = 128, depth k - 1 = 7 */
+    check("convert_depth: vec 8 has 128 leaves", voleith_vc_N(&p, 8) == 128);
+    d8 = voleith_convert_to_vole(iv, sd, false, 8, CV_OUTLEN, u, v_bufs, &p,
+                                 rbuf);
+    check("convert_depth: vec 8 depth=7", d8 == 7);
 }
 
 /*
@@ -98,76 +123,100 @@ test_convert_depth(void)
 static void
 test_convert_deterministic(void)
 {
+    static uint8_t sd[CV_MAX_N * CV_SEED_BYTES];
+    static uint8_t rbuf[2u * CV_MAX_N * CV_OUTLEN];
+    static uint8_t v1[CV_MAX_DEPTH][CV_OUTLEN], v2[CV_MAX_DEPTH][CV_OUTLEN];
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
-
-    size_t outlen = 32;
     uint8_t iv[16] = {0};
-    uint8_t sd[32];
-    memset(sd, 0x42, 32);
+    uint8_t u1[CV_OUTLEN], u2[CV_OUTLEN];
+    uint8_t *vp1[CV_MAX_DEPTH], *vp2[CV_MAX_DEPTH];
 
-    uint8_t u1[32], u2[32];
-    uint8_t v1[32], v2[32];
-    uint8_t *vp1[1] = {v1};
-    uint8_t *vp2[1] = {v2};
-    uint8_t rbuf[256]; /* convert butterfly scratch, >= 2*N_i*outlen */
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
+    for (unsigned int d = 0; d < CV_MAX_DEPTH; d++) {
+        vp1[d] = v1[d];
+        vp2[d] = v2[d];
+    }
+    cv_fill_seeds(sd, 0x42);
+    memset(v1, 0xa5, sizeof(v1));
+    memset(v2, 0x5a, sizeof(v2));
 
-    voleith_convert_to_vole(iv, sd, false, 0, outlen, u1, vp1, &p, rbuf);
-    voleith_convert_to_vole(iv, sd, false, 0, outlen, u2, vp2, &p, rbuf);
+    voleith_convert_to_vole(iv, sd, false, 0, CV_OUTLEN, u1, vp1, &p, rbuf);
+    voleith_convert_to_vole(iv, sd, false, 0, CV_OUTLEN, u2, vp2, &p, rbuf);
 
-    check("convert_deterministic: u matches", memcmp(u1, u2, outlen) == 0);
-    check("convert_deterministic: v matches", memcmp(v1, v2, outlen) == 0);
+    check("convert_deterministic: u matches", memcmp(u1, u2, CV_OUTLEN) == 0);
+    check("convert_deterministic: v matches (8 rows)",
+          memcmp(v1, v2, sizeof(v1)) == 0);
 }
 
 /*
- * Test 3: VOLE equation: for a 2-leaf vector,
- * PRG(sd_0) XOR PRG(sd_1) = u, and v[0] = PRG(sd_1)
+ * Test 3: VOLE equation for one vector of N leaves.  With r_j = PRG(sd_j):
+ *   u    = XOR of r_j over all j,
+ *   v[d] = XOR of r_j over the j whose bit d is 1,
+ * the result of the butterfly reduction (FAEST ConvertToVOLE).  Checked on
+ * vector 0 (256 leaves, 8 rows) and on vector 8 (128 leaves, 7 rows), each
+ * against PRG outputs computed here.
  *
- * When sd0_bot=true (verifier side), v[0] stays the same,
- * and q[0] = v[0] XOR delta_0 * u  where delta_0 = bit 0 of hidden index.
+ * On the verifier's side (sd0_bot = true) the same rows come out without the
+ * seed at position 0, so q[d] = v[d] XOR delta_d * u; that equation is test 7.
  */
 static void
 test_convert_vole_equation(void)
 {
+    static uint8_t sd[CV_MAX_N * CV_SEED_BYTES];
+    static uint8_t rbuf[2u * CV_MAX_N * CV_OUTLEN];
+    static uint8_t vrows[CV_MAX_DEPTH][CV_OUTLEN];
+    static uint8_t want_v[CV_MAX_DEPTH][CV_OUTLEN];
+    static const int vecs[2] = {0, 8};
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
-
-    size_t outlen = 32;
     uint8_t iv[16];
+    uint8_t u[CV_OUTLEN], want_u[CV_OUTLEN], r[CV_OUTLEN];
+    uint8_t *vp[CV_MAX_DEPTH];
+    char name[96];
+
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
     memset(iv, 0, 16);
+    for (unsigned int d = 0; d < CV_MAX_DEPTH; d++)
+        vp[d] = vrows[d];
+    cv_fill_seeds(sd, 0xab);
 
-    /* Two seeds */
-    uint8_t sd[32];
-    memset(sd, 0xAB, 16);
-    memset(sd + 16, 0xCD, 16);
+    for (int t = 0; t < 2; t++) {
+        int vec = vecs[t];
+        size_t N = voleith_vc_N(&p, vec);
+        uint32_t tweak = (uint32_t)vec ^ 0x80000000u;
+        int depth, ok = 1;
 
-    uint8_t u[32];
-    uint8_t v[32];
-    uint8_t *vp[1] = {v};
-    uint8_t rbuf[256]; /* convert butterfly scratch, >= 2*N_i*outlen */
+        memset(vrows, 0, sizeof(vrows));
+        depth = voleith_convert_to_vole(iv, sd, false, vec, CV_OUTLEN, u, vp,
+                                        &p, rbuf);
+        snprintf(name, sizeof(name), "convert_vole_eq: vec %d depth", vec);
+        check(name, depth == (vec < p.tau1 ? p.k : p.k - 1) &&
+                        N == (size_t)1 << depth);
 
-    int depth =
-        voleith_convert_to_vole(iv, sd, false, 0, outlen, u, vp, &p, rbuf);
-    check("convert_vole_eq: depth=1", depth == 1);
+        memset(want_u, 0, sizeof(want_u));
+        memset(want_v, 0, sizeof(want_v));
+        for (size_t j = 0; j < N; j++) {
+            voleith_prg_ctx_t ctx;
 
-    /* Compute PRG(sd_0) and PRG(sd_1) manually */
-    uint32_t tweak = 0 ^ 0x80000000u;
-    uint8_t prg0[32], prg1[32];
-    voleith_prg_ctx_t ctx;
-    voleith_prg_init(&ctx, sd, 128);
-    voleith_prg_gen(&ctx, prg0, iv, tweak, outlen * 8);
-    voleith_prg_init(&ctx, sd + 16, 128);
-    voleith_prg_gen(&ctx, prg1, iv, tweak, outlen * 8);
-
-    /* v[0] should equal PRG(sd_1) */
-    check("convert_vole_eq: v[0] = PRG(sd_1)", memcmp(v, prg1, outlen) == 0);
-
-    /* u should equal PRG(sd_0) XOR PRG(sd_1) */
-    uint8_t expected_u[32];
-    for (size_t i = 0; i < outlen; i++)
-        expected_u[i] = prg0[i] ^ prg1[i];
-    check("convert_vole_eq: u = PRG(sd_0) XOR PRG(sd_1)",
-          memcmp(u, expected_u, outlen) == 0);
+            voleith_prg_init(&ctx, sd + j * CV_SEED_BYTES, 128);
+            voleith_prg_gen(&ctx, r, iv, tweak, CV_OUTLEN * 8);
+            for (size_t b = 0; b < CV_OUTLEN; b++)
+                want_u[b] ^= r[b];
+            for (int d = 0; d < depth; d++)
+                if ((j >> d) & 1u)
+                    for (size_t b = 0; b < CV_OUTLEN; b++)
+                        want_v[d][b] ^= r[b];
+        }
+        snprintf(name, sizeof(name),
+                 "convert_vole_eq: vec %d u = XOR of all PRG(sd_j)", vec);
+        check(name, memcmp(u, want_u, CV_OUTLEN) == 0);
+        for (int d = 0; d < depth; d++)
+            if (memcmp(vrows[d], want_v[d], CV_OUTLEN) != 0)
+                ok = 0;
+        snprintf(name, sizeof(name),
+                 "convert_vole_eq: vec %d v[d] = XOR of PRG(sd_j), bit d of j",
+                 vec);
+        check(name, ok);
+    }
 }
 
 /* ================================================================
@@ -181,7 +230,7 @@ static void
 test_vole_commit_basic(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xAA, 16);
@@ -226,7 +275,7 @@ static void
 test_vole_commit_deterministic(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xBB, 16);
@@ -456,8 +505,8 @@ static void
 test_vole_commit_v_padding(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
-    /* k=1, tau1=8: total depth used = 8*1 + 8*0 = 8, lambda=128 */
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
+    /* k=8, tau1=8: rows used = 8*8 + 8*7 = 120 = lambda - w_grind */
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xCC, 16);
@@ -476,10 +525,13 @@ test_vole_commit_v_padding(void)
 
     voleith_vole_commit(&p, seed, iv, ellhat, &bavc, c, u, v, NULL);
 
-    /* Vectors at index 8..127 should be zero (only 8 used for k=1, tau1=8) */
+    /* The rows from 120 on are zero: the w_grind = 8 rows no vector uses. */
+    int used = p.tau1 * p.k + p.tau0 * (p.k - 1);
     int ok = 1;
     uint8_t zero[32] = {0};
-    for (int i = 8; i < p.lambda; i++) {
+    check("vole_commit_v_padding: 120 rows used",
+          used == 120 && used == p.lambda - p.w_grind);
+    for (int i = used; i < p.lambda; i++) {
         if (memcmp(v[i], zero, eb) != 0) {
             ok = 0;
             break;
@@ -501,15 +553,15 @@ test_vole_commit_v_padding(void)
 /*
  * Test 7: Full round-trip: VOLE equation q[j] = v[j] XOR delta_j * u
  *
- * Uses a small parameter set. After commit + open + reconstruct,
+ * Uses the named set EM-128f. After commit + open + reconstruct,
  * verifies that q[j] = v[j] XOR (delta_bit_j * u) for all j.
  */
 static void
 test_vole_roundtrip_equation(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
-    /* k=1, tau1=8 → 8 vectors with depth 1, 8 with depth 0 → 8 v vectors used */
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
+    /* k=8, tau1=8: 8 vectors of depth 8 and 8 of depth 7, 120 v rows used */
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xDD, 16);
@@ -596,7 +648,7 @@ static void
 test_vole_roundtrip_different_challenges(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xEE, 16);
@@ -670,7 +722,7 @@ static void
 test_vole_roundtrip_tampered_c(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, CV_LAMBDA, CV_TAU, CV_W_GRIND, 2, CV_T_OPEN);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xFF, 16);

@@ -12,13 +12,15 @@
  *      (the inline pattern this helper replaces).
  *   2. For each leaf 0..7, compute the sibling path with
  *      voleith_merkle_vt_compute_path and drive it into a small
- *      circuit built around merkle_vt_gf8_path_from_leaf_node_secret_dir;
+ *      circuit built around voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir;
  *      assert circuit eval returns 1 and the in-circuit root wires
  *      match the helper-computed root byte-for-byte.
  *   3. Argument-validation rejection (NULL args, non-power-of-two
  *      n_leaves, leaf_index out of range).
  *
- * Covers all eight wrapped vts (Hirose 2 + AES 2 + Grøstl 4).
+ * Covers node widths 16, 32 and 64 in the norm form, and one d7 vt per
+ * family (the helpers use the software hash only, which the two forms
+ * share).
  *
  * See the RS-V1 implementation plan T5a.
  */
@@ -37,8 +39,7 @@
 
 /*
  * Wraps a (possibly fallible) call so the function is ALWAYS evaluated,
- * even when NDEBUG elides assert().  Mirrors the macro in
- * test_merkle_vt_gf8_equivalence.c.
+ * even when NDEBUG elides assert().
  */
 #define MUST_OK(expr)                                                          \
     do {                                                                       \
@@ -65,10 +66,14 @@ check(const char *what, int cond)
 }
 
 static const voleith_node_hash_vt *const VTS[] = {
-    &voleith_node_hash_hirose,    &voleith_node_hash_hirose_fixed32,
-    &voleith_node_hash_aes_dm,    &voleith_node_hash_aes_cmac128,
-    &voleith_node_hash_grostl256, &voleith_node_hash_grostl256_t27,
-    &voleith_node_hash_grostl512, &voleith_node_hash_grostl512_t59,
+    &voleith_node_hash_hirose_norm,
+    &voleith_node_hash_hirose_fixed32_norm,
+    &voleith_node_hash_aes_dm_norm,
+    &voleith_node_hash_grostl256_fixed_norm,
+    &voleith_node_hash_grostl512_fixed_norm,
+    &voleith_node_hash_hirose_d7,
+    &voleith_node_hash_aes_dm_d7,
+    &voleith_node_hash_grostl512_fixed_d7,
 };
 #define N_VTS (sizeof(VTS) / sizeof(VTS[0]))
 
@@ -118,7 +123,7 @@ reference_root(const voleith_node_hash_vt *vt, const uint8_t *leaf_nodes,
 }
 
 /*
- * Drive merkle_vt_gf8_path_from_leaf_node_secret_dir with the
+ * Drive voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir with the
  * (leaf_node, siblings, dirs) produced by voleith_merkle_vt_compute_path.
  * Returns 0 on success and writes the root wire bytes into root_bytes_out.
  *
@@ -135,12 +140,13 @@ drive_circuit(const voleith_node_hash_vt *vt, const uint8_t *leaf_node,
     if (c == NULL)
         return -1;
 
-    gf8_wire_id leaf_wires[MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id leaf_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     for (size_t i = 0; i < W; i++)
         leaf_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *path_wires = calloc(depth * W, sizeof(gf8_wire_id));
-    gf8_wire_id dir_wires[16];
+    voleith_gf8_wire_id *path_wires =
+        calloc(depth * W, sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id dir_wires[16];
     assert(depth <= sizeof(dir_wires) / sizeof(dir_wires[0]));
 
     for (size_t i = 0; i < depth * W; i++)
@@ -148,8 +154,8 @@ drive_circuit(const voleith_node_hash_vt *vt, const uint8_t *leaf_node,
     for (size_t k = 0; k < depth; k++)
         dir_wires[k] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_wires[MERKLE_VT_MAX_NODE_BYTES];
-    int rc = merkle_vt_gf8_path_from_leaf_node_secret_dir(
+    voleith_gf8_wire_id root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    int rc = voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir(
         c, vt, leaf_wires, path_wires, dir_wires, depth, root_wires);
     if (rc != 0) {
         free(path_wires);
@@ -170,7 +176,7 @@ drive_circuit(const voleith_node_hash_vt *vt, const uint8_t *leaf_node,
     wp += depth;
 
     /* Walk the path to derive inode inv_in bytes level by level. */
-    uint8_t current[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t current[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     memcpy(current, leaf_node, W);
     for (size_t k = 0; k < depth; k++) {
         const uint8_t *sib = siblings + k * W;
@@ -181,7 +187,7 @@ drive_circuit(const voleith_node_hash_vt *vt, const uint8_t *leaf_node,
         MUST_OK(vt->inode_build_witness(L, R, wp));
         wp += vt->inode_invin_bytes();
 
-        uint8_t next[MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t next[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         MUST_OK(vt->inode_hash(L, R, next));
         memcpy(current, next, W);
     }
@@ -214,8 +220,8 @@ run_vt(const voleith_node_hash_vt *vt)
     fill_leaf_nodes(leaf_nodes, N_LEAVES, W);
 
     /* 1. Build root and compare against the inline reference. */
-    uint8_t root_ref[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t root_helper[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root_ref[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root_helper[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     reference_root(vt, leaf_nodes, N_LEAVES, root_ref);
     check("build returns 0",
           voleith_merkle_vt_build(vt, leaf_nodes, N_LEAVES, root_helper) == 0);
@@ -224,7 +230,7 @@ run_vt(const voleith_node_hash_vt *vt)
 
     /* 2. For each leaf index, compute path + drive secret-dir circuit. */
     for (size_t leaf = 0; leaf < N_LEAVES; leaf++) {
-        uint8_t siblings[DEPTH * MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t siblings[DEPTH * VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         uint8_t dirs[DEPTH];
         for (size_t k = 0; k < DEPTH; k++)
             dirs[k] = (uint8_t)((leaf >> k) & 1u);
@@ -236,7 +242,7 @@ run_vt(const voleith_node_hash_vt *vt)
                  leaf);
         check(label, rc == 0);
 
-        uint8_t root_circ[MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t root_circ[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         int drc = drive_circuit(vt, leaf_nodes + leaf * W, siblings, dirs,
                                 DEPTH, root_circ);
         snprintf(label, sizeof(label), "circuit eval ok (leaf=%zu)", leaf);
@@ -256,10 +262,10 @@ static void
 run_validation(void)
 {
     printf("  argument validation\n");
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
-    uint8_t leaves[N_LEAVES * MERKLE_VT_MAX_NODE_BYTES] = {0};
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
-    uint8_t sibs[DEPTH * MERKLE_VT_MAX_NODE_BYTES] = {0};
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
+    uint8_t leaves[N_LEAVES * VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t sibs[DEPTH * VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
 
     check("build rejects NULL vt",
           voleith_merkle_vt_build(NULL, leaves, N_LEAVES, root) == -1);
@@ -290,7 +296,7 @@ run_validation(void)
 
     /* n_leaves == 1: depth = 0, no siblings.  Both helpers should
      * succeed and build's root should be the (only) leaf node. */
-    uint8_t one_leaf[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t one_leaf[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     for (size_t j = 0; j < vt->node_bytes; j++)
         one_leaf[j] = (uint8_t)(j + 1);
     check("build n_leaves=1 succeeds",

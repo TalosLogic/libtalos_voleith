@@ -30,13 +30,9 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "rlnc_gf16_circuit.h"
-#include "rlnc.h"
-#include "gf16_circuit.h"
-#include "gf16_proof.h"
-#include "field16.h"
-#include "proof.h"
+#include "voleith.h"
+#include "voleith_gf8.h"
+#include "voleith_gf16.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -111,7 +107,7 @@ main(void)
         return 1;
     }
 
-    gf16_wire_id coeff_wires[K], y_wires[ELEMS];
+    voleith_gf16_wire_id coeff_wires[K], y_wires[ELEMS];
     for (size_t j = 0; j < K; j++)
         coeff_wires[j] = voleith_gf16_add_witness(c);
     for (size_t e = 0; e < ELEMS; e++)
@@ -127,7 +123,7 @@ main(void)
 
     size_t ell = voleith_gf16_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_gf16_proof_byte_size(params, ell);
+    size_t proof_bytes = voleith_gf16_proof_byte_size(params, c);
 
     printf("Circuit statistics:\n");
     printf("  mul gates:       %zu (public source X_je => free linear map)\n",
@@ -148,23 +144,37 @@ main(void)
     double verify_ms[BENCH_VERIFY_ITERS];
     voleith_proof_t kept = {0};
 
+    /*
+     * The last argument of voleith_gf16_prove is the prover seed.  NULL, as
+     * here, makes the proof a function of (witness, instance, fs_seed): the
+     * same call gives the same proof, which keeps this benchmark repeatable.
+     * A deployment whose witness could be guessed (a short or low-entropy coding vector) must pass lambda / 8
+     * bytes of fresh randomness instead, or an observer can confirm a guess
+     * by recomputing the proof (gf16_proof.h, "seed").
+     */
     for (int w = 0; w < BENCH_WARMUP; w++) {
         voleith_proof_t p = {0};
-        if (voleith_gf16_prove(&p, params, c, coeffs, y, (const uint8_t *)ds,
-                               strlen(ds)) != 0) {
+        if (voleith_gf16_prove(
+                &p, params, c, coeffs, voleith_gf16_circuit_witness_len(c), y,
+                voleith_gf16_circuit_instance_len(c), (const uint8_t *)ds,
+                strlen(ds), NULL, NULL) != 0) {
             fprintf(stderr, "voleith_gf16_prove failed (warmup)\n");
             voleith_gf16_circuit_free(c);
             return 1;
         }
-        voleith_gf16_verify(&p, params, c, y, (const uint8_t *)ds, strlen(ds));
+        voleith_gf16_verify(&p, params, c, y,
+                            voleith_gf16_circuit_instance_len(c),
+                            (const uint8_t *)ds, strlen(ds), NULL);
         voleith_proof_free(&p);
     }
 
     for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
         voleith_proof_t p = {0};
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf16_prove(&p, params, c, coeffs, y,
-                                    (const uint8_t *)ds, strlen(ds));
+        int rc = voleith_gf16_prove(
+            &p, params, c, coeffs, voleith_gf16_circuit_witness_len(c), y,
+            voleith_gf16_circuit_instance_len(c), (const uint8_t *)ds,
+            strlen(ds), NULL, NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0) {
             fprintf(stderr, "voleith_gf16_prove failed\n");
@@ -181,8 +191,9 @@ main(void)
     int verify_ok = 1;
     for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf16_verify(&kept, params, c, y, (const uint8_t *)ds,
-                                     strlen(ds));
+        int rc = voleith_gf16_verify(&kept, params, c, y,
+                                     voleith_gf16_circuit_instance_len(c),
+                                     (const uint8_t *)ds, strlen(ds), NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0)
             verify_ok = 0;
@@ -195,8 +206,10 @@ main(void)
     coeffs_bad[0] ^= 0x0001;
     voleith_proof_t pbad = {0};
     int forged_rejected =
-        (voleith_gf16_prove(&pbad, params, c, coeffs_bad, y,
-                            (const uint8_t *)ds, strlen(ds)) != 0);
+        (voleith_gf16_prove(&pbad, params, c, coeffs_bad,
+                            voleith_gf16_circuit_witness_len(c), y,
+                            voleith_gf16_circuit_instance_len(c),
+                            (const uint8_t *)ds, strlen(ds), NULL, NULL) != 0);
     if (!forged_rejected)
         voleith_proof_free(&pbad);
 

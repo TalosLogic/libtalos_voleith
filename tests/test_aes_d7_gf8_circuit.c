@@ -58,19 +58,20 @@ static void
 test_circuit128(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16], pt[16], out[16];
+    voleith_gf8_wire_id key[16], pt[16], out[16];
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_const(c, PT[i]);
-    aes128_d7_gf8_circuit(c, key, pt, out);
+    voleith_aes128_d7_gf8_circuit(c, key, pt, out);
     CHECK(voleith_gf8_circuit_ok(c), "AES-128 circuit built");
     CHECK(voleith_gf8_circuit_qs_degree(c) == 7u, "AES-128 qs_degree == 7");
-    CHECK(voleith_gf8_circuit_witness_count(c) == AES128_D7_GF8_WITNESS_BYTES,
+    CHECK(voleith_gf8_circuit_witness_count(c) ==
+              VOLEITH_AES128_D7_GF8_WITNESS_BYTES,
           "AES-128 witness_count matches layout");
 
-    uint8_t w[AES128_D7_GF8_WITNESS_BYTES], ct[16];
-    aes128_d7_gf8_build_witness(KEY128, PT, w, ct);
+    uint8_t w[VOLEITH_AES128_D7_GF8_WITNESS_BYTES], ct[16];
+    voleith_aes128_d7_gf8_build_witness(KEY128, PT, w, ct);
     size_t nw = voleith_gf8_circuit_wire_count(c);
     uint8_t *wv = calloc(nw ? nw : 1, 1);
     CHECK(voleith_gf8_circuit_eval(c, w, NULL, wv) == 1,
@@ -94,19 +95,20 @@ static void
 test_circuit256(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[32], pt[16], out[16];
+    voleith_gf8_wire_id key[32], pt[16], out[16];
     for (int i = 0; i < 32; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_const(c, PT[i]);
-    aes256_d7_gf8_circuit(c, key, pt, out);
+    voleith_aes256_d7_gf8_circuit(c, key, pt, out);
     CHECK(voleith_gf8_circuit_ok(c), "AES-256 circuit built");
     CHECK(voleith_gf8_circuit_qs_degree(c) == 7u, "AES-256 qs_degree == 7");
-    CHECK(voleith_gf8_circuit_witness_count(c) == AES256_D7_GF8_WITNESS_BYTES,
+    CHECK(voleith_gf8_circuit_witness_count(c) ==
+              VOLEITH_AES256_D7_GF8_WITNESS_BYTES,
           "AES-256 witness_count matches layout");
 
-    uint8_t w[AES256_D7_GF8_WITNESS_BYTES], ct[16];
-    aes256_d7_gf8_build_witness(KEY256, PT, w, ct);
+    uint8_t w[VOLEITH_AES256_D7_GF8_WITNESS_BYTES], ct[16];
+    voleith_aes256_d7_gf8_build_witness(KEY256, PT, w, ct);
     size_t nw = voleith_gf8_circuit_wire_count(c);
     uint8_t *wv = calloc(nw ? nw : 1, 1);
     CHECK(voleith_gf8_circuit_eval(c, w, NULL, wv) == 1,
@@ -135,27 +137,32 @@ test_roundtrip128(const voleith_params_t *params, const char *label)
 {
     printf("\n[AES-128 d7 round trip: %s]\n", label);
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16], pt[16], out[16];
+    voleith_gf8_wire_id key[16], pt[16], out[16];
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_const(c, PT[i]);
-    aes128_d7_gf8_circuit(c, key, pt, out);
+    voleith_aes128_d7_gf8_circuit(c, key, pt, out);
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id iv = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id iv = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, out[i], iv);
     }
-    uint8_t w[AES128_D7_GF8_WITNESS_BYTES], ct[16];
-    aes128_d7_gf8_build_witness(KEY128, PT, w, ct);
+    uint8_t w[VOLEITH_AES128_D7_GF8_WITNESS_BYTES], ct[16];
+    voleith_aes128_d7_gf8_build_witness(KEY128, PT, w, ct);
     size_t nwit = voleith_gf8_circuit_witness_count(c);
     uint8_t fs[16];
     memset(fs, 0x5c, sizeof(fs));
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    CHECK(voleith_gf8_prove(&proof, params, c, w, ct, fs, sizeof(fs)) == 0,
+    CHECK(voleith_gf8_prove(&proof, params, c, w,
+                            voleith_gf8_circuit_witness_byte_len(c), ct,
+                            voleith_gf8_circuit_instance_byte_len(c), fs,
+                            sizeof(fs), NULL, NULL) == 0,
           "prove ok");
-    CHECK(voleith_gf8_verify(&proof, params, c, ct, fs, sizeof(fs)) == 0,
+    CHECK(voleith_gf8_verify(&proof, params, c, ct,
+                             voleith_gf8_circuit_instance_byte_len(c), fs,
+                             sizeof(fs), NULL) == 0,
           "verify accepts valid degree-7 AES proof");
     /* Tamper the proof body. */
     if (proof.data && proof.len > 0) {
@@ -163,7 +170,9 @@ test_roundtrip128(const voleith_params_t *params, const char *label)
         size_t step = proof.len / 16u + 1u;
         for (size_t i = 0; i < proof.len; i += step) {
             proof.data[i] ^= 0x01u;
-            if (voleith_gf8_verify(&proof, params, c, ct, fs, sizeof(fs)) == 0)
+            if (voleith_gf8_verify(&proof, params, c, ct,
+                                   voleith_gf8_circuit_instance_byte_len(c), fs,
+                                   sizeof(fs), NULL) == 0)
                 rej = 0;
             proof.data[i] ^= 0x01u;
         }
@@ -174,7 +183,9 @@ test_roundtrip128(const voleith_params_t *params, const char *label)
         uint8_t bad[16];
         memcpy(bad, ct, 16);
         bad[0] ^= 0x01u;
-        CHECK(voleith_gf8_verify(&proof, params, c, bad, fs, sizeof(fs)) != 0,
+        CHECK(voleith_gf8_verify(&proof, params, c, bad,
+                                 voleith_gf8_circuit_instance_byte_len(c), fs,
+                                 sizeof(fs), NULL) != 0,
               "verify rejects wrong ciphertext");
     }
     voleith_proof_free(&proof);
@@ -182,22 +193,25 @@ test_roundtrip128(const voleith_params_t *params, const char *label)
     /* Wrong witness: corrupt a committed state; checked prover must refuse. */
     {
         voleith_gf8_circuit_t *c2 = voleith_gf8_circuit_new();
-        gf8_wire_id k2[16], p2[16], o2[16];
+        voleith_gf8_wire_id k2[16], p2[16], o2[16];
         for (int i = 0; i < 16; i++)
             k2[i] = voleith_gf8_add_witness(c2);
         for (int i = 0; i < 16; i++)
             p2[i] = voleith_gf8_add_const(c2, PT[i]);
-        aes128_d7_gf8_circuit(c2, k2, p2, o2);
+        voleith_aes128_d7_gf8_circuit(c2, k2, p2, o2);
         for (int i = 0; i < 16; i++) {
-            gf8_wire_id iv = voleith_gf8_add_instance(c2);
+            voleith_gf8_wire_id iv = voleith_gf8_add_instance(c2);
             voleith_gf8_assert_equal(c2, o2[i], iv);
         }
-        uint8_t bw[AES128_D7_GF8_WITNESS_BYTES];
+        uint8_t bw[VOLEITH_AES128_D7_GF8_WITNESS_BYTES];
         memcpy(bw, w, nwit);
         bw[16 + 40] ^= 0x01u; /* corrupt first committed state byte */
         voleith_proof_t bp;
         memset(&bp, 0, sizeof(bp));
-        CHECK(voleith_gf8_prove(&bp, params, c2, bw, ct, fs, sizeof(fs)) != 0,
+        CHECK(voleith_gf8_prove(&bp, params, c2, bw,
+                                voleith_gf8_circuit_witness_byte_len(c2), ct,
+                                voleith_gf8_circuit_instance_byte_len(c2), fs,
+                                sizeof(fs), NULL, NULL) != 0,
               "prove refuses inconsistent witness");
         voleith_proof_free(&bp);
         voleith_gf8_circuit_free(c2);
@@ -210,26 +224,31 @@ test_roundtrip256(const voleith_params_t *params, const char *label)
 {
     printf("\n[AES-256 d7 round trip: %s]\n", label);
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[32], pt[16], out[16];
+    voleith_gf8_wire_id key[32], pt[16], out[16];
     for (int i = 0; i < 32; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_const(c, PT[i]);
-    aes256_d7_gf8_circuit(c, key, pt, out);
+    voleith_aes256_d7_gf8_circuit(c, key, pt, out);
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id iv = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id iv = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, out[i], iv);
     }
-    uint8_t w[AES256_D7_GF8_WITNESS_BYTES], ct[16];
-    aes256_d7_gf8_build_witness(KEY256, PT, w, ct);
+    uint8_t w[VOLEITH_AES256_D7_GF8_WITNESS_BYTES], ct[16];
+    voleith_aes256_d7_gf8_build_witness(KEY256, PT, w, ct);
     uint8_t fs[16];
     memset(fs, 0x3a, sizeof(fs));
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    CHECK(voleith_gf8_prove(&proof, params, c, w, ct, fs, sizeof(fs)) == 0,
+    CHECK(voleith_gf8_prove(&proof, params, c, w,
+                            voleith_gf8_circuit_witness_byte_len(c), ct,
+                            voleith_gf8_circuit_instance_byte_len(c), fs,
+                            sizeof(fs), NULL, NULL) == 0,
           "prove ok");
-    CHECK(voleith_gf8_verify(&proof, params, c, ct, fs, sizeof(fs)) == 0,
+    CHECK(voleith_gf8_verify(&proof, params, c, ct,
+                             voleith_gf8_circuit_instance_byte_len(c), fs,
+                             sizeof(fs), NULL) == 0,
           "verify accepts valid degree-7 AES-256 proof");
     voleith_proof_free(&proof);
     voleith_gf8_circuit_free(c);
@@ -242,36 +261,36 @@ main(void)
 
     /* AES-128 */
     {
-        uint8_t w[AES128_D7_GF8_WITNESS_BYTES], ct[16], w2[sizeof(w)], ct2[16];
-        aes128_d7_gf8_build_witness(KEY128, PT, w, ct);
+        uint8_t w[VOLEITH_AES128_D7_GF8_WITNESS_BYTES], ct[16], w2[sizeof(w)],
+            ct2[16];
+        voleith_aes128_d7_gf8_build_witness(KEY128, PT, w, ct);
         CHECK(memcmp(ct, CT128, 16) == 0,
               "AES-128 ciphertext matches FIPS-197");
         CHECK(memcmp(w, KEY128, 16) == 0,
               "AES-128 witness begins with the key");
         /* Determinism. */
-        aes128_d7_gf8_build_witness(KEY128, PT, w2, ct2);
+        voleith_aes128_d7_gf8_build_witness(KEY128, PT, w2, ct2);
         CHECK(memcmp(w, w2, sizeof(w)) == 0 && memcmp(ct, ct2, 16) == 0,
               "AES-128 build_witness is deterministic");
         /* Witness is smaller than the norm twin (176 bytes). */
-        CHECK(AES128_D7_GF8_WITNESS_BYTES < 176u,
+        CHECK(VOLEITH_AES128_D7_GF8_WITNESS_BYTES < 176u,
               "AES-128 d7 witness smaller than norm (136 < 176)");
     }
 
     /* AES-256 */
     {
-        uint8_t w[AES256_D7_GF8_WITNESS_BYTES], ct[16];
-        aes256_d7_gf8_build_witness(KEY256, PT, w, ct);
+        uint8_t w[VOLEITH_AES256_D7_GF8_WITNESS_BYTES], ct[16];
+        voleith_aes256_d7_gf8_build_witness(KEY256, PT, w, ct);
         CHECK(memcmp(ct, CT256, 16) == 0,
               "AES-256 ciphertext matches FIPS-197");
         CHECK(memcmp(w, KEY256, 32) == 0,
               "AES-256 witness begins with the key");
-        CHECK(AES256_D7_GF8_WITNESS_BYTES < 252u,
+        CHECK(VOLEITH_AES256_D7_GF8_WITNESS_BYTES < 252u,
               "AES-256 d7 witness smaller than norm (196 < 252)");
     }
 
     test_circuit128();
     test_circuit256();
-    test_roundtrip128(&voleith_params_em_128f, "em_128f (v2)");
     test_roundtrip128(&voleith_params_em_128f_v3, "em_128f_v3");
     test_roundtrip256(&voleith_params_em_256f_v3, "em_256f_v3");
 

@@ -58,6 +58,11 @@
  * exists today.
  */
 typedef struct voleith_rs_layout {
+    /* The prover kind the circuit was built for (params->vole_kind at
+     * voleith_rs_build_circuit).  It selects the S-box form of the nullifier
+     * PRF; voleith_rs_pack_witness reads it to build the matching witness. */
+    voleith_vole_kind_t vole_kind;
+
     voleith_rs_membership_layout_t membership;
 
     /* ----- V3 attributes (attr_schema != NULL) --------------------- */
@@ -98,10 +103,12 @@ typedef struct voleith_rs_layout {
     /* witness: AES-CMAC inv_in for T = CMAC(sk, scope).  The CMAC key is
      * the already-declared sk wires, so only the inv_in (not the key) is
      * declared here, right after the membership path inv_in and before
-     * any revocation witnesses. */
+     * any revocation witnesses.  The PRF uses the norm twin on a v2 set and
+     * the degree-7 twin on a v3 set (vole_kind above), so the size is
+     * aes_cmac_{norm,d7}_gf8_witness_bytes(sk_bytes, scope_bytes) - sk_bytes,
+     * or the kdf_ctr_cmac_{norm,d7}_gf8 equivalent for a wide nullifier. */
     size_t nullifier_invin_off;
-    size_t nullifier_invin_bytes; /* = aes_cmac_gf8_n_aes_calls(scope) *
-                                   *   (sk_bytes == 16 ? 200 : 276) */
+    size_t nullifier_invin_bytes;
 
     /* instance: scope (public PRF input) then T (the published nullifier),
      * declared after membership_root and before the revocation root. */
@@ -210,7 +217,9 @@ typedef struct voleith_rs_layout {
  *
  * Modules built so far:
  *   nullifier (cfg->scope_bytes > 0): requires cfg->membership.sk_bytes
- *     in {16, 32} (the AES-CMAC key width).  T width is fixed at 16.
+ *     in {16, 32} (the AES-CMAC key width).  The PRF circuit is the norm
+ *     twin when params is a v2 set and the degree-7 twin when it is a v3
+ *     set; T is the same value either way.
  *   spent-set (cfg->depth_s > 0, opt-in; implies the nullifier): proves
  *     the 16-byte T is not in the spent-set IMT at spent_root, via the
  *     secret-dir indexed non-membership circuit.  The IMT leaf record is
@@ -218,9 +227,9 @@ typedef struct voleith_rs_layout {
  *     tree vt's leaf must accept a 40-byte preimage (returns -1 if not,
  *     e.g. hirose_fixed32's 32-byte cap).
  *   attributes (cfg->attr_schema != NULL): the leaf is OWF(sk || attrs)
- *     (via rs_leaf_gf8_build_circuit), and each field with pred != NONE
+ *     (via voleith_rs_leaf_gf8_build_circuit), and each field with pred != NONE
  *     gets a public bound: EQ asserts byte-equality to a target vector;
- *     RANGE calls assert_in_range_gf8(attr, low, high).  An optional
+ *     RANGE calls voleith_assert_in_range_gf8(attr, low, high).  An optional
  *     cfg->custom_predicate callback runs after the built-in pass over
  *     the attribute wires.  Predicate gates add mul gates but no
  *     witnesses; only the attribute payload and the widened leaf inv_in
@@ -253,15 +262,25 @@ typedef struct voleith_rs_layout {
  *     lambda=128 (rs_opener_dem_aesdm_gf8) and Grostl-256 at lambda=256
  *     (rs_opener_dem_grostl256_gf8), dispatched on the set's prim_default.
  *     hash_id is bound by the cfg-fingerprint, not a circuit wire.  Inert when
- *     enable_opener == 0.
+ *     enable_opener == 0.  Both key derivations use the degree-7 S-box form,
+ *     so the opener requires a v3 parameter set: with enable_opener set and a
+ *     v2 set the build returns -1, which makes voleith_rs_sign and
+ *     voleith_rs_verify fail.
+ *
+ * params is the parameter set the circuit will be proved and verified
+ * with.  Only its vole_kind is read here (nullifier S-box form, and the
+ * opener's v3 requirement); the prover and the verifier must be given the
+ * same set.
  *
  * cfg is validated via voleith_rs_config_validate.  Returns 0 on
  * success and fills *layout_out; returns -1 on NULL argument, config
- * validation failure, an unsupported nullifier sk width, node_bytes >
- * MERKLE_VT_MAX_NODE_BYTES, or allocation failure.
+ * validation failure, an opener config on a v2 set, an unsupported nullifier
+ * sk width, node_bytes >
+ * VOLEITH_MERKLE_VT_MAX_NODE_BYTES, or allocation failure.
  */
 int voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
                              const voleith_rs_config_t *cfg,
+                             const voleith_params_t *params,
                              voleith_rs_layout_t *layout_out);
 
 #endif /* VOLEITH_RS_GF8_CIRCUIT_H */

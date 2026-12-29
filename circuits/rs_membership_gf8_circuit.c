@@ -35,19 +35,20 @@ voleith_rs_membership_build_circuit(voleith_gf8_circuit_t *c,
     size_t leaf_invin_first_wit;
     size_t path_invin_first_wit;
     voleith_rs_membership_layout_t layout;
-    gf8_wire_id *sk_wires = NULL;
-    gf8_wire_id *sibling_wires = NULL;
-    gf8_wire_id *root_inst_wires = NULL;
-    gf8_wire_id *dir_wires = NULL;
-    gf8_wire_id *rev_low_value_wires = NULL;
-    gf8_wire_id *rev_low_next_wires = NULL;
-    gf8_wire_id *rev_next_index_wires = NULL;
-    gf8_wire_id *rev_dir_wires = NULL;
-    gf8_wire_id *rev_sibling_wires = NULL;
-    gf8_wire_id *rev_root_inst_wires = NULL;
-    gf8_wire_id leaf_node_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id computed_root_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id rev_computed_root_wires[MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id *sk_wires = NULL;
+    voleith_gf8_wire_id *sibling_wires = NULL;
+    voleith_gf8_wire_id *root_inst_wires = NULL;
+    voleith_gf8_wire_id *dir_wires = NULL;
+    voleith_gf8_wire_id *rev_low_value_wires = NULL;
+    voleith_gf8_wire_id *rev_low_next_wires = NULL;
+    voleith_gf8_wire_id *rev_next_index_wires = NULL;
+    voleith_gf8_wire_id *rev_dir_wires = NULL;
+    voleith_gf8_wire_id *rev_sibling_wires = NULL;
+    voleith_gf8_wire_id *rev_root_inst_wires = NULL;
+    voleith_gf8_wire_id leaf_node_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id computed_root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id
+        rev_computed_root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     int rc = -1;
     size_t i;
 
@@ -59,7 +60,7 @@ voleith_rs_membership_build_circuit(voleith_gf8_circuit_t *c,
     tree_vt = cfg->tree_hash;
     owf_vt = cfg->owf_hash ? cfg->owf_hash : cfg->tree_hash;
     W = tree_vt->node_bytes;
-    if (W > MERKLE_VT_MAX_NODE_BYTES)
+    if (W > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
 
     leaf_invin_bytes = owf_vt->leaf_invin_bytes(cfg->sk_bytes);
@@ -110,7 +111,7 @@ voleith_rs_membership_build_circuit(voleith_gf8_circuit_t *c,
 
     /* ---- 6. merkle path from leaf_node to computed root ------------- */
     path_invin_first_wit = voleith_gf8_circuit_witness_count(c);
-    if (merkle_vt_gf8_path_from_leaf_node_secret_dir(
+    if (voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir(
             c, tree_vt, leaf_node_wires, sibling_wires, dir_wires, cfg->depth_m,
             computed_root_wires) != 0)
         goto out;
@@ -215,7 +216,7 @@ voleith_rs_membership_build_circuit(voleith_gf8_circuit_t *c,
          * inode walk declares depth_r * inode_invin_bytes inv_in
          * witness on top of that. */
         rev_leaf_invin_first_wit = voleith_gf8_circuit_witness_count(c);
-        if (merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
+        if (voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
                 c, tree_vt, leaf_node_wires, W, rev_low_value_wires,
                 rev_low_next_wires, rev_next_index_wires, IDX,
                 rev_sibling_wires, rev_dir_wires, cfg->depth_r,
@@ -252,6 +253,13 @@ voleith_rs_membership_build_circuit(voleith_gf8_circuit_t *c,
         layout.depth_r = cfg->depth_r;
         layout.rev_index_bytes = IDX;
     }
+
+    /* A gadget whose allocation failed leaves the circuit short and not ok.
+     * The totals below are read from the wire counts, so a layout built from
+     * such a circuit is smaller than what the witness packer writes.  Refuse
+     * it here, as the GF(2) builders do. */
+    if (!voleith_gf8_circuit_ok(c))
+        goto out;
 
     /* ---- 10. finalize totals --------------------------------------- */
     layout.witness_bytes = voleith_gf8_circuit_witness_count(c) - sk_first_wit;

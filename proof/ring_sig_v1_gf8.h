@@ -137,7 +137,11 @@ int voleith_rsv1_config_fingerprint(
 
 /* Byte length of the fs_seed produced by voleith_rsv1_compute_fs_seed
  * and consumed by voleith_rsv1_sign / _verify. */
-#define VOLEITH_RSV1_FS_SEED_BYTES 16
+/* 64 bytes (512 bits, 2*lambda at the 256-bit level) at every security
+ * level.  fs_seed is the only place the message enters the proof, so its
+ * collision resistance is the message-binding strength of the signature.
+ * Releases before 2.0.0 used 16 bytes (2^64 collisions). */
+#define VOLEITH_RSV1_FS_SEED_BYTES 64
 
 /* Single-byte version tag locking the §5 absorb layout to "RSv1 fs_seed
  * format 1".  Bump if the construction in voleith_rsv1_compute_fs_seed
@@ -185,7 +189,7 @@ int voleith_rsv1_compute_fs_seed(const voleith_rs_membership_config_t *cfg,
  * voleith_ring_sig_t - on-the-wire ring signature.
  *
  * In T6 (this ticket) the .data buffer is the raw gf8_proof bytes
- * emitted by voleith_gf8_prove_v2.  T7 wraps these bytes with the
+ * emitted by voleith_gf8_prove.  T7 wraps these bytes with the
  * versioned "VRS1" envelope (magic | version | cfg_fp | params_fp |
  * proof_len | proof).
  *
@@ -211,7 +215,7 @@ void voleith_ring_sig_free(voleith_ring_sig_t *sig);
  *      voleith_rs_membership_pack_witness.
  *   4. Pack the instance: caller-supplied membership_root.
  *   5. Compute fs_seed via voleith_rsv1_compute_fs_seed.
- *   6. Call voleith_gf8_prove_v2.  If (sk, path) does NOT walk to
+ *   6. Call voleith_gf8_prove.  If (sk, path) does NOT walk to
  *      membership_root, the assert_equal_root constraint fires inside
  *      the QuickSilver eval pass and prove returns -1 up-front (X-10
  *      discipline).
@@ -243,10 +247,22 @@ void voleith_ring_sig_free(voleith_ring_sig_t *sig);
  * sig_out          - on success, sig_out->data is malloc'd; caller frees
  *                    with voleith_ring_sig_free.  On failure sig_out is
  *                    zeroed.
+ * opts             - threading options (voleith_threading_opts_t, proof.h).
+ *                    NULL is single-threaded; the signature bytes do not
+ *                    depend on the worker count.
+ * seed             - optional params->lambda / 8 bytes of caller
+ *                    randomness, passed to voleith_gf8_prove and absorbed
+ *                    there as rho.
+ *
+ * Randomness.  The library has no random source.  With seed == NULL signing
+ * is deterministic in (cfg, params, sk, roots, paths, m): the same inputs
+ * give the same bytes, and anyone who holds them can recompute the signature
+ * and compare.  A seed makes each signature different; it must come from the
+ * caller's random source and be used once.
  *
  * Returns 0 on success, -1 on validation failure, packing failure,
  * proof-system failure (incl. witness that doesn't satisfy the
- * circuit), or any NULL argument.
+ * circuit), or a NULL required argument.
  */
 int voleith_rsv1_sign(voleith_ring_sig_t *sig_out,
                       const voleith_rs_membership_config_t *cfg,
@@ -255,7 +271,9 @@ int voleith_rsv1_sign(voleith_ring_sig_t *sig_out,
                       const voleith_rs_membership_path_t *membership,
                       const uint8_t *revocation_root,
                       const voleith_rs_membership_path_t *revocation,
-                      const uint8_t *m, size_t m_len);
+                      const uint8_t *m, size_t m_len,
+                      const voleith_threading_opts_t *opts,
+                      const uint8_t *seed);
 
 /*
  * voleith_rsv1_verify - verify an RSv1 ring signature.
@@ -265,7 +283,7 @@ int voleith_rsv1_sign(voleith_ring_sig_t *sig_out,
  *   2. Build the membership circuit + layout (deterministic in cfg).
  *   3. Pack the instance from membership_root.
  *   4. Compute fs_seed via voleith_rsv1_compute_fs_seed.
- *   5. Call voleith_gf8_verify_v2 on the raw proof bytes in sig.
+ *   5. Call voleith_gf8_verify on the raw proof bytes in sig.
  *
  * cfg                       - validated.
  * params                    - same params used at sign time.
@@ -273,6 +291,8 @@ int voleith_rsv1_sign(voleith_ring_sig_t *sig_out,
  * revocation_root_or_null   - required iff cfg->depth_r > 0; must be
  *                             NULL when cfg->depth_r == 0.
  * m, m_len                  - message bytes the signer committed to.
+ * opts                      - threading options; NULL is single-threaded.
+ *                             The verdict does not depend on it.
  *
  * Returns 0 if the signature verifies, -1 otherwise.
  */
@@ -281,7 +301,8 @@ int voleith_rsv1_verify(const voleith_ring_sig_t *sig,
                         const voleith_params_t *params,
                         const uint8_t *membership_root,
                         const uint8_t *revocation_root_or_null,
-                        const uint8_t *m, size_t m_len);
+                        const uint8_t *m, size_t m_len,
+                        const voleith_threading_opts_t *opts);
 
 /* ================================================================
  * Serialization (T7).
@@ -292,7 +313,7 @@ int voleith_rsv1_verify(const voleith_ring_sig_t *sig,
  *   offset  size  field
  *   ------  ----  -----
  *        0     4  magic = "VRS1"
- *        4     1  format_version = 1
+ *        4     1  format_version = 2
  *        5    16  cfg_fingerprint  (voleith_rsv1_config_fingerprint)
  *       21    16  params_fingerprint (voleith_params_fingerprint)
  *       37     4  gf8_proof_len, big-endian uint32
@@ -317,9 +338,10 @@ int voleith_rsv1_verify(const voleith_ring_sig_t *sig,
 #define VOLEITH_RING_SIG_MAGIC_2 'S'
 #define VOLEITH_RING_SIG_MAGIC_3 '1'
 
-/* Current on-the-wire format version.  Bumped if the envelope changes
- * shape; old unpackers reject the new value loudly. */
-#define VOLEITH_RING_SIG_FORMAT_VERSION 1u
+/* Format version.  Version 1 is the 1.x envelope: same layout, but the
+ * signature inside does not verify under 2.0.0, so unpack rejects it on this
+ * byte. */
+#define VOLEITH_RING_SIG_FORMAT_VERSION 2u
 
 /* Fixed header bytes (magic + version + cfg_fp + params_fp + len) preceding
  * the gf8_proof body. */

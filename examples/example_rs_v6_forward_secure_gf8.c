@@ -30,11 +30,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "rs_epoch_gf8.h"
-#include "rs_gf8.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,7 +59,7 @@ verify_in_window(const voleith_rs_sig_t *sig, const voleith_rs_config_t *cfg,
 {
     if (pub->epoch < win_lo || pub->epoch > win_hi)
         return -1; /* outside the accepted epoch window */
-    return voleith_rs_verify(sig, cfg, params, pub, m, m_len);
+    return voleith_rs_verify(sig, cfg, params, pub, m, m_len, NULL);
 }
 
 int
@@ -75,16 +71,19 @@ main(void)
      * move to 256-bit strength, upgrade all three together:
      *
      *   128-bit (default):
-     *     &voleith_node_hash_hirose          epoch_sk 16  params em_128f
+     *     &voleith_node_hash_hirose_norm          epoch_sk 16  params em_128f
      *   256-bit:
-     *     &voleith_node_hash_grostl512_fixed epoch_sk 32  params em_256f
+     *     &voleith_node_hash_grostl512_fixed_norm epoch_sk 32  params em_256f
+     *
+     * These are the _norm vts, for the v2 parameter sets named here; a v3
+     * set (em_128f_v3, ...) takes the _d7 vt of the same hash.
      *
      * Under V6 the membership leaf IS the epoch-tree root, so
      * membership.sk_bytes is 0: the identity secret lives entirely in the
      * epoch key schedule, not in a static per-member key.
      * =================================================================
      */
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_norm;
     const size_t epoch_sk_bytes = 16;
     voleith_params_t params = voleith_params_em_128f;
 
@@ -120,7 +119,7 @@ main(void)
      */
     uint8_t *leaves = calloc(n_members, W); /* epoch roots = ring leaves */
     uint8_t *msibs = calloc(depth_m, W);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_epoch_state_t signer_state;
     memset(&signer_state, 0, sizeof(signer_state));
     if (leaves == NULL || msibs == NULL) {
@@ -177,7 +176,7 @@ main(void)
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = voleith_rs_epoch_sign(&sig0, &signer_state, &cfg, &params, NULL,
-                                   &path, &pub, m, m_len);
+                                   &path, &pub, m, m_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign@0 failed\n");
@@ -185,7 +184,7 @@ main(void)
     }
     printf("Sign@0:  %zu proof bytes in %.2f ms\n", sig0.len,
            elapsed_ms(t0, t1));
-    int v0 = voleith_rs_verify(&sig0, &cfg, &params, &pub, m, m_len);
+    int v0 = voleith_rs_verify(&sig0, &cfg, &params, &pub, m, m_len, NULL);
     printf("Verify:  %s\n", v0 == 0 ? "PASS" : "FAIL");
     ok = ok && v0 == 0;
 
@@ -198,7 +197,7 @@ main(void)
     voleith_rs_sig_t sig5 = {NULL, 0};
     clock_gettime(CLOCK_MONOTONIC, &t0);
     rc = voleith_rs_epoch_sign(&sig5, &signer_state, &cfg, &params, NULL, &path,
-                               &pub, m, m_len);
+                               &pub, m, m_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign@5 failed\n");
@@ -206,7 +205,7 @@ main(void)
     }
     printf("\nSign@5:  %zu proof bytes in %.2f ms (state advanced to t=5)\n",
            sig5.len, elapsed_ms(t0, t1));
-    int v5 = voleith_rs_verify(&sig5, &cfg, &params, &pub, m, m_len);
+    int v5 = voleith_rs_verify(&sig5, &cfg, &params, &pub, m, m_len, NULL);
     printf("Verify:  %s\n", v5 == 0 ? "PASS" : "FAIL");
     ok = ok && v5 == 0;
 
@@ -216,7 +215,7 @@ main(void)
     pub_old.epoch = 0;
     voleith_rs_sig_t sig_old = {NULL, 0};
     rc = voleith_rs_epoch_sign(&sig_old, &signer_state, &cfg, &params, NULL,
-                               &path, &pub_old, m, m_len);
+                               &path, &pub_old, m, m_len, NULL, NULL);
     printf("\nForward: signing retired epoch 0 (state at t=5) -> %s "
            "(expected REFUSE)\n",
            rc == -1 ? "REFUSE (key erased)" : "produced a proof?!");

@@ -2,23 +2,23 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_aes_cmac_gf8_circuit.c - Tests for the GF(2⁸) element-level AES-CMAC circuit
+ * test_aes_cmac_gf8_circuit.c - Tests for the GF(2⁸) element-level AES-CMAC
+ * circuit, norm form.  The d7 form is tested in test_aes_cmac_kdf_d7_gf8.c.
  *
  * Tests:
  *   1: AES-128-CMAC, empty message       (RFC 4493 Example 1)
  *   2: AES-128-CMAC, 16-byte message     (RFC 4493 Example 2)
  *   3: AES-128-CMAC, 40-byte message     (RFC 4493 Example 3)
  *   4: AES-128-CMAC, 64-byte message     (RFC 4493 Example 4)
- *   5: Witness count: empty (16+2×200=416)
- *   6: Witness count: 16-byte message (16+2×200=416)
- *   7: Witness count: 40-byte message (16+4×200=816)
+ *   5: Witness count: empty (16+2×160=336)
+ *   6: Witness count: 16-byte message (16+2×160=336)
+ *   7: Witness count: 40-byte message (16+4×160=656)
  *   8: AES-256-CMAC matches software reference (40-byte message)
  *   9: AES-256-CMAC matches software reference (empty message)
  *  10: AES-128-CMAC NIST CAVP vectors   (Mlen=10,20 K2 path; Mlen=32,33 K1/K2)
  *  11: AES-256-CMAC NIST CAVP vectors   (Mlen=10,15 K2 path; Mlen=16,48 K1 path)
  */
 
-#include "aes_cmac_gf8_circuit.h"
 #include "aes_cmac_norm_gf8_circuit.h"
 #include "gf8_circuit.h"
 #include "gf8_circuit_fingerprint.h"
@@ -29,22 +29,21 @@
 #include <stdint.h>
 
 /*
- * Golden fingerprints of the norm S-box AES-CMAC circuits (new twins).  Capture
- * once from a build of this commit: run the test, copy the bytes printed under
- * the matching "... norm circuit fingerprint:" line, and replace the
- * placeholder.  Until pinned, the all-zero placeholder prints the bytes and the
- * golden assert is skipped.  The pinned circuits are AES-128 / 16-byte message
- * and AES-256 / 40-byte message.
+ * Golden fingerprints of the norm S-box AES-CMAC circuits.  To re-pin: run
+ * the test, copy the bytes printed under the matching "... norm circuit
+ * fingerprint:" line, and replace the list.  An all-zero list prints the
+ * bytes and the golden assert is skipped.  The pinned circuits are AES-128 /
+ * 16-byte message and AES-256 / 40-byte message.
  */
 #ifndef AES128_CMAC_NORM_GF8_FP_GOLDEN_BYTES
 #define AES128_CMAC_NORM_GF8_FP_GOLDEN_BYTES                                   \
-    0x3e, 0xe1, 0x8f, 0x3c, 0x61, 0x2d, 0xb9, 0x26, 0x9f, 0x5a, 0xd7, 0x8d,    \
-        0x45, 0x0c, 0x4a, 0xfb
+    0xe0, 0x0f, 0xee, 0x67, 0xf1, 0x35, 0x07, 0x8d, 0x9a, 0xf8, 0x0a, 0x1f,    \
+        0x06, 0x81, 0x75, 0xa3
 #endif
 #ifndef AES256_CMAC_NORM_GF8_FP_GOLDEN_BYTES
 #define AES256_CMAC_NORM_GF8_FP_GOLDEN_BYTES                                   \
-    0x38, 0xa7, 0x4c, 0x9a, 0x21, 0x39, 0x48, 0xd6, 0xb7, 0xb0, 0x08, 0xeb,    \
-        0x38, 0x55, 0x2a, 0xb3
+    0xf3, 0x9f, 0x93, 0x43, 0x64, 0xe0, 0xc9, 0xe0, 0x76, 0x1c, 0x13, 0x15,    \
+        0x1c, 0x24, 0xbc, 0x6b
 #endif
 
 static int test_count = 0;
@@ -125,7 +124,8 @@ cmac_ref(const uint8_t *key, int key_bits, const uint8_t *msg, size_t msg_bytes,
  * ================================================================ */
 
 /*
- * Build and evaluate an aes_cmac_gf8_circuit, returning the 16-byte tag.
+ * Build and evaluate a voleith_aes_cmac_norm_gf8_circuit, returning the
+ * 16-byte tag.
  *
  * key bytes are witness wires; message bytes are instance wires.
  * voleith_gf8_circuit_eval assigns witness slots in declaration order, so
@@ -139,13 +139,13 @@ eval_cmac_gf8_circuit(const uint8_t *key, size_t key_bytes, const uint8_t *msg,
     if (!c)
         return -1;
 
-    gf8_wire_id key_wires[32];
+    voleith_gf8_wire_id key_wires[32];
     for (size_t i = 0; i < key_bytes; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *msg_wires = NULL;
+    voleith_gf8_wire_id *msg_wires = NULL;
     if (msg_bytes > 0) {
-        msg_wires = calloc(msg_bytes, sizeof(gf8_wire_id));
+        msg_wires = calloc(msg_bytes, sizeof(voleith_gf8_wire_id));
         if (!msg_wires) {
             voleith_gf8_circuit_free(c);
             return -1;
@@ -154,9 +154,9 @@ eval_cmac_gf8_circuit(const uint8_t *key, size_t key_bytes, const uint8_t *msg,
             msg_wires[i] = voleith_gf8_add_instance(c);
     }
 
-    gf8_wire_id tag_wires[16];
-    aes_cmac_gf8_circuit(c, key_wires, key_bytes, msg_wires, msg_bytes,
-                         tag_wires);
+    voleith_gf8_wire_id tag_wires[16];
+    voleith_aes_cmac_norm_gf8_circuit(c, key_wires, key_bytes, msg_wires,
+                                      msg_bytes, tag_wires);
 
     size_t n_wires = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n_wires, 1);
@@ -166,7 +166,8 @@ eval_cmac_gf8_circuit(const uint8_t *key, size_t key_bytes, const uint8_t *msg,
         return -1;
     }
 
-    size_t w_bytes = aes_cmac_gf8_witness_bytes(key_bytes, msg_bytes);
+    size_t w_bytes =
+        voleith_aes_cmac_norm_gf8_witness_bytes(key_bytes, msg_bytes);
     uint8_t *witness = calloc(w_bytes, 1);
     if (!witness) {
         free(vals);
@@ -175,7 +176,8 @@ eval_cmac_gf8_circuit(const uint8_t *key, size_t key_bytes, const uint8_t *msg,
         return -1;
     }
 
-    aes_cmac_gf8_build_witness(key, key_bytes, msg, msg_bytes, witness, NULL);
+    voleith_aes_cmac_norm_gf8_build_witness(key, key_bytes, msg, msg_bytes,
+                                            witness, NULL);
 
     int ok =
         voleith_gf8_circuit_eval(c, witness, msg_bytes > 0 ? msg : NULL, vals);
@@ -267,58 +269,58 @@ test_cmac_rfc4493(void)
  * Tests 5-7: Witness counts
  *
  * Witness slots = key_bytes + n_aes_calls × inv_per_call
- * where n_aes_calls = aes_cmac_gf8_n_aes_calls(message_bytes)
- * and inv_per_call = 200 (AES-128) or 276 (AES-256).
+ * where n_aes_calls = voleith_aes_cmac_norm_gf8_n_aes_calls(message_bytes)
+ * and inv_per_call = 160 (AES-128) or 220 (AES-256).
  * ================================================================ */
 
 static void
 test_witness_counts(void)
 {
-    /* Empty message: 1 subkey AES + 1 CBC AES = 2 × 200 + 16 key = 416 */
+    /* Empty message: 1 subkey AES + 1 CBC AES = 2 × 160 + 16 key = 336 */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id key[16];
+        voleith_gf8_wire_id key[16];
         for (int i = 0; i < 16; i++)
             key[i] = voleith_gf8_add_witness(c);
-        gf8_wire_id tag[16];
-        aes_cmac_gf8_circuit(c, key, 16, NULL, 0, tag);
+        voleith_gf8_wire_id tag[16];
+        voleith_aes_cmac_norm_gf8_circuit(c, key, 16, NULL, 0, tag);
         size_t got = voleith_gf8_circuit_witness_count(c);
-        check("AES-128-CMAC GF8 witness count (empty): 16+2×200=416",
-              got == 416);
+        check("AES-128-CMAC GF8 witness count (empty): 16+2×160=336",
+              got == 336);
         voleith_gf8_circuit_free(c);
     }
 
-    /* 16-byte message: 1 subkey AES + 1 CBC AES = 2 × 200 + 16 = 416 */
+    /* 16-byte message: 1 subkey AES + 1 CBC AES = 2 × 160 + 16 = 336 */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id key[16];
+        voleith_gf8_wire_id key[16];
         for (int i = 0; i < 16; i++)
             key[i] = voleith_gf8_add_witness(c);
-        gf8_wire_id msg[16];
+        voleith_gf8_wire_id msg[16];
         for (int i = 0; i < 16; i++)
             msg[i] = voleith_gf8_add_instance(c);
-        gf8_wire_id tag[16];
-        aes_cmac_gf8_circuit(c, key, 16, msg, 16, tag);
+        voleith_gf8_wire_id tag[16];
+        voleith_aes_cmac_norm_gf8_circuit(c, key, 16, msg, 16, tag);
         size_t got = voleith_gf8_circuit_witness_count(c);
-        check("AES-128-CMAC GF8 witness count (1 block): 16+2×200=416",
-              got == 416);
+        check("AES-128-CMAC GF8 witness count (1 block): 16+2×160=336",
+              got == 336);
         voleith_gf8_circuit_free(c);
     }
 
-    /* 40-byte message: 1 subkey + 3 CBC = 4 AES calls → 16+4×200=816 */
+    /* 40-byte message: 1 subkey + 3 CBC = 4 AES calls → 16+4×160=656 */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id key[16];
+        voleith_gf8_wire_id key[16];
         for (int i = 0; i < 16; i++)
             key[i] = voleith_gf8_add_witness(c);
-        gf8_wire_id msg[40];
+        voleith_gf8_wire_id msg[40];
         for (int i = 0; i < 40; i++)
             msg[i] = voleith_gf8_add_instance(c);
-        gf8_wire_id tag[16];
-        aes_cmac_gf8_circuit(c, key, 16, msg, 40, tag);
+        voleith_gf8_wire_id tag[16];
+        voleith_aes_cmac_norm_gf8_circuit(c, key, 16, msg, 40, tag);
         size_t got = voleith_gf8_circuit_witness_count(c);
-        check("AES-128-CMAC GF8 witness count (40 bytes): 16+4×200=816",
-              got == 816);
+        check("AES-128-CMAC GF8 witness count (40 bytes): 16+4×160=656",
+              got == 656);
         voleith_gf8_circuit_free(c);
     }
 }
@@ -515,70 +517,26 @@ test_cmac_cavp_aes256(void)
 }
 
 /* ================================================================
- * Norm S-box AES-CMAC twin: same tag (RFC 4493 / CAVP), smaller witness.
+ * Witness-size formula, degree and fingerprint pins.
  * ================================================================ */
-
-/* Build + evaluate an aes_cmac_norm_gf8_circuit, returning the 16-byte tag. */
-static int
-eval_cmac_norm_gf8_circuit(const uint8_t *key, size_t key_bytes,
-                           const uint8_t *msg, size_t msg_bytes,
-                           uint8_t result[16])
-{
-    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    if (!c)
-        return -1;
-
-    gf8_wire_id key_wires[32];
-    for (size_t i = 0; i < key_bytes; i++)
-        key_wires[i] = voleith_gf8_add_witness(c);
-
-    gf8_wire_id *msg_wires = NULL;
-    if (msg_bytes > 0) {
-        msg_wires = calloc(msg_bytes, sizeof(gf8_wire_id));
-        for (size_t i = 0; i < msg_bytes; i++)
-            msg_wires[i] = voleith_gf8_add_instance(c);
-    }
-
-    gf8_wire_id tag_wires[16];
-    aes_cmac_norm_gf8_circuit(c, key_wires, key_bytes, msg_wires, msg_bytes,
-                              tag_wires);
-
-    size_t n_wires = voleith_gf8_circuit_wire_count(c);
-    uint8_t *vals = calloc(n_wires, 1);
-    size_t w_bytes = aes_cmac_norm_gf8_witness_bytes(key_bytes, msg_bytes);
-    uint8_t *witness = calloc(w_bytes, 1);
-    aes_cmac_norm_gf8_build_witness(key, key_bytes, msg, msg_bytes, witness,
-                                    NULL);
-
-    int ok =
-        voleith_gf8_circuit_eval(c, witness, msg_bytes > 0 ? msg : NULL, vals);
-    for (int i = 0; i < 16; i++)
-        result[i] = vals[tag_wires[i]];
-
-    free(witness);
-    free(vals);
-    free(msg_wires);
-    voleith_gf8_circuit_free(c);
-    return ok;
-}
 
 static void
 check_norm_fp(const char *name, const uint8_t *key, size_t key_bytes,
               size_t msg_bytes, const uint8_t golden[16])
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key_wires[32];
+    voleith_gf8_wire_id key_wires[32];
     for (size_t i = 0; i < key_bytes; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
-    gf8_wire_id *msg_wires = NULL;
+    voleith_gf8_wire_id *msg_wires = NULL;
     if (msg_bytes > 0) {
-        msg_wires = calloc(msg_bytes, sizeof(gf8_wire_id));
+        msg_wires = calloc(msg_bytes, sizeof(voleith_gf8_wire_id));
         for (size_t i = 0; i < msg_bytes; i++)
             msg_wires[i] = voleith_gf8_add_instance(c);
     }
-    gf8_wire_id tag_wires[16];
-    aes_cmac_norm_gf8_circuit(c, key_wires, key_bytes, msg_wires, msg_bytes,
-                              tag_wires);
+    voleith_gf8_wire_id tag_wires[16];
+    voleith_aes_cmac_norm_gf8_circuit(c, key_wires, key_bytes, msg_wires,
+                                      msg_bytes, tag_wires);
 
     uint8_t fp[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES];
     uint8_t zero[16] = {0};
@@ -628,35 +586,30 @@ test_cmac_norm(void)
                                     0x9d, 0x92, 0xfc, 0x49, 0x74, 0x17,
                                     0x79, 0x36, 0x3c, 0xfe};
     uint8_t r[16];
-    eval_cmac_norm_gf8_circuit(K128, 16, NULL, 0, r);
+    eval_cmac_gf8_circuit(K128, 16, NULL, 0, r);
     check("AES-128-CMAC norm empty == RFC 4493 Ex.1", memcmp(r, EX1, 16) == 0);
-    eval_cmac_norm_gf8_circuit(K128, 16, M64, 40, r);
+    eval_cmac_gf8_circuit(K128, 16, M64, 40, r);
     check("AES-128-CMAC norm 40B (K2) == RFC 4493 Ex.3",
           memcmp(r, EX3, 16) == 0);
-    eval_cmac_norm_gf8_circuit(K128, 16, M64, 64, r);
+    eval_cmac_gf8_circuit(K128, 16, M64, 64, r);
     check("AES-128-CMAC norm 64B (K1) == RFC 4493 Ex.4",
           memcmp(r, EX4, 16) == 0);
 
-    /* AES-256: norm tag == software reference and == frozen circuit. */
+    /* AES-256: norm tag == software reference. */
     {
-        uint8_t ref[16], frozen[16];
+        uint8_t ref[16];
         cmac_ref(K256, 256, M64, 40, ref);
-        eval_cmac_gf8_circuit(K256, 32, M64, 40, frozen);
-        eval_cmac_norm_gf8_circuit(K256, 32, M64, 40, r);
+        eval_cmac_gf8_circuit(K256, 32, M64, 40, r);
         check("AES-256-CMAC norm 40B == software reference",
               memcmp(r, ref, 16) == 0);
-        check("AES-256-CMAC norm 40B == frozen circuit",
-              memcmp(r, frozen, 16) == 0);
         cmac_ref(K256, 256, NULL, 0, ref);
-        eval_cmac_norm_gf8_circuit(K256, 32, NULL, 0, r);
+        eval_cmac_gf8_circuit(K256, 32, NULL, 0, r);
         check("AES-256-CMAC norm empty == software reference",
               memcmp(r, ref, 16) == 0);
     }
 
-    /* Witness sizes: exact formula, matches qs_ell, smaller than frozen, zero
-     * mul gates, qs_degree 2.  Per-call inv is 160 (AES-128) / 220 (AES-256)
-     * vs frozen 200 / 276 (key schedule stays frozen 8-bit, so only the
-     * encryption S-boxes shrink; not a clean 75% of the whole call). */
+    /* Witness sizes: exact formula, matches qs_ell, zero mul gates,
+     * qs_degree 2.  Per-call inv is 160 (AES-128) / 220 (AES-256). */
     {
         int fail = 0;
         struct {
@@ -664,22 +617,23 @@ test_cmac_norm(void)
         } cases[] = {{16, 0}, {16, 40}, {16, 64}, {32, 0}, {32, 40}};
         for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
             size_t kb = cases[i].kb, mb = cases[i].mb;
-            size_t wn = aes_cmac_norm_gf8_witness_bytes(kb, mb);
-            size_t wf = aes_cmac_gf8_witness_bytes(kb, mb);
+            size_t wn = voleith_aes_cmac_norm_gf8_witness_bytes(kb, mb);
             size_t inv = (kb == 16) ? 160u : 220u;
-            size_t expect = kb + aes_cmac_norm_gf8_n_aes_calls(mb) * inv;
+            size_t expect =
+                kb + voleith_aes_cmac_norm_gf8_n_aes_calls(mb) * inv;
 
             voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-            gf8_wire_id kw[32];
+            voleith_gf8_wire_id kw[32];
             for (size_t j = 0; j < kb; j++)
                 kw[j] = voleith_gf8_add_witness(c);
-            gf8_wire_id *mw = mb ? calloc(mb, sizeof(gf8_wire_id)) : NULL;
+            voleith_gf8_wire_id *mw =
+                mb ? calloc(mb, sizeof(voleith_gf8_wire_id)) : NULL;
             for (size_t j = 0; j < mb; j++)
                 mw[j] = voleith_gf8_add_instance(c);
-            gf8_wire_id tag[16];
-            aes_cmac_norm_gf8_circuit(c, kw, kb, mw, mb, tag);
+            voleith_gf8_wire_id tag[16];
+            voleith_aes_cmac_norm_gf8_circuit(c, kw, kb, mw, mb, tag);
 
-            if (wn != expect || wn != voleith_gf8_qs_ell(c) || wn >= wf ||
+            if (wn != expect || wn != voleith_gf8_qs_ell(c) ||
                 voleith_gf8_circuit_witness_count(c) != wn ||
                 voleith_gf8_circuit_mul_count(c) != 0 ||
                 voleith_gf8_circuit_qs_degree(c) != 2)
@@ -687,8 +641,7 @@ test_cmac_norm(void)
             free(mw);
             voleith_gf8_circuit_free(c);
         }
-        check("AES-CMAC norm: witness == formula == qs_ell, < frozen, 0 mul, "
-              "deg 2",
+        check("AES-CMAC norm: witness == formula == qs_ell, 0 mul, deg 2",
               !fail);
     }
 

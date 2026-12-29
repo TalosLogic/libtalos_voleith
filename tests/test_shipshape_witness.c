@@ -18,11 +18,15 @@
  *   Grostl message = witness                   (witness = msg + invs)
  */
 
-#include "aes_cmac_gf8_circuit.h"
-#include "aes_gf8_circuit.h"
+#include "aes_cmac_d7_gf8_circuit.h"
+#include "aes_cmac_norm_gf8_circuit.h"
+#include "aes_d7_gf8_circuit.h"
+#include "aes_key_schedule_gf8_circuit.h"
+#include "aes_norm_gf8_circuit.h"
 #include "field.h"
 #include "gf8_circuit.h"
-#include "grostl_gf8_circuit.h"
+#include "grostl_d7_gf8_circuit.h"
+#include "grostl_norm_gf8_circuit.h"
 #include "shipshape.h"
 #include "shipshape_witness.h"
 
@@ -47,7 +51,7 @@ check(const char *name, int cond)
 }
 
 #define HDR                                                                    \
-    ".shipshape 1\n"                                                           \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"
 
@@ -101,30 +105,43 @@ static void
 test_aes(void)
 {
     uint8_t key[32], pt[16], ct[16];
-    uint8_t ref128[216], ref256[308];
-    uint8_t ext[32];
+    uint8_t ref[VOLEITH_AES256_NORM_GF8_WITNESS_BYTES];
 
-    /* AES-128: key witness, pt instance. */
+    /* AES-128, norm then d7: key witness, pt instance. */
     fill(key, 16, 0x11);
     fill(pt, 16, 0x80);
-    aes128_gf8_build_witness(key, pt, ref128, ct);
-    memcpy(ext, key, 16);
-    gen_eq("aes/encrypt_128",
+    voleith_aes128_norm_gf8_build_witness(key, pt, ref, ct);
+    gen_eq("aes/encrypt_128_norm",
            HDR "WITNESS -> %key : byte[16]\n"
                "INSTANCE -> %pt : byte[16]\n"
-               "stdlib/crypto/aes/encrypt_128(%key, %pt) -> %ct\n",
-           ext, 16, pt, 16, ref128, 216, VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+               "stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct\n",
+           key, 16, pt, 16, ref, VOLEITH_AES128_NORM_GF8_WITNESS_BYTES,
+           VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+    voleith_aes128_d7_gf8_build_witness(key, pt, ref, ct);
+    gen_eq("aes/encrypt_128_d7",
+           HDR "WITNESS -> %key : byte[16]\n"
+               "INSTANCE -> %pt : byte[16]\n"
+               "stdlib/crypto/aes/encrypt_128_d7(%key, %pt) -> %ct\n",
+           key, 16, pt, 16, ref, VOLEITH_AES128_D7_GF8_WITNESS_BYTES,
+           VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
 
-    /* AES-256: 32-byte key witness, pt instance. */
+    /* AES-256, norm then d7: 32-byte key witness, pt instance. */
     fill(key, 32, 0x22);
     fill(pt, 16, 0x40);
-    aes256_gf8_build_witness(key, pt, ref256, ct);
-    memcpy(ext, key, 32);
-    gen_eq("aes/encrypt_256",
+    voleith_aes256_norm_gf8_build_witness(key, pt, ref, ct);
+    gen_eq("aes/encrypt_256_norm",
            HDR "WITNESS -> %key : byte[32]\n"
                "INSTANCE -> %pt : byte[16]\n"
-               "stdlib/crypto/aes/encrypt_256(%key, %pt) -> %ct\n",
-           ext, 32, pt, 16, ref256, 308, VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+               "stdlib/crypto/aes/encrypt_256_norm(%key, %pt) -> %ct\n",
+           key, 32, pt, 16, ref, VOLEITH_AES256_NORM_GF8_WITNESS_BYTES,
+           VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+    voleith_aes256_d7_gf8_build_witness(key, pt, ref, ct);
+    gen_eq("aes/encrypt_256_d7",
+           HDR "WITNESS -> %key : byte[32]\n"
+               "INSTANCE -> %pt : byte[16]\n"
+               "stdlib/crypto/aes/encrypt_256_d7(%key, %pt) -> %ct\n",
+           key, 32, pt, 16, ref, VOLEITH_AES256_D7_GF8_WITNESS_BYTES,
+           VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
 }
 
 static void
@@ -134,33 +151,61 @@ test_cmac(void)
     uint8_t *ref;
     size_t rlen;
 
-    /* CMAC-128 over 40 bytes: key witness, message instance. */
+    /* CMAC-128 over 40 bytes, norm: key witness, message instance. */
     fill(key, 16, 0x33);
     fill(msg, 40, 0x10);
-    rlen = aes_cmac_gf8_witness_bytes(16, 40);
+    rlen = voleith_aes_cmac_norm_gf8_witness_bytes(16, 40);
     ref = malloc(rlen);
     if (ref != NULL) {
-        aes_cmac_gf8_build_witness(key, 16, msg, 40, ref, tag);
-        gen_eq("cmac/aes_128 n=40",
+        voleith_aes_cmac_norm_gf8_build_witness(key, 16, msg, 40, ref, tag);
+        gen_eq("cmac/aes_128_norm n=40",
                HDR "WITNESS -> %key : byte[16]\n"
                    "INSTANCE -> %msg : byte[40]\n"
-                   "stdlib/crypto/cmac/aes_128(%key, %msg) -> %tag\n",
+                   "stdlib/crypto/cmac/aes_128_norm(%key, %msg) -> %tag\n",
                key, 16, msg, 40, ref, rlen,
                VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
         free(ref);
     }
 
-    /* CMAC-256 over 16 bytes (single block): 32-byte key witness. */
-    fill(key, 32, 0x44);
-    fill(msg, 16, 0x20);
-    rlen = aes_cmac_gf8_witness_bytes(32, 16);
+    /* The same, d7. */
+    rlen = voleith_aes_cmac_d7_gf8_witness_bytes(16, 40);
     ref = malloc(rlen);
     if (ref != NULL) {
-        aes_cmac_gf8_build_witness(key, 32, msg, 16, ref, tag);
-        gen_eq("cmac/aes_256 n=16",
+        voleith_aes_cmac_d7_gf8_build_witness(key, 16, msg, 40, ref, tag);
+        gen_eq("cmac/aes_128_d7 n=40",
+               HDR "WITNESS -> %key : byte[16]\n"
+                   "INSTANCE -> %msg : byte[40]\n"
+                   "stdlib/crypto/cmac/aes_128_d7(%key, %msg) -> %tag\n",
+               key, 16, msg, 40, ref, rlen,
+               VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+        free(ref);
+    }
+
+    /* CMAC-256 over 16 bytes (single block), norm: 32-byte key witness. */
+    fill(key, 32, 0x44);
+    fill(msg, 16, 0x20);
+    rlen = voleith_aes_cmac_norm_gf8_witness_bytes(32, 16);
+    ref = malloc(rlen);
+    if (ref != NULL) {
+        voleith_aes_cmac_norm_gf8_build_witness(key, 32, msg, 16, ref, tag);
+        gen_eq("cmac/aes_256_norm n=16",
                HDR "WITNESS -> %key : byte[32]\n"
                    "INSTANCE -> %msg : byte[16]\n"
-                   "stdlib/crypto/cmac/aes_256(%key, %msg) -> %tag\n",
+                   "stdlib/crypto/cmac/aes_256_norm(%key, %msg) -> %tag\n",
+               key, 32, msg, 16, ref, rlen,
+               VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+        free(ref);
+    }
+
+    /* The same, d7. */
+    rlen = voleith_aes_cmac_d7_gf8_witness_bytes(32, 16);
+    ref = malloc(rlen);
+    if (ref != NULL) {
+        voleith_aes_cmac_d7_gf8_build_witness(key, 32, msg, 16, ref, tag);
+        gen_eq("cmac/aes_256_d7 n=16",
+               HDR "WITNESS -> %key : byte[32]\n"
+                   "INSTANCE -> %msg : byte[16]\n"
+                   "stdlib/crypto/cmac/aes_256_d7(%key, %msg) -> %tag\n",
                key, 32, msg, 16, ref, rlen,
                VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
         free(ref);
@@ -174,29 +219,55 @@ test_grostl(void)
     uint8_t *ref;
     size_t rlen;
 
-    /* Grostl-256 over 55 bytes: message is witness. */
+    /* Grostl-256 over 55 bytes, norm: message is witness. */
     fill(msg, 55, 0x55);
-    rlen = grostl256_gf8_witness_bytes(55);
+    rlen = voleith_grostl256_norm_gf8_witness_bytes(55);
     ref = malloc(rlen);
     if (ref != NULL) {
-        grostl256_gf8_build_witness(msg, 55, ref);
-        gen_eq("grostl/hash_256 n=55",
+        voleith_grostl256_norm_gf8_build_witness(msg, 55, ref);
+        gen_eq("grostl/hash_256_norm n=55",
                HDR "WITNESS -> %msg : byte[55]\n"
-                   "stdlib/crypto/grostl/hash_256(%msg) -> %h\n",
+                   "stdlib/crypto/grostl/hash_256_norm(%msg) -> %h\n",
                msg, 55, NULL, 0, ref, rlen,
                VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
         free(ref);
     }
 
-    /* Grostl-512 over 120 bytes. */
-    fill(msg, 120, 0x66);
-    rlen = grostl512_gf8_witness_bytes(120);
+    /* The same, d7: the generator's Grostl degree-7 round-pair case. */
+    rlen = voleith_grostl256_d7_gf8_witness_bytes(55);
     ref = malloc(rlen);
     if (ref != NULL) {
-        grostl512_gf8_build_witness(msg, 120, ref);
-        gen_eq("grostl/hash_512 n=120",
+        voleith_grostl256_d7_gf8_build_witness(msg, 55, ref);
+        gen_eq("grostl/hash_256_d7 n=55",
+               HDR "WITNESS -> %msg : byte[55]\n"
+                   "stdlib/crypto/grostl/hash_256_d7(%msg) -> %h\n",
+               msg, 55, NULL, 0, ref, rlen,
+               VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+        free(ref);
+    }
+
+    /* Grostl-512 over 120 bytes, norm. */
+    fill(msg, 120, 0x66);
+    rlen = voleith_grostl512_norm_gf8_witness_bytes(120);
+    ref = malloc(rlen);
+    if (ref != NULL) {
+        voleith_grostl512_norm_gf8_build_witness(msg, 120, ref);
+        gen_eq("grostl/hash_512_norm n=120",
                HDR "WITNESS -> %msg : byte[120]\n"
-                   "stdlib/crypto/grostl/hash_512(%msg) -> %h\n",
+                   "stdlib/crypto/grostl/hash_512_norm(%msg) -> %h\n",
+               msg, 120, NULL, 0, ref, rlen,
+               VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
+        free(ref);
+    }
+
+    /* The same, d7. */
+    rlen = voleith_grostl512_d7_gf8_witness_bytes(120);
+    ref = malloc(rlen);
+    if (ref != NULL) {
+        voleith_grostl512_d7_gf8_build_witness(msg, 120, ref);
+        gen_eq("grostl/hash_512_d7 n=120",
+               HDR "WITNESS -> %msg : byte[120]\n"
+                   "stdlib/crypto/grostl/hash_512_d7(%msg) -> %h\n",
                msg, 120, NULL, 0, ref, rlen,
                VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK);
         free(ref);

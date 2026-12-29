@@ -19,16 +19,15 @@ The library is organised into five layers, each independently testable and each 
 
 ```
 Layer 5: circuits/ + parsers/      Reusable circuit building blocks + format parsers
-  aes_circuit / aes_gf8_circuit         AES-128 and AES-256 encryption
-  grostl_gf8_circuit                    Grøstl-256 / Grøstl-512 hash
-  hirose_gf8_circuit                    Hirose-AES-256 DBL iteration
-  aes_cmac_circuit / gf8 variant        AES-CMAC (RFC 4493)
-  kdf_ctr_cmac_circuit / gf8 variant    NIST SP 800-108 KDF-CTR(AES-CMAC)
-  merkle_circuit / merkle_gf8_circuit   Merkle path verification (AES-DM / CMAC)
-  merkle_grostl_gf8_circuit             Wide-node Grøstl Merkle path
-  indexed_merkle_circuit / gf8 variant  Indexed Merkle non-membership
+  aes_circuit / aes_{norm,d7}_gf8_circuit   AES-128 and AES-256 encryption
+  aes_key_schedule_gf8_circuit          AES S-box and key schedule over GF(2^8)
+  grostl_{norm,d7}_gf8_circuit          Grøstl-256 / Grøstl-512 hash
+  aes_cmac_circuit / gf8 norm, d7       AES-CMAC (RFC 4493)
+  kdf_ctr_cmac_circuit / gf8 norm, d7   NIST SP 800-108 KDF-CTR(AES-CMAC)
+  merkle_bit_vt_circuit                 Bit-level vt-driven Merkle path (SHAKE / SHA-3)
+  indexed_merkle_bit_vt_circuit         Bit-level vt-driven indexed non-member
   node_hash_vt                          Hash-agnostic node-hash interface (vt)
-  node_hash_{aes,grostl,hirose}_gf8     Per-family vt instances
+  node_hash_{aes,grostl,hirose}_{norm,d7}_gf8   Per-family vt instances
   merkle_vt_gf8_circuit                 Generic vt-driven Merkle path
   indexed_merkle_vt_gf8_circuit         Generic vt-driven indexed non-member
   bristol (parsers/)                    Bristol Fashion boolean-circuit parser
@@ -77,11 +76,11 @@ The circuit-builder building blocks in Layer 5 are pure wire-graph construction:
 
 ```c
 voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-gf8_wire_id key[16]  = { ... witness ... };
-gf8_wire_id pt[16]   = { ... instance ... };
-gf8_wire_id ct[16];
-aes128_gf8_circuit(c, key, pt, ct);                        /* Layer 5 building block */
-aes_cmac_gf8_circuit(c, key_K2, /* params */, tag_out);    /* Layer 5 building block */
+voleith_gf8_wire_id key[16]  = { ... witness ... };
+voleith_gf8_wire_id pt[16]   = { ... instance ... };
+voleith_gf8_wire_id ct[16];
+voleith_aes128_norm_gf8_circuit(c, key, pt, ct);                        /* Layer 5 building block */
+voleith_aes_cmac_norm_gf8_circuit(c, key_K2, /* params */, tag_out);    /* Layer 5 building block */
 voleith_gf8_assert_equal(c, ct[0], some_other_wire);       /* Layer 4 circuit API */
 voleith_gf8_prove(&proof, params, c, witness, instance, ...);
 ```
@@ -99,7 +98,7 @@ Each wire carries one bit. XOR and NOT gates are free (linear in the VOLE correl
 - Direct ports of any Boolean circuit description.
 - Statements where the proof's per-bit auditing structure is a feature.
 
-The AES-128 circuit in this variant has 7,200 AND gates (200 S-boxes × 36 AND gates per Canright tower-field S-box).
+The AES-128 circuit in this variant has 6,400 AND gates (200 S-boxes × 32 AND gates per Boyar-Peralta S-box).
 
 ### GF(2^8): compact for byte-oriented circuits
 
@@ -130,10 +129,10 @@ The circuit definition API (`proof/circuit.h` for bit-level, `proof/gf8_circuit.
 ### Wire declarations
 
 ```c
-wire_id  voleith_circuit_add_witness(c);     /* private input */
-wire_id  voleith_circuit_add_instance(c);    /* public input */
-wire_id  voleith_circuit_add_internal(c);    /* intermediate */
-wire_id  voleith_circuit_add_const(c, bit);  /* compile-time constant */
+voleith_wire_id  voleith_circuit_add_witness(c);     /* private input */
+voleith_wire_id  voleith_circuit_add_instance(c);    /* public input */
+voleith_wire_id  voleith_circuit_add_internal(c);    /* intermediate */
+voleith_wire_id  voleith_circuit_add_const(c, bit);  /* compile-time constant */
 ```
 
 Witness wires are private to the prover; instance wires are part of the verifier's input. Constants are resolved at circuit-build time and have zero proof cost.
@@ -141,17 +140,17 @@ Witness wires are private to the prover; instance wires are part of the verifier
 ### Gate construction
 
 ```c
-wire_id voleith_circuit_add_xor(c, a, b);    /* free */
-wire_id voleith_circuit_add_and(c, a, b);    /* 1 AND slot */
-wire_id voleith_circuit_add_not(c, a);       /* free */
+voleith_wire_id voleith_circuit_add_xor(c, a, b);    /* free */
+voleith_wire_id voleith_circuit_add_and(c, a, b);    /* 1 AND slot */
+voleith_wire_id voleith_circuit_add_not(c, a);       /* free */
 
-gf8_wire_id voleith_gf8_add_xor(c, a, b);                         /* free */
-gf8_wire_id voleith_gf8_add_linear_map(c, in[8], coeffs[8]);      /* free */
-gf8_wire_id voleith_gf8_add_square(c, a);                         /* free */
-gf8_wire_id voleith_gf8_add_mul(c, a, b);                         /* 1 mul slot */
+voleith_gf8_wire_id voleith_gf8_add_xor(c, a, b);                         /* free */
+voleith_gf8_wire_id voleith_gf8_add_linear_map(c, in[8], coeffs[8]);      /* free */
+voleith_gf8_wire_id voleith_gf8_add_square(c, a);                         /* free */
+voleith_gf8_wire_id voleith_gf8_add_mul(c, a, b);                         /* 1 mul slot */
 ```
 
-The asymmetry between free and costly gates is the central economic fact of QuickSilver. The library's circuit-builder building blocks (AES, CMAC, KDF, Merkle) are designed to minimise costly gates: AES S-boxes use Canright tower-field decomposition specifically because it lets all field-multiply work go through one inversion witness and free linear maps; CMAC subkey derivation uses a free shift-XOR; the half-tree GGM optimisation (future work) recovers nearly half the GGM PRG calls into the free side of the VOLE correlation.
+The asymmetry between free and costly gates is the central economic fact of QuickSilver. The library's circuit-builder building blocks (AES, CMAC, KDF, Merkle) are designed to minimise costly gates: the bit-level AES S-box is the Boyar-Peralta circuit, with 32 AND gates and everything else XOR / NOT; the GF(2^8) S-boxes put the field-multiply work in one committed inverse and free linear maps; CMAC subkey derivation uses a free shift-XOR; the half-tree GGM optimisation (future work) recovers nearly half the GGM PRG calls into the free side of the VOLE correlation.
 
 ### Constraints
 
@@ -178,7 +177,41 @@ An AND gate / `assert_product` is a degree-2 constraint: QuickSilver opens three
 
 `d` is a *derived per-circuit* property: the prover and verifier each compute it as the maximum constraint degree in the circuit (`voleith_*_circuit_qs_degree`), and it is never transmitted. A circuit whose constraints are all degree 2 keeps `d = 2` and produces a proof byte-identical to the pre-generalization format, so the degree-2 path (AES, CMAC, KDF, Merkle, every shipped ring-signature module except the opener) is unchanged. The value is bounded at compile time by `VOLEITH_QS_D_MAX` (32), which sizes the fixed coefficient storage; it is a storage ceiling, not a wire-format constant.
 
-The only shipped consumer above degree 2 is the designated-opener syndrome gadget: it opens at `idx_bits + 1` (the index-bit width, raised one by the strict-ascending less-than chain), which is 16 to 18 across the four shipped parameter sets (the less-than and syndrome constructions are in [`docs/CIRCUIT_DESIGN.md`](CIRCUIT_DESIGN.md), the V5 protocol in [`docs/RING_SIGNATURES_DESIGN.md`](RING_SIGNATURES_DESIGN.md), and the opener tag and KEM byte contract in the companion libtalos_syndrome, its `docs/DESIGN.md` §6). Soundness degrades only logarithmically in `d`: the opening-check error is `d / 2^lambda` (about 4 bits of the 2^-lambda margin at these degrees), while the batched-constraint term `~C / 2^lambda` dominates (the syndrome relation appends about `p` constraints, `log2(p) ~= 13.7`). The overall QuickSilver soundness error stays in the `~(C + d) / 2^lambda` class the library already accepts for its largest circuits (about 2^-114 at lambda128, 2^-242 at lambda256), so it is the constraint count, not the opening degree, that sets the margin. The shipped opener degrees (16 to 18) sit well below the `VOLEITH_QS_D_MAX` ceiling of 32.
+The only shipped consumer above degree 2 is the designated-opener syndrome gadget: it opens at `idx_bits + 1` (the index-bit width, raised one by the strict-ascending less-than chain), which is 16 to 18 across the four shipped parameter sets (the less-than and syndrome constructions are in [`docs/CIRCUIT_DESIGN.md`](CIRCUIT_DESIGN.md), the V5 protocol in [`docs/RING_SIGNATURES_DESIGN.md`](RING_SIGNATURES_DESIGN.md), and the opener tag and KEM byte contract in the companion libtalos_syndrome, its `docs/DESIGN.md` §6). The degree-check error is `d / 2^lambda` (about 4 bits at these degrees). The larger term of the opener is not the degree but the weight key of its collapsed syndrome check, `(p - 1) / 2^lambda`, 2^-114.3 to 2^-115.1 on the lambda128 sets and 2^-240.6 to 2^-241.4 on the lambda256 sets; see "Soundness error of constructions that are not in FAEST" below. The shipped opener degrees (16 to 18) sit well below the `VOLEITH_QS_D_MAX` ceiling of 32.
+
+### Soundness error of constructions that are not in FAEST
+
+Both specifications bound a proof of any constraint system by two terms after the VOLE consistency check:
+
+| Step | FAEST v2.0 | FAEST v3.0 |
+|---|---|---|
+| Constraint hash (ZKHash) | Lemma 4.11: `2^-lambda (1 + 2^-38)`, stated for at most 2^13 hashed elements | Lemma 4.7: the same, stated for `C' <= 2^13`, `C'` = constraints + 1 |
+| Degree check | Lemma 6.3: `d / 2^lambda` | Lemma 7.3: `d / abs(S)` |
+
+A construction of this library adds an error of its own only if it adds randomness of its own. One does:
+
+| Construction | Relation | Degree | Added error | Basis |
+|---|---|---|---|---|
+| Less-than polynomial (`voleith_gf8_assert_lt`, the GF(2) high-degree entry) | top coefficient of `G` is `[a >= b]` | `w + 1` | none: an exact identity | this library's argument ([`docs/CIRCUIT_DESIGN.md`](CIRCUIT_DESIGN.md)); every pair of every covered width is tested |
+| Collapsed syndrome check | `sum_j sigma^j (synd_j + s_j) = 0`, `sigma` a hash of `chall_2` under its own domain byte | `idx_bits` | `(p - 1) / 2^lambda` over `sigma` | this library's; not in FAEST |
+| Keccak round match | `Round^4(st_g) = Round^-2(st_(g+1))`, 1,600 constraints per segment | 16 | none | this library's arithmetization of an exact identity; FIPS 202 vectors through the circuit |
+| Norm round pair (v2) | `c a^2 a^16 = a` and the pair reset | 3 | none | FAEST v2.0 section 6; every pair's intermediate state is committed here, the last included |
+| Degree-7 round pair (v3) | FAEST v3.0 Fig. 7.13 / 7.17 | 7 | none | FAEST v3.0; the Grøstl form applies the same S-box relation |
+| RLNC rank certificate | `C Cinv = I_m` | 2 | none | linear algebra |
+| Ring-signature composition | conjunction of the modules over shared wires, one circuit, one proof | the largest module's | none | this library's; modules are bound by sharing wires |
+
+The weight-key term, per opener set:
+
+| Set | `p` | Check degree | `(p - 1) / 2^lambda` |
+|---|---|---|---|
+| 128_2 | 13,613 | 16 | 2^-114.3 |
+| 128_5 | 7,829 | 17 | 2^-115.1 |
+| 256_2 | 43,451 | 18 | 2^-240.6 |
+| 256_5 | 24,733 | 18 | 2^-241.4 |
+
+It bounds the chance that a committed support whose syndrome is not `s` passes the collapsed check; it applies to signatures with the opener and to nothing else.
+
+**Constraint hash above 2^13 elements.** The lemmas state their bound for at most 2^13 hashed elements. This library's circuits hash more: a v2 ring signature about 2^12, a v3 circuit at least its committed length (one bit-ness constraint per committed bit), up to about 2^18 at the v3 length limit. The proof of Lemma 4.7 composes an outer `2^-lambda` hash with an inner one of error at most `(C')^2 / 2^(lambda + 64)`, which gives `2^-lambda (1 + (C')^2 / 2^64)` for any `C'`: a factor of `1 + 2^-28` at `C' = 2^18` and of 2 at `C' = 2^32`. That figure follows from the specification's proof and is not a statement the specification makes. The library does not limit `C'`.
 
 ### FAEST norm S-box arithmetization
 
@@ -213,7 +246,7 @@ by the Δ-evaluation, so the proof opens only `a₀/a₁/a₂` through the exist
 degree-generic QS layer with no `VOLEITH_QS_D_MAX` bump, and adds no mask block:
 the ~25% slot saving comes with no widening of the opening.
 
-**`GF8_CONSTRAINT_PRODUCT3`.** The three-way product is a new QuickSilver
+**`VOLEITH_GF8_CONSTRAINT_PRODUCT3`.** The three-way product is a new QuickSilver
 constraint kind (`proof/gf8_circuit.h`), the degree-3 sibling of the degree-2
 `assert_product` above: `a·b·c = d` with a fourth wire operand `d` and target
 parking. The builder emits three folded coefficient streams into `zk_hash_3` and
@@ -288,9 +321,9 @@ Bristol outputs are bare wires; the format has no `assert_zero` / `assert_equal`
 ```c
 typedef struct {
     voleith_circuit_t *circuit;        /* parser-built, caller frees */
-    wire_id  *input_wires;             /* flattened, file order */
+    voleith_wire_id  *input_wires;             /* flattened, file order */
     size_t    n_input_wires;
-    wire_id  *output_wires;            /* flattened, file order */
+    voleith_wire_id  *output_wires;            /* flattened, file order */
     size_t    n_output_wires;
     size_t   *input_value_sizes;       /* bit-counts per input value */
     size_t    n_input_values;
@@ -305,7 +338,9 @@ typedef struct {
 
 ### Algorithm and validation
 
-The parser is single-pass. A flat `wire_id` array of size `n_wires` maps each dense Bristol wire id to the circuit wire id returned by the builder (no hash table needed). Inputs are allocated from the header; each gate line then looks up its input mappings, dispatches to the builder, and records the output mapping. Bristol Fashion files are topologically ordered by construction, so the parser does **not** sort: it instead enforces the format's invariants and rejects any file that violates them. For every gate it checks that each input wire id is strictly less than the output wire id (topological order), that no input wire is used before it is defined, and that no output wire id is reassigned (no SSA violation). After the gate loop it confirms that exactly `n_wires` entries were populated. The error codes (`VOLEITH_BRISTOL_ERR_IO`, `_HEADER`, `_ROLE_MISMATCH`, `_GATE_SYNTAX`, `_UNKNOWN_GATE`, `_WIRE_ORDER`, `_WIRE_REDEF`, `_WIRE_COUNT`, `_ALLOC`, `_OLD_FORMAT`) each have a single well-defined cause; there are no assertions and every error path propagates a code.
+The parser is single-pass. A flat `voleith_wire_id` array of size `n_wires` maps each dense Bristol wire id to the circuit wire id returned by the builder (no hash table needed). Inputs are allocated from the header; each gate line then looks up its input mappings, dispatches to the builder, and records the output mapping. Bristol Fashion files are topologically ordered by construction, so the parser does **not** sort: it instead enforces the format's invariants and rejects any file that violates them. For every gate it checks that each input wire id is in range and was defined by the header or an earlier gate line, and that no output wire id is reassigned (no SSA violation). The order is by position in the file, not by wire id: an input wire id may be larger than the output wire id, as in third-party files. After the gate loop it confirms that exactly `n_wires` entries were populated. The error codes (`VOLEITH_BRISTOL_ERR_IO`, `_HEADER`, `_ROLE_MISMATCH`, `_GATE_SYNTAX`, `_UNKNOWN_GATE`, `_WIRE_ORDER`, `_WIRE_REDEF`, `_WIRE_COUNT`, `_ALLOC`, `_OLD_FORMAT`, `_LIMIT`) each have a single well-defined cause; there are no assertions and every error path propagates a code.
+
+A Bristol file may be untrusted, and its header is three short lines of 32-bit counts. Before anything is allocated from a count the parser checks: the gate count against the bytes after the header (a gate line is at least 9 bytes); the wire count against input bits plus gate count (every wire is an input bit or the output of one gate line); the output-value count against the bytes left on its line; and the wire count against `voleith_bristol_config_t.max_wires` (0 selects `VOLEITH_BRISTOL_DEFAULT_MAX_WIRES`, 2^28; a caller may lower or raise it), which gives `VOLEITH_BRISTOL_ERR_LIMIT`. The first three refuse only files the gate loop or the final wire-count check refuses, with the same code. The limit is what bounds the declared input bits, which the length of the file does not.
 
 ### Test corpus and cross-validation
 
@@ -318,7 +353,7 @@ A small set of canonical Bristol Fashion circuits is vendored under `tests/data/
 | `neg64.txt`    | 64-bit two's-complement negation                         |
 | `mult2_64.txt` | 64×64 → 128-bit unsigned multiply                        |
 
-These give independent cross-validation of the parser against real-world circuits. The AES files in this corpus encode 128-bit blocks with reversed byte order (wire 0 carries bit 0 of the last byte), while the arithmetic circuits (`neg64`, `mult2_64`) use the plain little-endian convention (wire 0 = LSB); the test and example code account for both. Note the AES AND-gate counts differ from this library's hand-built circuits (7,200 for AES-128, 9,936 for AES-256): the Bristol circuits use the Boyar-Peralta 32-AND S-box rather than the Canright 36-AND build, and that expected ratio is itself a sanity check.
+These give independent cross-validation of the parser against real-world circuits. The AES files in this corpus encode 128-bit blocks with reversed byte order (wire 0 carries bit 0 of the last byte), while the arithmetic circuits (`neg64`, `mult2_64`) use the plain little-endian convention (wire 0 = LSB); the test and example code account for both. From 2.0.0 the library's hand-built bit-level AES circuits use a 32-AND S-box (6,400 AND gates for AES-128, 8,832 for AES-256); in 1.x they used a 36-AND S-box (7,200 and 9,936).
 
 `tests/test_bristol_parser.c` exercises: a synthetic 4-gate round-trip (XOR/AND/INV/EQW) evaluated against hand-computed outputs, a per-gate sweep, one minimal malformed buffer per error code, a role-count-mismatch rejection, AES-128 and AES-256 AND-gate-count and FIPS-197 evaluation-parity checks, the `neg64` and `mult2_64` arithmetic circuits over their little-endian convention, and a full `voleith_prove` / `voleith_verify` round-trip on the parsed AES-128 circuit. `examples/example_bristol_aes128.c` is the runnable form of that last test: it parses the vendored AES-128 circuit, marks the key as witness and the plaintext as instance, constrains each output wire to the expected FIPS-197 ciphertext bit via `add_const`, and proves/verifies under FAEST-EM-128f.
 
@@ -330,17 +365,32 @@ Writing Bristol files (no consumer is asking), `MAND` desugaring, streaming/part
 
 ## Shipshape Native GF(2^8) Circuit Format
 
-Where Bristol is an external boolean format projected onto the bit-level API, **Shipshape** (`.ship`) is a native text format for the **GF(2^8) element-level** circuit model. It is the byte-oriented counterpart to the Bristol path: `parsers/shipshape.{c,h}` reads a file or buffer and builds a `voleith_gf8_circuit_t`, `parsers/shipshape_witness.{c,h}` generates the full witness from the external input, and the result feeds `voleith_gf8_prove_v2` / `voleith_gf8_verify_v2`.
+Where Bristol is an external boolean format projected onto the bit-level API, **Shipshape** (`.ship`) is a native text format for the **GF(2^8) element-level** circuit model. It is the byte-oriented counterpart to the Bristol path: `parsers/shipshape.{c,h}` reads a file or buffer and builds a `voleith_gf8_circuit_t`, `parsers/shipshape_witness.{c,h}` generates the full witness from the external input, and the result feeds `voleith_gf8_prove` / `voleith_gf8_verify`.
 
 **The normative specification is [`docs/specs/SHIPSHAPE_SPEC.md`](specs/SHIPSHAPE_SPEC.md)**: the ISA and type system, the grammar and lexical rules, the resource bounds, the instruction reference, the witness and instance layout (§2.4), the Tier 2a registry table (§7), and the canonical fingerprint serialization all live there and are the single source of truth. This section records *why* the format exists and the design decisions behind it; it intentionally does not restate normative content, and where the two disagree the spec wins.
 
 ### Why a native format, not Bristol
 
-Bristol is pure boolean, with no witness/instance distinction and no notion of a cryptographic primitive. The GF(2^8) prover's whole advantage is that an AES S-box is one inversion witness rather than 36 AND gates, so a format that forces everything through GF(2) bits would throw that away. Shipshape is therefore element-level (one wire is one GF(2^8) byte), self-describing (a file declares its own `WITNESS` / `INSTANCE` / `CONST` wires, so no caller-supplied role array is needed), and primitive-aware (it can name AES, CMAC, and Grøstl by reference instead of open-coding them). The two parsers are deliberate siblings under `parsers/`: same structural role, different circuit model and different trust model.
+Bristol is pure boolean, with no witness/instance distinction and no notion of a cryptographic primitive. The GF(2^8) prover's whole advantage is that an AES S-box is one inversion witness rather than 32 AND gates, so a format that forces everything through GF(2) bits would throw that away. Shipshape is therefore element-level (one wire is one GF(2^8) byte), self-describing (a file declares its own `WITNESS` / `INSTANCE` / `CONST` wires, so no caller-supplied role array is needed), and primitive-aware (it can name AES, CMAC, and Grøstl by reference instead of open-coding them). The two parsers are deliberate siblings under `parsers/`: same structural role, different circuit model and different trust model.
 
 ### The pipeline: parse, generate witness, prove
 
 A Bristol caller owns witness construction; a Shipshape circuit can describe enough that the witness is *derived*, not hand-built. The split is the two-trust-level view of the witness array (spec §2.4): the **external input** is only the file-declared `WITNESS` bytes (keys, messages, tree nodes), while the **full witness array** the prover consumes also includes gadget-internal wires, in Tier 1, the `INV` inverse outputs. The generic Tier 1 evaluator in `shipshape_witness.c` walks the lowered circuit once and completes the full array, computing each internal inverse as the field inverse of its source wire. Crucially this is a generic circuit evaluator, not per-primitive code: it reproduces the hand-written `circuits/*_gf8_build_witness` output byte-for-byte for AES, CMAC, and Grøstl, which is what makes the format usable without shipping a bespoke witness builder per circuit. The fail-closed witness-backend dispatch interface and the Tier 2a fast-path (now implemented, see "Tier 2a witness dispatch" below) follow the registry rules in [`SHIPSHAPE_SPEC.md`](specs/SHIPSHAPE_SPEC.md) §2.5 and §7.
+
+### Format major 2 (2.0.0)
+
+The sections below record the design as it was reached under format major 1 and use its names (`crypto-v2`, `crypto-v3`, `.shipshape 1.1`, the frozen entries). The reasoning stands; the names do not. In 2.0.0 the format is major 2 and the registry restarts at `crypto-v1`:
+
+| Major 1 (sections below) | Major 2 (2.0.0) |
+|---|---|
+| `.shipshape 1` / `1.1`; `SCALE_INSTANCE` needs `1.1` | `.shipshape 2`; every opcode at minor 0; a major 1 file is rejected at the header. Major 2 adds `ASSERT_PRODUCT3`, `ASSERT_LT`, `MUX_INSTANCE`, `NIBBLE`, `BIT`, `ASSERT_LT_BYTES`, `ASSERT_IN_RANGE`, vector operands on `ADD`, `ASSERT_ZERO`, `ASSERT_EQUAL`, and the seven raw-circuit statements (`NORM_EMBED`, `ASSERT_D7_SBOX`, the four round-pair assertions, `ASSERT_SYNDROME`), after which every builder of `proof/gf8_circuit.h` has a statement |
+| `crypto-v1` .. `crypto-v4`, additive | one registry, `crypto-v1` |
+| 29 standalone entries (frozen, norm, d7) | 19: three helper gadgets, eight functions each as `_norm` and `_d7` |
+| 16 node-hash types (ten frozen, six norm) | 16: eight node hashes each as `_norm` and `_d7`; no CMAC type, no Merkle-Damgård Grøstl type |
+| three hash-parametric entries, secret direction | six: the three, plus `node_hash/leaf`, `node_hash/inode`, `merkle/path_from_leaf`; a public-direction path is composed from the node-hash entries |
+| fixed-leaf type: leaf width exact | leaf rule per entry: capacity, indexed record, exact (`ring_sig/v1`) |
+
+Normative text: SHIPSHAPE_SPEC (major 2), with the removed names in its §7.8. The major 1 text is `docs/specs/SHIPSHAPE_SPEC_MAJOR1.md`; the section numbers cited below (§7.5 to §7.8) are those of the major 1 text.
 
 ### Tier 2a hash-pinned crypto registry
 
@@ -350,13 +400,13 @@ The registry exists because of a soundness channel, not convenience. A wrong con
 
 **The problem crypto-v2 solves.**  Crypto-v1 left the structural constructions (Merkle path, indexed-Merkle non-membership, ring-signature membership) to `user/*` hand-wiring.  That places the security-critical structural glue (leaf/inode domain separation, the DM wrap, the MMO leaf chain, the secret-direction MUX, the `assert_lt` comparator, direction-bit booleanity) in the file author's hands.  A wrong Merkle node hash or a missing domain separation is a SILENT soundness compromise, not a parameter choice: the verifier accepts a proof of the wrong statement, with no error.  This is exactly the failure mode hash-pinning exists to prevent, and the same argument that makes the AES kernel hash-pinned Tier 2a.  Deferring these constructions to `user/*` while pinning AES primitives was logically inconsistent.
 
-**The decision.**  Promote the structural constructions to hash-pinned Tier 2a "crypto extensions" that inline the existing, reviewed C vt builders (`circuits/merkle_vt_gf8_circuit.c`, `circuits/indexed_merkle_vt_gf8_circuit.c`, `circuits/ring_sig_v1_gf8_circuit.c`) by reference, so a `.ship` file physically cannot emit a different construction.  A conformant parser substitutes the registry-canonical gate stream verbatim, and the per-entry body hash guarantees witness-backend dispatch safety on the same basis as the crypto-v1 primitives.
+**The decision.**  Promote the structural constructions to hash-pinned Tier 2a "crypto extensions" that inline the existing, reviewed C vt builders (`circuits/merkle_vt_gf8_circuit.c`, `circuits/indexed_merkle_vt_gf8_circuit.c`) by reference, so a `.ship` file physically cannot emit a different construction.  A conformant parser substitutes the registry-canonical gate stream verbatim, and the per-entry body hash guarantees witness-backend dispatch safety on the same basis as the crypto-v1 primitives.
 
 **Why hash-PARAMETRIC rather than monomorphized.**  The node-hash type is a compile-time parameter chosen by the file author from a closed, extensible set (aes_dm, aes_cmac_128, Grøstl-256, Grøstl-256-T27, Grøstl-512, Grøstl-512-T59, Hirose-fixed32, Hirose-variable, plus the fixed-input Grøstl-256-fixed and Grøstl-512-fixed added in 1.7.0; rijndael_256, whirlpool planned).  A monomorphized table would require a new entry per hash, growing the table quadratically in the (construction, hash) product and forcing downstream tooling to enumerate an ever-expanding list.  The parametric design adds one new hash type as a C vt plus one type-table entry, leaving the constructions and the Tier 1 opcode set untouched.  The Tier 1 opcode set stays closed: no new opcodes ship for crypto-v2.
 
 **Why a bracket selector for the type (not a leading named argument).**  The node-hash selector is a compile-time TYPE, not a runtime value: it determines which gate stream the parser inlines, drives a different CI-frozen body hash, and participates in the circuit fingerprint.  A bracket syntax (`path[aes_dm](...)`) makes that boundary visible at every layer (grammar, type-checker, dispatch key) while keeping the wire argument list homogeneous, so integer-length inference and constraint checking are unaffected.  A positional leading argument would be parsed as a wire, conflating type dispatch with value routing.  The normative grammar and dispatch rules are in SHIPSHAPE_SPEC §7.7.
 
-**Phase 1 scope: secret-direction constructions only.**  Crypto-v2 phase 1 ships the secret-direction variants (hidden leaf index) that enable the ring-signature and anonymous-membership use cases.  Public-direction path variants are unchanged `user/*` pattern (the path directions are public constants; there is no structural glue a registry entry could add over a well-written hand-wired subcircuit).  The immediate-constant parameter mechanism needed for `kdf/*` and direct-Hirose entries remains deferred to crypto-v2 phase 2 for the same reason those entries were deferred in crypto-v1 (spec §7.5, §7.6).
+**Phase 1 scope: secret-direction constructions only.**  Crypto-v2 phase 1 ships the secret-direction variants (hidden leaf index) that enable the ring-signature and anonymous-membership use cases.  Public-direction path variants are unchanged `user/*` pattern (the path directions are public constants; there is no structural glue a registry entry could add over a well-written hand-wired subcircuit).  The immediate-constant parameter mechanism that text deferred is the selector list of format major 2 (spec §6.5): the `kdf/*` entries use it (spec §7.2); there is still no direct-Hirose entry (spec §7.7).
 
 **Identity, dispatch, and fail-closed authentication.**  The body hash keys on (construction name, node-hash type, inferred integer params), frozen over the full type-x-param grid and CI-checked in the same harness as the crypto-v1 grid.  Witness-backend dispatch keys on the region name `stdlib/crypto/<name>[<type>]` and the registry version.  Authentication is structural: the crypto-v2 backend and the crypto-v2 body ship together, and a mismatch between backend version and parser version yields an invalid proof, never a verifier false-accept.  Dispatch is prover-side and fail-closed: a wrong backend is caught at prove time, not verify time.
 
@@ -366,7 +416,7 @@ For the normative format, grammar, entry table, and conformance requirements, se
 
 crypto-v3 is an additive stdlib-version bump that registers the norm S-box circuits (above): ten standalone entries (the norm twins of the AES / CMAC / Grøstl kernels) and six norm node-hash types (`aes_dm_norm`, `aes_cmac_128_norm`, `hirose_norm`, `hirose_fixed_32_norm`, `grostl_256_fixed_norm`, `grostl_512_fixed_norm`) usable in the §7.7 bracket selector. It is a new registry *version* rather than an in-place edit because the spec requires that of any registry change (every crypto-v1/v2 entry stays callable under crypto-v3, and a crypto-v3 file is rejected by a v1/v2-only parser); the gate is a per-entry and per-type `introduced_version`. No Tier 1 opcode is added, so the `.shipshape` format axis is untouched.
 
-The one substantive change this required outside the registry tables was teaching the generic Tier 1 witness generator to fill the norm commitments: the frozen inverse-fill path resolves only inverse witnesses (committed through a `PRODUCT` constraint), whereas a norm circuit commits packed-norm and reset-state witnesses through `PRODUCT3` and the paired-round gadget. The generator now recovers those from the gadget's already-evaluated inputs (the circuit-layer `aes_norm_gf8_solve_pair` / `grostl_norm_gf8_solve_pair`), so norm circuits are witgen-able generically and the generic-vs-native equivalence oracle still holds. Normative details in SHIPSHAPE_SPEC §7.8.
+The one substantive change this required outside the registry tables was teaching the generic Tier 1 witness generator to fill the norm commitments: the frozen inverse-fill path resolves only inverse witnesses (committed through a `PRODUCT` constraint), whereas a norm circuit commits packed-norm and reset-state witnesses through `PRODUCT3` and the paired-round gadget. The generator now recovers those from the gadget's already-evaluated inputs (the circuit-layer `voleith_aes_norm_gf8_solve_pair` / `voleith_grostl_norm_gf8_solve_pair`), so norm circuits are witgen-able generically and the generic-vs-native equivalence oracle still holds. Normative details in SHIPSHAPE_SPEC §7.8.
 
 ### Format versioning: semver on the format axis
 
@@ -388,7 +438,7 @@ The parser consumes attacker-controlled bytes (spec §2.7 trust boundary): no `a
 
 ### Non-goals (v1) and deferrals
 
-Writing `.ship` files (the format is read-only here; producers are upstream tools), streaming parsing (whole-file in-memory, bounded by `MAX_FILE_BYTES`), and a non-GF(2^8) field instance (the IR is field-parametric but only GF(2^8) is specified). The `kdf/*` and direct-Hirose registry entries remain deferred to `crypto-v2` phase 2 (spec §7.5, §7.6): their immediate-constant parameters are not expressible at a v1 call site, and applications compose them from `cmac/*` at identical cost in the meantime.
+Writing `.ship` files (the format is read-only here; producers are upstream tools), streaming parsing (whole-file in-memory, bounded by `MAX_FILE_BYTES`), and a non-GF(2^8) field instance (the IR is field-parametric but only GF(2^8) is specified). A direct-Hirose registry entry (spec §7.7): applications reach Hirose through the node-hash types. The `kdf/*` entries, deferred in format major 1 because their output length was not expressible at a call site, are in format major 2 through the selector list (spec §6.5, §7.2).
 
 ---
 
@@ -424,6 +474,8 @@ Verifier:
   voleith_gf8_verify_respond()      -> accept / reject
 ```
 
+The respond step is given `chall_1` with its length and the circuit again, and checks both. The length of `chall_1` depends on the parameter set (`voleith_chall1_bytes(params)`: `5 * lambda / 8 + 8` bytes on a v2 set, `8 * lambda / 8 + 8` on a v3 set) and any other length is refused. The context sizes every table the respond step reads and writes, so the circuit must be the one committed or reconstructed: the respond functions compare its fingerprint with the context's (the prover wrote it into the proof header at commit; the verifier checked the header at reconstruct) and refuse another circuit, including the same circuit object with gates added since. A prover context answers once.
+
 ### Why this exists
 
 Hybrid protocols frequently need to bind a VOLEitH proof to a classical credential scheme on a *shared* Fiat-Shamir transcript. Concretely, Signal's KVAC anonymous credential scheme runs an outer Schnorr-style proof over Ristretto255; integrating a VOLEitH proof of "I know an AES-CMAC key that produces this tag on a committed value" requires both proofs to derive their challenges from the same transcript, otherwise an adversary could mix-and-match commitments between the two halves.
@@ -453,16 +505,22 @@ identical in shape across the bit-level and GF(2⁸) proof systems.
 offset  size  field
 ------  ----  -----
    0     4    MAGIC          = 'T','L','O','S'
-   4     1    FORMAT_VERSION = 0x01
-   5     1    FS_KIND        VOLEITH_FS_SHAKE | VOLEITH_FS_GROSTL
-   6     1    BAVC_KIND      VOLEITH_BAVC_STANDARD | VOLEITH_BAVC_HALF_TREE
+   4     1    FORMAT_VERSION = 0x02
+   5     1    FS_KIND        = 0 (VOLEITH_FS_SHAKE)
+   6     1    BAVC_KIND      = 0 (VOLEITH_BAVC_STANDARD)
    7     1    PARAM_SET_ID   VOLEITH_PARAM_EM_* (0..5)
-   8     2    FLAGS          must be 0
-  10     6    RESERVED       must be 0
+   8     2    FLAGS          = 0
+  10     1    VOLE_KIND      VOLEITH_VOLE_V2 (0) | VOLEITH_VOLE_V3_CRT (1)
+  11     5    RESERVED       = 0
   16    16    CIRCUIT_FP     SHAKE-128 of canonical circuit bytes
   32    16    PARAMS_FP      SHAKE-128 of canonical params bytes
-  48   ...    proof body (existing c | u_tilde | d | ... | iv | ctr layout)
+  48   ...    proof body
 ```
+
+This is format version 2; `proof/proof_header.h` is the definition. Version 1
+(1.13.0 and earlier) is rejected on byte 4. The other serialized formats and
+the rules for changing any of them are in
+[`WIRE_FORMATS.md`](WIRE_FORMATS.md).
 
 The first 16 bytes are statically constrained: every legal value is known up
 front, giving the parser ~123 bits of disambiguation against random byte
@@ -474,10 +532,14 @@ own circuit and params.
 
 - **`CIRCUIT_FP`** = `SHAKE-128(canonical_circuit_bytes)` truncated to 16
   bytes. The canonical serialization writes wire kinds, operand wire-ids, and
-  constraint operands in declaration order under a versioned domain tag
-  (`voleith-circuit-cf-v1` for bit-level, `voleith-gf8-circuit-cf-v1` for the
-  GF(2⁸) variant). Reordering wires, swapping operands, or changing a
-  constant changes the fingerprint.
+  constraint operands in declaration order, then the opening degree and every
+  constraint side table (less-than, syndrome, high-degree, norm and degree-7
+  round-pair) as a tagged section, under a versioned domain tag
+  (`voleith-circuit-cf-v2` for bit-level, `voleith-gf8-circuit-cf-v2` for
+  GF(2⁸), `voleith-gf16-circuit-cf-v2` for GF(2¹⁶)). Reordering wires,
+  swapping operands, changing a constant, or changing an entry of a side
+  table changes the fingerprint. The layouts are in the
+  `proof/*circuit_fingerprint.h` headers.
 
 - **`PARAMS_FP`** = `SHAKE-128(canonical_params_bytes)` truncated to 16 bytes,
   domain tag `voleith-params-cf-v1`. Covers `lambda`, `tau`, `w_grind`,
@@ -513,33 +575,24 @@ changes.
 
 ### Verifier dispatch and identity check
 
-`voleith_verify` and `voleith_gf8_verify` dispatch statically on the leading
-48 bytes:
+Every proof starts with the 48-byte header; there is no header-less proof
+format. `voleith_verify`, `voleith_gf8_verify`, `voleith_gf16_verify` and the
+two-phase `*_verify_reconstruct` functions read the leading 48 bytes:
 
-1. If they parse as a well-formed v1 header (magic match, valid version,
-   valid enums, zero reserved/flags), the verifier runs
-   `voleith_proof_header_check_identity[_gf8]`: re-computes
-   `CIRCUIT_FP` and `PARAMS_FP` over its own circuit and params and compares
-   constant-time against the header. Mismatch returns -1 *before any
-   crypto runs*, eliminating wasted work on cross-circuit / cross-params
-   attacks.
-2. Otherwise (parse fails) the proof is treated as a pre-v1 legacy proof and
-   verified via a body-only fallback path. The fallback is gated by the
-   `VOLEITH_LEGACY_VERIFY` CMake option (default `ON`); when `OFF`,
-   non-v1 proofs are rejected immediately.
+1. They must parse as a well-formed header (magic, format version, kinds,
+   parameter set id, zero flags and reserved bytes). A proof whose leading
+   bytes do not parse, which includes a proof with no header, is malformed
+   and is rejected.
+2. The verifier runs `voleith_proof_header_check_identity[_gf8|_gf16]`: it
+   compares the fixed header bytes with its own parameter set, re-computes
+   `CIRCUIT_FP` and `PARAMS_FP` over its own circuit and params, and compares
+   them constant-time against the header. A mismatch returns -1 before the
+   commitment is reconstructed.
 
-Both paths share the same body-reconstruction code; only the blob layout and
-header absorption differ. Accidental dispatch (random legacy bytes parsing
-as a v1 header) is ~2⁻¹²³, well below the construction's 128-bit floor.
-
-**Security note (`VOLEITH_LEGACY_VERIFY`).** The step-2 legacy fallback does
-not run the step-1 identity check, so it does not bind `CIRCUIT_FP` /
-`PARAMS_FP`. A deployment that accepts v1 headered proofs should build with
-`-DVOLEITH_LEGACY_VERIFY=OFF`, so that stripping the 48-byte header from a v1
-proof cannot route it through the identity-unbound legacy path. The option is
-`ON` by default only for backward compatibility with pre-header proofs; it is
-security-relevant and is flagged as such in the README and the CMake option
-help string.
+Releases 1.3.0 to 1.13.0 also verified header-less proofs through a fallback
+path gated by the `VOLEITH_LEGACY_VERIFY` CMake option. 2.0.0 removes the
+option and the path: every header-less proof was made by a release before
+1.3.0, with a public root seed, and no verifier accepts such a proof.
 
 ### `voleith_proof_inspect`
 
@@ -550,14 +603,13 @@ the build doesn't support) can use the public inspection helper:
 ```c
 voleith_proof_header_t h;
 if (voleith_proof_inspect(&proof, &h) == 0) {
-    /* v1 proof: h.fs_kind, h.bavc_kind, h.param_set_id all readable */
+    /* well-formed header: h.param_set_id and h.vole_kind are readable */
 } else {
-    /* legacy or malformed - route accordingly */
+    /* malformed, or a proof from a release before 2.0.0 */
 }
 ```
 
-Passing `NULL` for `header_out` does a validate-only check, useful as a
-fast "is this v1?" detector.
+Passing `NULL` for `header_out` does a validate-only check.
 
 ### Variant identifier reserved space
 
@@ -565,18 +617,18 @@ fast "is this v1?" detector.
 values. Currently only `(SHAKE, STANDARD)` is supported across the six
 param sets; `GROSTL` (1) and `HALF_TREE` (1) reserve namespace for future
 backends, namely the Grøstl Fiat-Shamir transform and the half-tree BAVC
-construction. The verifier currently rejects out-of-range values via
-`voleith_params_validate`; full dispatch will be wired when those backends
-land.
+construction. Neither is implemented: `voleith_params_validate` accepts
+only the twelve named parameter sets, all `(SHAKE, STANDARD)`, and rejects
+any other struct at prove and at verify.
 
 ### Length-validated entry points
 
-Alongside the header, 1.3.0 introduces `voleith_prove_v2` /
-`voleith_verify_v2` (and the GF(2⁸) equivalents) which take explicit
-`witness_len` and `instance_len` parameters and reject mismatches at the
-public API boundary before any reads. The original entry points are
-preserved for source-compatibility and documented as deprecated for
-removal in 2.0.0. New code should prefer the `_v2` forms.
+The `voleith_prove` / `voleith_verify` entry points (and their GF(2⁸) and
+GF(2^16) equivalents) take explicit `witness_len` and `instance_len`
+parameters and reject mismatches at the public API boundary before any reads.
+Length validation was introduced in 1.3.0 on separate `_v2` names beside the
+length-free originals; 2.0.0 collapsed the prove/verify family so the base
+names carry the validated signature (see CHANGELOG 2.0.0).
 
 ---
 
@@ -613,10 +665,11 @@ v3 is **strictly opt-in and additive**: it is selected by the `em_*_v3`
 parameter sets via a `vole_kind` byte in the 48-byte proof header (see "Proof
 Metadata Header"); with the v2 `em_*` sets the prover, proofs, and fingerprints
 are byte-identical. The same `voleith_*prove` / `voleith_*verify` entry points
-dispatch on `vole_kind`. One compatibility rule: the value-form `norm` S-box
-family is **rejected** under v3 params (it was not converted to the v3
-zero-form opening); the public API returns an error rather than emit a proof
-that cannot verify. Use `_d7` under v3.
+dispatch on `vole_kind`. One compatibility rule: the `norm` S-box family is
+**rejected** under v3 params. Its constraints have degree 3 and do not raise
+the circuit's degree (2); a v3 set checks constraints at the circuit's degree,
+a v2 set one degree above it. The public API returns an error. Use `_d7`
+under v3.
 
 ## Parameter Sets
 
@@ -628,20 +681,20 @@ same λ / τ / w_grind / T_open and CRT tables; they differ only in `vole_kind`
 
 | Parameter | λ | τ | Leaves/instance | w_grind | T_open | Proof size¹ |
 |-----------|---|---|-----------------|---------|--------|-------------|
-| `em_128f` | 128 | 16 | 128-256 | 8 | 112 | 6,644 B |
-| `em_128s` | 128 | 11 | 2,048 | 7 | 103 | 5,010 B |
-| `em_192f` | 192 | 24 | 128-256 | 8 | 176 | 12,428 B |
-| `em_192s` | 192 | 16 | 2,048-4,096 | 8 | 162 | 9,388 B |
-| `em_256f` | 256 | 32 | 128-256 | 8 | 234 | 19,684 B |
-| `em_256s` | 256 | 22 | 2,048-4,096 | 6 | 218 | 15,392 B |
+| `em_128f` | 128 | 16 | 128-256 | 8 | 112 | 6,004 B |
+| `em_128s` | 128 | 11 | 2,048 | 7 | 103 | 4,570 B |
+| `em_192f` | 192 | 24 | 128-256 | 8 | 176 | 11,468 B |
+| `em_192s` | 192 | 16 | 2,048-4,096 | 8 | 162 | 8,748 B |
+| `em_256f` | 256 | 32 | 128-256 | 8 | 234 | 18,404 B |
+| `em_256s` | 256 | 22 | 2,048-4,096 | 6 | 218 | 14,512 B |
 
-¹ GF(2⁸) AES-128 circuit (ℓ = 216 elements: 16 key bytes + 200 S-box
-inverses), computed from `voleith_gf8_proof_byte_size`, which includes the
-48-byte v1 metadata header at the start of every proof (see "Proof Metadata
-Header" above). The `em_128f` row is cross-checked against the measured
-proof. The bit-level GF(2) variant of the same circuit is ~2.7× larger
-(`em_128f`: 17,844 B) because each S-box costs
-36 AND-gate slots instead of a single mul slot.
+¹ GF(2⁸) AES-128 norm circuit, `voleith_aes128_norm_gf8_circuit` (ℓ = 176
+elements: 16 key bytes + 40 key-schedule inverses + 120 data-path bytes),
+computed from `voleith_gf8_proof_byte_size`, which includes the 48-byte
+metadata header at the start of every proof (see "Proof Metadata Header"
+above). The bit-level GF(2) variant of the same statement is ~2.7× larger
+(`em_128f`: 16,244 B from `voleith_proof_byte_size`) because each S-box costs
+32 AND-gate slots.
 
 The τ, w_grind, and T_open values are the parameter-set definitions in
 `proof/proof.c`; T_open follows the FAEST-EM `meson.build` of the reference
@@ -711,7 +764,7 @@ The library currently implements only the FAEST-EM (Even-Mansour) variant, which
 
 ## Design Decisions and Non-Features
 
-The per-circuit and per-hash construction design rationale (the AES S-box choice, the AES-CMAC KDF, the Merkle path and indexed-non-membership circuits, the DM/CMAC, Grøstl, and Hirose node-hash families, and the generic `voleith_node_hash_vt` bridge) lives in [`docs/CIRCUIT_DESIGN.md`](CIRCUIT_DESIGN.md). The library-level invariants that apply across all circuits follow below.
+The per-circuit and per-hash construction design rationale (the AES S-box choice, the AES-CMAC KDF, the Merkle path and indexed-non-membership circuits, the AES-DM, Grøstl, and Hirose node-hash families, and the generic `voleith_node_hash_vt` bridge) lives in [`docs/CIRCUIT_DESIGN.md`](CIRCUIT_DESIGN.md). The library-level invariants that apply across all circuits follow below.
 
 ### Constant-time field arithmetic and AES
 
@@ -721,7 +774,45 @@ The software barrier (`ct_barrier_u64`) is a GCC/Clang inline-asm construct, so 
 
 AES follows the same design. A constant-time bitsliced backend (ichor's `src/aes_ct64.c`) is always built as the universal fallback; AES-NI (x86_64) and ARMv8 Crypto Extension (aarch64) hardware paths are constant-time by ISA definition. No variable-time table-lookup AES path ships; the previous opt-in `-DVOLEITH_ALLOW_VARIABLE_TIME_AES` gate was removed in 1.2.0.
 
-The constant-time discipline is verified two ways. Structurally, by source review (no secret-dependent branches, no secret-indexed memory access, all conditional XORs routed through bitmask AND with the `ct_barrier_u64` optimiser barrier). Empirically, by a dudect-style timing harness (`tools/dudect/`) that runs Welch's t-test on the software field-multiplication paths, `voleith_byte_combine`, the GF(2^8) Grøstl witness builder (whose `voleith_gf8_inv` is a fixed Fermat addition chain, hence data-independent; the prior brute-force inverse scan was not), and the erasure / RS secret-input paths, under fix-vs-fix input distributions on real hardware. Since 1.10.1 the primitive AES and Grøstl timing targets moved to libtalos_ichor with the primitives themselves; ichor carries their evidence in its own dudect trail. Release-gate evidence files for the voleith-side targets live under `docs/dudect-runs/`, currently covering x86_64 (Sandy Bridge and Gracemont) and aarch64 (Apple M1).
+The constant-time discipline is verified two ways. Structurally, by source review (no secret-dependent branches, no secret-indexed memory access, all conditional XORs routed through bitmask AND with the `ct_barrier_u64` optimiser barrier). Empirically, by a dudect-style timing harness (`tools/dudect/`) that runs Welch's t-test on the software field-multiplication paths, `voleith_byte_combine`, the GF(2^8) Grøstl witness builder (whose `voleith_gf8_inv` is a fixed Fermat addition chain, hence data-independent; the prior brute-force inverse scan was not), and the erasure / RS secret-input paths, under fix-vs-fix input distributions on real hardware. Since 1.10.1 the primitive AES and Grøstl timing targets moved to libtalos_ichor with the primitives themselves; ichor carries their evidence in its own dudect trail. No result of the harness is kept in the repository: a result holds for the machine, compiler and flags it ran on, so the harness is run on the build in use (`-DVOLEITH_BUILD_DUDECT=ON`).
+
+### What is claimed constant-time
+
+"Constant-time" below means no branch and no memory address that depends on a secret (witness, key, seed, VOLE secret).
+
+| Code | Claim | Evidence |
+|---|---|---|
+| GF(2^k) multiplication, `voleith_gf8_mul`, `voleith_gf8_inv`, `voleith_byte_combine` | constant-time | source review; dudect (`voleith_gf{128,192,256}_mul`, `voleith_byte_combine_*`) |
+| AES and Grøstl primitives, the opener's fixed-weight sampler, sort, scatter and ring multiplication | constant-time | libtalos_ichor's own review and dudect trail; voleith has no dudect target for them. `tools/ct_trace` compares the instruction paths of the sampler, the sort and the support packer on two secrets, for opener sets 128_5 and 256_5 (`ichor_sample_*`, `ichor_sort_*`, `ichor_bitpack_*`), and of `voleith_rs_opener_seal` as a whole (`rs_opener_seal`) |
+| GF(2^8) witness builders for AES (key schedule, norm and degree-7 data paths; hence CMAC, KDF-CTR-CMAC, AES-DM, Hirose) and Grøstl: S-box computed with the fixed inversion chain, no table; the norm nibble read off four coordinate bits, no search (`circuits/aes_sbox_gf8_internal.h`) | constant-time | source review; dudect (`voleith_aes128_norm_gf8_build_witness`, `voleith_aes128_d7_gf8_build_witness`, `voleith_grostl256_norm_gf8_build_witness_msg`); `tools/ct_trace` (`aes128_norm_witness`, `aes128_d7_witness`, `grostl256_norm_witness`: the whole call, two secrets, the same sequence of instructions); `tests/test_aes_witness_sbox.c` and `tests/test_grostl_gf8_circuit.c` for the values |
+| Ring-signature witness packers (`voleith_rs_pack_witness`, `voleith_rs_bit_pack_witness`, `voleith_rs_membership_pack_witness`, `voleith_rs_membership_bit_pack_witness`): the walk of the signer's Merkle path, in the membership tree and in the revocation and spent-set trees. Each node pair is ordered under a mask (`voleith_ct_order_pair`, `core/ct_mask.h`) | no branch on a bit of the leaf index and no address chosen by one. An index outside its tree is refused, which shows: the leaf index in all four, and in the two composable packers the revocation and spent-set neighbour indexes and the epoch index. The secret-index chunk certificate builder (`voleith_rs_chunk_cert_build_witness_secret_dir`) and the Shipshape path backends (`parsers/shipshape_witgen_construction.c`) walk their path the same way | source review (the address half of the claim rests on it alone: the tracer sees branches, not addresses); `tools/ct_trace` (`rs_chunk_cert_witness_secret`; `rs_gf8_pack_witness`, `rs_bit_pack_witness`, `rs_membership_gf8_pack_witness`, `rs_membership_bit_pack_witness`: two leaf indexes, everything else equal; `rs_gf8_pack_witness_opener`, `rs_bit_pack_witness_opener`: the two ring signatures with the designated opener, two supports, everything else equal) |
+| Sibling paths of a secret leaf index (`voleith_merkle_vt_compute_path`, `voleith_merkle_bit_vt_compute_path`, and through them `voleith_rs_tree_sibling_path` and the lookup below): every node of every level is hashed and read, and each sibling is selected under a mask (`voleith_ct_select_node`, `core/ct_mask.h`) | no branch on the index and no read at an address it chose | source review (the address); `tools/ct_trace` (`merkle_path`, `merkle_bit_path`: branches and loop counts) |
+| Indexed-Merkle lookup (`voleith_imt_vt_lookup_nonmember`) on a secret target, for a revocation list the signer's own leaf: one pass over every record with compares that read every byte (`voleith_ct_lsb_lt`, `voleith_ct_lsb_eq`), no exit at the record found | no branch or loop count on the target for a target that is accepted; a refused target returns before the tree is hashed, and that shows | source review; `tools/ct_trace` (`imt_lookup_gap`, `imt_lookup_byte`) |
+| The opener's verify (`voleith_rs_opener_argus_verify`, `voleith_rs_opener_shake_verify`): the syndrome, KDF and DEM stages always run and the status is selected at the end | OK, ESYNDROME and EIDENTITY execute the same instructions; EARGS and EUNSUPPORTED return at once | source review; `tools/ct_trace` (`opener_verify_argus`, `opener_verify_shake`) |
+| The three evaluators on a witness that does not satisfy the circuit (`voleith_circuit_check_constraints`, `voleith_gf8_circuit_check_constraints`, `voleith_gf16_circuit_check_constraints`): every constraint is checked and the failures are ORed | which constraint is violated decides no branch; that one is violated shows in the result | source review; `tools/ct_trace` (`eval_fail_bit`, `eval_fail_gf8`, `eval_fail_gf16`: zero constraints) |
+| RLNC certificate witness builder (`voleith_rlnc_gf16_cert_build_witness`): the inverse of the secret coefficient matrix, by `voleith_ec_matrix_invert_ct` | constant-time for an invertible matrix; singular or not shows in the return value | source review; `tools/ct_trace` (`rlnc_cert_witness`) |
+| CRT helpers, the confidential-RLNC key paths, the permutation router, epoch key derivation | constant-time | source review; dudect targets of the same names |
+| Comparisons of tags, nullifiers, syndromes, digests and fingerprints | `voleith_const_memcmp` | source review |
+| Prover loops over secret bits: the transpose of the VOLE rows and the multiplication by alpha (three provers); the AND-gate accumulation and the syndrome factor setup (GF(2) prover); the wire write of the GF(2) evaluator; the less-than check and the syndrome check (three evaluators; `proof/syndrome_eval.c`); the less-than check of the Shipshape witness generator's self-check (`parsers/shipshape_witness.c`; tracer workload `shipshape_witness_lt`); the opener support packer (GF(2) ring signature) | no branch on a secret bit: a bit is merged in with a shift or selected with a mask (`voleith_ct_mask8`, `core/ct_mask.h`). The syndrome check places each secret index with a scan of the whole error vector, so no address depends on it either | source review; disassembly of the built objects; `tools/ct_trace`; dudect (`voleith_prover_transpose_*`, `voleith_prover_mul_alpha_*`, `voleith_prover_syndrome_factors_bit`, `voleith_circuit_eval_wires`, `voleith_circuit_eval_lt`, `voleith_gf8_circuit_eval_lt`, `voleith_gf16_circuit_eval_lt`) |
+| Prove on the fourteen prove workloads of `tools/ct_trace/workloads.c` (GF(2), GF(2^8) and GF(2^16) circuits on `em_128f`; GF(2) and GF(2^8) circuits with a less-than constraint, and GF(2), GF(2^8) and GF(2^16) circuits with a syndrome constraint, on `em_128f_v3`; four of these again on `em_192f`, `em_256f`, `em_192f_v3` and `em_256f_v3`; AES-128 under a secret key in the degree-7 form on `em_128f_v3` and in the norm form on `em_128f`), from the start of the call to the derivation of `chall_3`. The workloads prove with one thread and no pool, so the BAVC commitment, the PRG expansion and ConvertToVOLE run on the traced thread and are in these records | two witnesses execute the same sequence of instructions | `tools/ct_trace --all` |
+| `voleith_commit` on its own (BAVC commitment, PRG expansion, ConvertToVOLE), with no pool, on `em_128f`, `em_192f`, `em_256f` and `em_128s` | two root seeds execute the same sequence of instructions | `tools/ct_trace` (`vole_commit`, `vole_commit_192f`, `vole_commit_256f`, `vole_commit_128s`) |
+| The Keccak round-match engine, prover side: one segment (`voleith_keccak_rm_segment_poly`), the whole call | two states with their tags execute the same sequence of instructions | `tools/ct_trace` (`keccak_rm_segment`) |
+| Sixty more workloads, one for each family of entry points that take a secret (the proves on `em_128f` and `em_128f_v3`): the GF(2) and GF(2^8) provers on circuits with every gate and constraint kind, and their two-phase commit and respond on `em_128f_v3`; the GF(2^16) prover on such circuits and its two-phase respond (its two-phase commit runs in the workload's preparation and is not recorded); the field kernels, the v3 VOLE commitment and its Wcrt map; the AES-256, CMAC, KDF, Grostl, Keccak and sponge witness builders and the Hirose, Grostl and SHAKE node hashes; the two composable ring-signature packers with every module on, the ring builders, nullifier, commitment and claim, the epoch key schedule, the opener's syndrome, KDF, pad and keystream, and one ring signature of depth 1 up to `chall_3`; the constant-time matrix inverse, the confidential RLNC key generation, encryption and decryption, the AS-Waksman router, the RLNC and chunk-certificate witness builders, and Shipshape witness generation through the registered backends | the two secrets of each workload execute the same sequence of instructions | `tools/ct_trace` (`workloads_bit.c`, `_gf8.c`, `_field.c`, `_builders.c`, `_rs.c`, `_erasure.c`) |
+
+`tools/ct_trace` runs prove on two witnesses with every public input equal, records the program counter of every instruction (x86 trap flag) and compares the two records. It stops where `chall_3` is derived, because prove branches on published values from there on. A witness-builder workload has no published value in it and is recorded to the end of the call. It sees branches and loop counts; it does not see memory addresses, and it shows nothing about a path its workloads do not take. The workloads ask for one thread and pass no pool, the options a caller who passes none gets: the library starts no thread and every job of the call runs on the traced thread. The code that only runs with a pool (the threaded forms of the commitment and QuickSilver phases, which a prove with two or more threads takes) is in no record. Not entered in any of the 108 workloads (measured with an entry breakpoint on every function of the tracer binary): in the GF(2) prover `qs_block_job`, `zk_hash_3_fold` and `syn_fold_job_p`; in the GF(2^8) prover `gf8p_tag_wavefront`, `gf8p_tag_wire` and `gf8p_tag_job` (a second implementation of the bit-tag walk; one thread does that walk inline), `gf8p_transpose_job`, `gf8p_accum_phase`, `gf8p_qs_accum_job` and `gf8p_syn_fold_job`; in the GF(2^16) prover `gf16p_transpose_job`, `gf16p_tag_job` and `gf16p_qs_accum_job`. The commitment jobs are the functions one thread runs inline, so their bodies are recorded; a worker index other than 0 and the submit and wait path are not. Should a workload use a pool, the instructions the traced thread spends inside the lock and condition-variable calls and in `ichor_pool_wait` are counted and not compared, because that path depends on which thread got there first and differs between two runs on the same witness. It does not see a length inside one size class of a libc memory function either (the `memcpy` of glibc runs the same instructions for 3,000 and for 3,001 bytes). A record with no instruction in it fails, and a workload name that matches nothing is an error. The count of instructions not compared is printed and not judged. Like a dudect result, a pass is evidence for the machine, compiler and flags it ran on.
+
+Not claimed:
+
+- Prove as a whole. The table lists the code that has been checked; a path it does not list has not been.
+- A ring-signature prove of practical depth, an opener prove or a Keccak prove under `tools/ct_trace`: at microseconds an instruction a traced run of one is hours. What has been traced is one ring signature of depth 1 with membership only (59,164,554 instructions up to `chall_3`) and otherwise their parts, one at a time: the constraint kinds on small circuits, one round-match segment, and the packers that handle the key, the leaf index and the support.
+- A witness that does not satisfy the circuit: prove returns without a proof once the evaluator has checked every constraint, and that it did so shows. The Shipshape witness generator's self-check and the paths after the evaluator have not been traced on such a witness.
+- The time of prove as a function of the grinding counter, which the proof publishes.
+- The secret-index retriever (`erasure/rs_retriever.h`): the index it recovers decides the number of trial walks, the duplicate check and the decode. Index secrecy there is aimed at the network, not at the rebuilder; a caller that must hide the indexes from a party that can time the retriever has to hide its timing.
+- The time of the opener's verify on a malformed argument (a support that is not ascending or out of range), and of the indexed-Merkle lookup on a target it refuses.
+- A table lookup is a memory access, not a timing difference a dudect run reliably sees; the absence of secret-indexed tables is established by source review, not by the timing harness.
+- Builds other than the default GCC / Clang configuration (see "Constant-time field arithmetic and AES").
+
+A dudect result is evidence for the machine, compiler and flags it ran on, and the repository keeps none (the recorded runs of earlier releases, `docs/dudect-runs/`, are removed in 2.0.0). Where the table says "dudect", it names the targets of `tools/dudect/` that time that code; whoever builds the library runs them on that build. The same holds for `tools/ct_trace`.
 
 ### Parameter validation at the API boundary
 
@@ -736,9 +827,9 @@ Every public API entry point (`voleith_prove`, `voleith_verify`, `voleith_prove_
 
 The validation is centralised in `voleith_params_validate` (in `proof/proof.c`) rather than scattered across each entry point. This both deduplicates the checks and makes the contract explicit: "any caller-supplied `voleith_params_t` is validated; out-of-range fields are rejected before any allocation or cryptographic operation."
 
-This is defense-in-depth: the library ships only six well-formed parameter sets, but a caller could construct a `voleith_params_t` directly with garbage fields, and the API boundary must reject that case rather than relying on internal code to fail downstream.
+This is defense-in-depth: the library ships only twelve well-formed parameter sets, but a caller could construct a `voleith_params_t` directly with garbage fields, and the API boundary must reject that case rather than relying on internal code to fail downstream.
 
-The lower-level `voleith_vc_params_init` (the exported GGM / BAVC parameter initializer) mirrors the same `w_grind` and derived-depth bounds: it rejects `w_grind < 0`, `w_grind >= λ`, and a computed per-vector depth `k > VOLEITH_MAX_K`, computing `k` before any shift uses it. A caller that constructs vc params directly therefore cannot drive a negative shift (`1 << (k - 1)` with `k <= 0`) or an oversized GGM-tree allocation, independent of the higher-level `voleith_params_validate`.
+The lower-level `voleith_vc_params_init` (the exported GGM / BAVC parameter initializer) mirrors the same `w_grind` and derived-depth bounds: it rejects `w_grind < 0`, `w_grind >= λ`, and a computed per-vector depth `k > VOLEITH_MAX_K`, computing `k` before any shift uses it. A caller that constructs vc params directly therefore cannot drive a negative shift (`1 << (k - 1)` with `k <= 0`) or an oversized GGM-tree allocation, independent of the higher-level `voleith_params_validate`. Since 2.0.0 it also takes the `(lambda, tau, w_grind, T_open)` tuples of the named sets only (nine tuples for the twelve sets), so no layer of the library commits on a tuple outside them; the range tests remain as the guard of the arithmetic.
 
 ### Circuit validation at the API boundary
 
@@ -746,7 +837,7 @@ The `voleith_circuit_t` (and its GF(2^8) twin `voleith_gf8_circuit_t`) is the se
 
 1. **Construction-completeness check** via `voleith_circuit_ok` / `voleith_gf8_circuit_ok`. The builder functions (`add_xor`, `add_and`, `add_mul`, `assert_zero`, `assert_product`, etc.) cannot signal OOM through their return value, so on `realloc` failure they set an internal `alloc_ok` flag and continue. A circuit with silently dropped wires or constraints would be a soundness break (the application's assertions are no longer enforced), so prove / verify reject when this flag is clear.
 
-2. **Reference-bounds check** via `voleith_circuit_validate` / `voleith_gf8_circuit_validate`. A one-shot O(n_wires + n_constraints) pass that enforces the topological-order invariant on gate inputs (for every gate at index *i*, its input wire ids are strictly less than *i*) and bounds every constraint's referenced wire ids against `n_wires`. Catches malformed circuits before they OOB-read wire / tag buffers in the QS hot loop.
+2. **Reference-bounds check** via `voleith_circuit_validate` / `voleith_gf8_circuit_validate`. A one-shot O(n_wires + n_constraints) pass that enforces the topological-order invariant on gate inputs (for every gate at index *i*, its input wire ids are strictly less than *i*) and bounds every constraint's referenced wire ids against `n_wires`, those of the side tables included (less-than, syndrome, round-pair, and in the GF(2) circuit the high-degree entries), together with each entry's shape: its pool offsets, the wire count and degree its relation fixes, and for a Keccak round match the base round. Catches malformed circuits before they OOB-read wire / tag buffers in the QS hot loop. In the GF(2^8) and GF(2^16) circuits, where a wire carries a field element, the same pass requires every less-than operand wire and every syndrome index wire to be a **bit by construction**: a constant 0 or 1, a linear map with row 0 only, a wire `w` with the constraint `w * w = w`, or the output of an XOR, MUL or SQUARE gate over such wires (XOR with a constant 0 or 1 included). Every other wire is refused, also one that carries a bit for every witness, such as a bit scaled or selected by an instance bit; the product constraint on such a wire makes it an operand. The two relations hold over 0 and 1 only; the rule is a sufficient condition checked on the circuit, so a wire that is a bit for another reason is refused. The evaluators of the two fields say that an entry with another value on such a wire does not hold, and the GF(2) evaluator checks every relation the prover checks (assertions, syndrome, less-than, Keccak round match, monomial).
 
 Both checks run at the public boundary (`voleith_prove_commit`, `voleith_verify_reconstruct`, and the GF(2^8) equivalents); the one-shot `voleith_prove` / `voleith_verify` flow through them. The validators are also public so callers that ever accept circuits from a less-trusted source (a future deserialize path, for instance) can run the same check up front. Neither check imposes any per-gate cost in the QS hot loop.
 
@@ -764,7 +855,7 @@ The GF(2^8) prover has done upfront rejection from the start (the `assert_produc
 
 ### Memory hygiene: secure-zero discipline
 
-All contexts holding key material, VOLE correlations, witness data, or transient cryptographic state are zeroed on free using `voleith_secure_zero()` (backed by `explicit_bzero` on Linux/BSD, `memset_s` on macOS, and a volatile-pointer loop on any other platform; macOS does not ship `explicit_bzero`). This applies to:
+All contexts holding key material, VOLE correlations, witness data, or transient cryptographic state are zeroed on free using `voleith_secure_zero()` (`ichor_secure_zero`: `explicit_bzero` on Linux and the BSDs, and a loop of byte writes through a volatile pointer on any other platform, macOS included; `memset_s` is an optional part of C11 (Annex K) and is not used). This applies to:
 
 | Location | Why |
 |----------|-----|
@@ -772,9 +863,14 @@ All contexts holding key material, VOLE correlations, witness data, or transient
 | Keccak sponge state (ichor's `src/hash.c`) | Sponge state contains absorbed input including possibly secret material. |
 | PRG contexts (`core/prg.c`) | Hold expanded AES keys derived from the FAEST seed. |
 | Fiat-Shamir transcript state (`proof/fiat_shamir.c`) | Contains absorbed witness-derived material. |
-| VOLE commitment buffers (`vole/voleith.c`, `vole/convert.c`) | Hold u, v, V_rows correlations linear in the witness. |
+| VOLE commitment buffers (`vole/vole.c`, `vole/convert.c`) | Hold u, v, V_rows correlations linear in the witness. |
 | Prover scratch buffers (`proof/prover.c`, `proof/gf8_prover.c`) | Hold Q[0], u_tilde, d, a1_tilde, a2_tilde; all witness-dependent. |
+| Witness-builder buffers: the GF(2) Keccak and SHAKE path (`circuits/keccak_circuit.c`, `keccak_sponge_circuit.c`, `node_hash_shake_bit.c`, `rs_opener_dem_shake_bit.c`), the GF(2) ring-signature packer (`proof/rs_bit.c`), the opener KDF builders (`circuits/rs_opener_gf8_circuit.c`), the RLNC certificate builder | Hold hash preimages (key, id, blinding, packed opener support), sponge states and the inverse of the secret matrix. `tests/test_rs_bit_zeroize.c` scans every block a sign frees. |
 | `d_tmp` (prove-respond) | Holds witness ⊕ u_slots; must be zeroed even when the buffer is on the stack. |
+| Stack arrays of the per-constraint QuickSilver functions (`proof/prover.c`, `gf8_prover.c`, `gf16_prover.c`, `keccak_roundmatch.c`, `voleith_qs_poly_mul`) and of the witness builders | Hold VOLE tags, embedded wire values and their products; each is wiped once when its function returns, or at the end of the loop iteration that declares it. Not wiped by name: the locals of the helpers that do one or a few field multiplications per call (the `gf_mul` wrappers, `byte_combine`, `word_combine`, `embed`), where a wipe (7 to 12 ns) would be paid per multiplication (19 ns in GF(2^128)); and arrays of public constants. |
+| The dead stack below the public prover functions and below the prover's pool jobs (`core/stack_scrub.c`) | The helpers' locals and the copies the compiler spills on its own stay in frames that are dead when the prover returns. A wipe of `VOLEITH_STACK_SCRUB_BYTES` (64 KiB) is done below every public `*_prove`, `*_prove_commit`, `*_prove_respond` when it returns (the outermost one on a thread) and below every prover pool job that runs on a pool worker (the job's body has a frame of its own, so the wipe covers it); a job that runs on the thread of a public prover function leaves its frames to that function's wipe. With one thread and no pool given a prove has no pool: its jobs run on the calling thread and the prove does one wipe. The size is a bound from measurement, not a derived one: the deepest stack measured under a public prove function is 47.1 KiB (GF(2), a syndrome constraint with 17 index bits on `em_256f_v3`, 1.3 KiB per further bit). Not covered: frames deeper than the size, the caller's own frame (in a build without optimization that frame holds the function's arguments), and the signature layers above the prover. The wipe needs `VOLEITH_SCRUB_STACK_NEED(size)` of stack, 71,680 bytes with the default, below the public function on the calling thread and below the job on a worker; the stack is touched downward in steps of less than 2 KiB before the wipe frame is entered, so a thread with less faults on its guard page and does not step over it. Measured with the default (x86-64 Linux, gcc 11.4, -O3): 68,446 bytes written below the caller of a public prove function in nine workloads; 73,000 bytes from the top of a pool worker's stack in eleven workloads at four threads, the first 4,936 of them the pool's and the job's own frames above the wiped range; one wipe per prove over all threads with one thread and no pool, in the three fields on `em_128f`, `em_256f`, `em_128f_v3` and `em_256f_v3`. `tests/test_stack_scrub.c` checks the calling thread (Linux, no sanitizer): the nine public functions, one wipe per call counted over all threads, and the stack bound. |
+| The dead stack below the public witness builders, packers and evaluators (`core/stack_scrub.c`) | A builder's named arrays are wiped, a register the compiler spilled is not (measured: part of an AES round key after `voleith_aes128_norm_gf8_build_witness`), and an application calls builders on their own. The public functions that build or pack a witness from a secret, derive a value from one, or evaluate a circuit on a witness (the list is in `core/stack_scrub.h`) run their body in a frame of its own: the body calls `voleith_builder_enter`, the public function calls the body and then `voleith_builder_leave`. The outermost leave on a thread wipes `VOLEITH_BUILDER_SCRUB_BYTES` (16 KiB) below it; a builder called by another builder only counts, and one called under a public prover function leaves the wipe to that function. The public function calls nothing before the body, so that it holds no argument in a register the wipe's own functions would save to the stack. The deepest stack measured under one is 7.5 KiB (`voleith_rs_opener_seal`, 7,688 bytes). Not covered: a node-hash function called through its vtable by the application, `voleith_shipshape_witgen_invoke_region`, the confidential-RLNC key and data functions, the retriever, the Keccak step functions, and the sign functions' own frames above the packer and the prove they call (their copy of the path, which holds the leaf index, is wiped). `tests/test_stack_scrub.c` checks seven builders and a call with a secret index by value (Linux, no sanitizer). |
+| Registers when a public prover function, builder or evaluator returns (`VOLEITH_SECRET_BODY`, `core/stack_scrub.h`) | The call-used registers are cleared when the body returns (`zero_call_used_regs`) and once more before each wipe, so that no general or vector register carries a key byte back to the caller (measured before: two AES round keys in `xmm4` and `xmm7` after `voleith_aes128_norm_gf8_build_witness`). x86-64 with gcc 11 or clang 15 and later only; elsewhere registers are not cleared. In the build measured, 79 of the 86 bodies clear on return and 7 end in a tail call, which the clearing before the wipe covers. `tests/test_stack_scrub.c` reads the sixteen vector registers after two builders where the attribute exists. |
 | Serialised proof data (`proof/proof.c`) | Cleared on `voleith_proof_free` for defense-in-depth, even though the proof itself is public. |
 | Reconstructed verifier-side bitstream context (`proof/verifier.c`) | Cleared after `zk_hash_finalize` to avoid leaving derived state in scope. |
 
@@ -784,19 +880,19 @@ All secret-dependent equality checks use `voleith_const_memcmp()` (volatile XOR 
 
 ### No secret-dependent table lookups inside circuits
 
-The AES S-box circuit uses a purely algebraic tower-field decomposition; no lookup tables are accessed inside the proof circuit. This is required for soundness in the proof model (table lookups are not expressible in the QuickSilver gate language) and for constant-time guarantees outside it.
+The AES S-box is a fixed circuit of gates and constraints (the Boyar-Peralta gate list on the bit-level circuit, the committed-inverse constraints on the GF(2^8) circuits); no lookup tables are accessed inside the proof circuit. This is required for soundness in the proof model (table lookups are not expressible in the QuickSilver gate language) and for constant-time guarantees outside it.
 
 The standard-eval AES used by the PRG and by test code is either the hardware AES-NI / ARMv8 backend or the constant-time bitsliced backend (ichor's `src/aes_ct64.c`). Neither is accessible to the proof circuit's prover or verifier.
 
 ### Soundness-critical paths: implemented exactly per spec
 
-The QuickSilver multiplication check in `proof/prover.c` and `proof/gf8_prover.c` is the central soundness mechanism. It is implemented exactly per the FAEST v2.0 specification with no optimisations that deviate from the spec. The same discipline applies to:
+The QuickSilver multiplication check in `proof/prover.c`, `proof/gf8_prover.c` and `proof/gf16_prover.c` is the central soundness mechanism. It follows the FAEST specification of the parameter set in use, v2.0 for the v2 sets and v3.0 for the v3 sets, with no optimisation that changes what is checked. The same discipline applies to:
 
 - The VOLEHash construction (`proof/vole_hash.c`, FAEST Figure 4.4).
 - The ConvertToVOLE algorithm (`vole/convert.c`, FAEST Figure 5.2).
 - The Fiat-Shamir challenge derivation order and transcript composition.
 
-Performance optimisations are applied only to operations that do not affect soundness: PRG block batching, GF(2^k) CLMUL / PMULL acceleration, AES-NI and ARMv8 Crypto Extension dispatch. Anything that touches the multiplication check, the VOLEHash, or the challenge derivation is left exactly as the spec dictates.
+Performance optimisations are applied only to operations that do not affect soundness: PRG block batching, GF(2^k) CLMUL / PMULL acceleration, AES-NI and ARMv8 Crypto Extension dispatch. Anything that touches the multiplication check, the VOLEHash, or the challenge derivation is left as the specification dictates, with one exception that is not part of FAEST: the designated opener's syndrome constraints are folded into one hashed item with a weight key, which adds an error term of its own. That term and every other construction that is not in FAEST are listed under "Soundness error of constructions that are not in FAEST".
 
 ---
 
@@ -910,9 +1006,21 @@ Every compiled-in backend is constant-time:
 
 The dispatch decision itself is made on the CPU feature bitmask, which is data-independent. The function-pointer selected by dispatch is invariant for the remainder of the process, so secret data never influences which backend handles it.
 
-### Test methodology: every test runs in both profiles
+### Test methodology: backend tests run in both profiles
 
-`ctest` registers every test twice. The default registration (`<NAME>`) runs the binary as the operator would, so the dispatcher selects whichever hardware backend the host actually has. A second registration (`<NAME>_sw`) runs the same binary with `ICHOR_FORCE_BACKEND=aes:bitsliced,clmul:scalar` in the environment, exercising the software floor on the same host. This means every CI run validates both paths on every supported architecture without separate build configurations.
+`ctest` registers every backend test twice. The default registration (`<NAME>`) runs the binary as the operator would, so the dispatcher selects whichever hardware backend the host actually has. A second registration (`<NAME>_sw`) runs the same binary with `ICHOR_FORCE_BACKEND=aes:bitsliced,clmul:scalar` in the environment, exercising the software floor on the same host. This means every CI run validates both paths on every supported architecture without separate build configurations.
+
+A backend test is one registered with `voleith_add_backend_test` in `tests/CMakeLists.txt`:
+
+| Group | Tests |
+|---|---|
+| Dispatched kernels | `test_field`, `test_field16`, `test_gf16_embed`, `test_prg`, `test_vc`, `test_convert`, `test_voleith`, `test_lean_build_warning` |
+| CRT VOLE and the `crt/gf2x` multiply | `test_vole_crt`, `test_vole_crt_rt`, `test_vole_crt_check`, `test_crt_wcrt`, `test_crt_bilinear`, `test_crt_bytexact`, `test_crt_paramvole` |
+| VOLE hash and QuickSilver (field arithmetic only) | `test_vole_hash_crt`, `test_vole_hash_regions`, `test_quicksilver`, `test_gf8_quicksilver`, `test_gf16_quicksilver`, `test_qs_crt`, `test_gf8_qs_crt`, `test_gf16_qs_crt`, `test_qs_highdeg`, `test_lt_highdeg_bit`, `test_qs_bitness` |
+| Software ciphers and hashes the circuits are checked against | `test_aes_circuit`, `test_aes_cmac_circuit`, `test_kdf_ctr_cmac_circuit`, `test_aes_gf8_circuit`, `test_aes_cmac_gf8_circuit`, `test_grostl_gf8_circuit`, `test_node_hash_vt_conformance`, `test_node_hash_hirose_gf8` |
+| Full proofs, one or more per stack | `test_proof`, `test_gf8_proof`, `test_bit_qs_thread_determinism`, `test_gf8_qs_thread_determinism`, `test_gf16_qs_thread_determinism` |
+
+Every other test is registered once, in the hardware profile: it tests a circuit, a parser, an erasure code or a signature layer, none of which selects a backend, and its software-profile run would repeat the kernels above on a larger input. `-DVOLEITH_TEST_SW_ALL=ON` registers the `_sw` twin of every test.
 
 A dedicated test (`tests/test_lean_build_warning.c`) covers the mismatch-notice path: it captures stderr while calling `voleith_backend_notice()` on a build that omitted the hardware AES backend, asserts the expected notice text appears, that it fires at most once, and that `VOLEITH_QUIET=1` suppresses it. It detects the active fallback at runtime via `ichor_aes_backend_health()` rather than a compiled-in macro; on a fat build (hardware backend active) the notice path is not reachable and the test exits immediately with PASS.
 
@@ -935,7 +1043,7 @@ The first call to any of these triggers `voleith_aes_dispatch_init()` (or the co
 
 The prover and the verifier both run their VOLE phase and their QuickSilver phase across multiple worker threads. This is thread-level parallelism (independent of the per-core SIMD dispatch above): it consumes the libtalos_ichor thread pool, parallelizing the tau VOLE repetitions that FAEST-EM runs and the internal sub-phases of QuickSilver, on both the prove and verify sides. The remaining forward-looking targets (grinding and the per-phase SIMD kernels) are future work; this section records the design of what is built.
 
-Higher-level signing entry points expose the same pool: `voleith_rs_sign_ex` threads a ring signature's prove through `voleith_threading_opts_t` (the plain `voleith_rs_sign` stays single-threaded), which is the primary lever for sub-second signing of the heavy designated-opener circuit.
+The signing, certificate and verify functions above the provers take the same `voleith_threading_opts_t *` argument and pass it down: `voleith_rs_sign` / `voleith_rs_verify`, `voleith_rs_bit_sign` / `voleith_rs_bit_verify`, `voleith_rsv1_sign` / `voleith_rsv1_verify`, `voleith_rsv1_bit_sign` / `voleith_rsv1_bit_verify`, `voleith_rs_epoch_sign`, `voleith_rs_epoch_bit_sign` and the four `voleith_rs_chunk_cert_*` functions. `NULL` is single-threaded. Threading is the primary lever for sub-second signing of the heavy designated-opener circuit.
 
 ### What is parallelized
 
@@ -953,7 +1061,7 @@ QuickSilver is the largest prover phase on heavy circuits (65-71% of prove time)
 
 ### Verifier parallelism
 
-Verification threads the same two phases as the prover, against the same pool and under the same determinism discipline. The VOLE reconstruct loop (`voleith_gf8_verify_reconstruct_ex` / `voleith_gf16_verify_reconstruct_ex`, over the internal `voleith_bavc_reconstruct_ex` and `voleith_vole_reconstruct_ex`) runs the tau-rep BAVC leaf-commitment and ConvertToVOLE reconstruction across the pool, mirroring the prover commit; the serial `verify_reconstruct` entry points are unchanged thin wrappers. The QuickSilver verifier (`voleith_gf8_verify_v2_ex` down to `qs_verify_ex`) then threads its transpose and its zk_hash accumulate exactly as the prover does (the same disjoint-column `Q_T` transpose and the same segmented `H = H*s^{L_p} + H_p` fold), plus the per-rep verifier-key reconstruction. As on the prover side, the non-`_ex` entry points and any null-pool, allocation-failure, or pool-refusal case run the bit-identical serial code, and the QS thread-determinism tests gate the verifier's accept/reject and its reconstructed bytes byte-for-byte across worker counts. Only the Fiat-Shamir challenge derivation and the final `chall_3` equality check stay serial.
+Verification threads the same two phases as the prover, against the same pool and under the same determinism discipline. The VOLE reconstruct loop (`voleith_gf8_verify_reconstruct` / `voleith_gf16_verify_reconstruct`, over the internal `voleith_bavc_reconstruct_ex` and `voleith_vole_reconstruct_ex`) runs the tau-rep BAVC leaf-commitment and ConvertToVOLE reconstruction across the pool when the caller supplies threading options, mirroring the prover commit. The QuickSilver verifier (`voleith_gf8_verify` down to `qs_verify_ex`) then threads its transpose and its zk_hash accumulate exactly as the prover does (the same disjoint-column `Q_T` transpose and the same segmented `H = H*s^{L_p} + H_p` fold), plus the per-rep verifier-key reconstruction. As on the prover side, a `NULL` threading-options pointer (and any null-pool, allocation-failure, or pool-refusal case) runs the bit-identical serial code, and the QS thread-determinism tests gate the verifier's accept/reject and its reconstructed bytes byte-for-byte across worker counts. Only the Fiat-Shamir challenge derivation and the final `chall_3` equality check stay serial.
 
 **Verify-path memory hygiene.** The verifier holds no witness: everything it reconstructs (the VOLE rows, the QuickSilver keys, the transposed `Q_T`) is a function of public inputs and the opened proof, which is itself public. The secure-zero-on-free scrubs that the prover applies to its witness-derived scratch therefore do no security work on the verify path, and fully threaded they measured a large fixed cost (over 400 ms on the i9 benchmark), so the reconstruct and QS-verify scratch is no longer scrubbed on the verify side. Every prover-side scrub is retained unchanged, and the secret-free property of the verifier scratch is a structural fact of the protocol (the verifier never receives a witness), not a per-buffer judgement call.
 
@@ -968,6 +1076,20 @@ Per-context ownership is a correctness requirement, not a convenience. voleith i
 The proof bytes are bit-identical at every thread count, including serial. This holds because the commit's transcript contribution is a gather-then-hash, not an incremental hash across reps. Each tau job writes only its own disjoint output slices: its `u` slot, its precomputed VOLE-row range (the per-vector offset is a prefix sum over the public depths `k_i`, so it is known without a running accumulator), and, in BAVC, its hash slot `h_all + i*hash_bytes` and disjoint leaf-commitment and leaf-seed entries. The GGM tree is expanded once before dispatch and only read by the jobs.
 
 The only order-dependent steps run serially after the join and read those disjoint slots in index order: the BAVC global commitment `com = H_1(h_0 || ... || h_{tau-1})` and the ConvertToVOLE fold `u = ui[0]`, `c[i-1] = ui[0] XOR ui[i]`. Neither is threaded, and both are a pure function of index-ordered buffers, so execution order does not affect the result. This is the repository's standing determinism posture (FS challenge order and transcript contents match the spec exactly); the gate is reproducing the existing serial cross-validation vectors (h, u, c, v) byte for byte, with no KAT regeneration, plus explicit serial-vs-threaded parity and `_ex(nthreads=N)`-vs-default proof-byte invariance tests.
+
+### No writable process state
+
+The writable process-global state of libtalos_voleith on the prove and verify paths is atomic: the field-backend dispatch pointer (`core/field.c`, set once with a compare-exchange) and two print-once notice flags (`core/field.c`, `core/backend_notice.c`). Separate contexts may therefore be driven from separate application threads with no call made first. (libtalos_ichor resolves its own backends; that is its contract, not described here.) Constant tables are compile-time constants: the Keccak theta^-1 parity table of the round-match engine is `proof/keccak_theta_minv_table.inc`, generated by `tools/keccak_theta_minv/gen.py` and recomputed by `tests/test_keccak_theta_minv.c`. Exceptions, none on a default prove or verify path: the three reference-mode test flags (`voleith_syndrome_bit_ref_mode`, `voleith_gf8_syndrome_ref_mode`, `voleith_gf16_syndrome_ref_mode`, plain `int`, written by tests only), the profiler counters (`VOLEITH_PROFILE` builds only), and the Shipshape witness-generator dispatch table, which is filled by registration before any concurrent use (`parsers/shipshape_witgen_dispatch.h`).
+
+### One commitment, one opening
+
+A commitment is opened at one challenge only. Two openings of one BAVC commitment at index sets that differ in tree `i` give every seed of tree `i`, hence `u` and the witness. The proof bytes are a function of the inputs and the seed, so a prover that repeats a call repeats the proof; what must not happen is a second, different proof on the same commitment. Three rules keep that:
+
+- The grinding loop moves to the next counter for two reasons only, both functions of the transcript: the `w_grind` bits of `chall_3` are not zero, or the opening needs more than `T_open` nodes (`voleith_bavc_open` returns `VOLEITH_BAVC_OPEN_RETRY`). Any other failure inside the loop, an allocation failure included, ends the proof with -1. `tests/test_alloc_fail_prove.c` fails each allocation of a prove call in turn and requires an error or the byte-identical proof.
+- `voleith_*_prove_respond` produces one proof per commit context: after a proof was returned, a second call on the context returns -1.
+- The thread count does not change the proof (previous section).
+
+Faults are outside these rules. A prover that runs twice over equal inputs with no seed, or with a repeated one, makes the same commitment twice. If a hardware or memory fault after the commit changes anything `chall_3` depends on in one of the two runs, that run opens the commitment at another challenge, and the two outputs together give the witness, whether or not the faulted proof verifies. The library does not detect faults and does not verify a proof before returning it. A caller with faults in its threat model passes a fresh seed to every call: the commitments then differ and two outputs have nothing in common.
 
 ### Per-worker scratch: no per-job allocation
 
@@ -1049,9 +1171,10 @@ stays focused on the proof system, and so that consumers can copy the same
 pattern into their own application code without depending on a measurement
 API that would otherwise have to be supported as part of the ABI.
 
-Two examples are wired up out of the box: `example_merkle_gf8` (AES-DM
-nodes) and `example_merkle_grostl_gf8` (wide-node Grøstl).  They were the
-first targets because the prove / verify cost trade-off between the two
+`example_merkle_hirose_gf8` is wired up out of the box, and
+`example_membership_vt_norm_d7_gf8` times the same statement shape across
+the node hashes.  Merkle membership was the
+first target because the prove / verify cost trade-off between the two
 hash families (cheap-but-2⁶⁴ vs. expensive-but-2¹²⁸) is the most
 load-bearing per-application choice in the library, and the only one where
 "how much does that actually cost?" needs to be answered with numbers, not
@@ -1191,7 +1314,7 @@ across a library version boundary.
 - Baum, Braun, de Saint Guilhem, Klooß, Orsini, Roy, Scholl. *Publicly Verifiable Zero-Knowledge and Post-Quantum Signatures from VOLE-in-the-Head*. CRYPTO 2023. ePrint 2023/996.
 - Yang, Sarkar, Weng, Wang. *QuickSilver: Efficient and Affordable Zero-Knowledge Proofs for Circuits and Polynomials over Any Field*. CCS 2021. ePrint 2021/076.
 - Baum, Beck, Delpech de Saint Guilhem, Klooß, Orsini, Roy, Scholl. *Faster VOLEitH Signatures from All-but-One Vector Commitments and Half Trees*. ePrint 2024/097.
-- Canright. *A Very Compact S-Box for AES*. CHES 2005.
+- Boyar, Peralta. *A new combinational logic minimization technique with applications to cryptology*. IACR Cryptology ePrint Archive, Report 2009/191. <https://eprint.iacr.org/2009/191>. Appendix C is the 32-AND AES S-box circuit used by the bit-level AES.
 - Gauravaram, Knudsen, Matusiewicz, Mendel, Rechberger, Schläffer, Thomsen. *Grøstl: a SHA-3 candidate*. SHA-3 competition finalist (Round 3 specification).
 - Hirose. *Some Plausible Constructions of Double-Block-Length Hash Functions*. FSE 2006, LNCS 4047 pp. 210-225. The Hirose-DBL compression and its ideal-cipher collision-resistance proof; instantiated here over AES-256 for the 2¹²⁸-CR Merkle node hash.
 - Reparaz, Balasch, Verbauwhede. *Dude, is my code constant time?* NDSS 2017. (dudect methodology)

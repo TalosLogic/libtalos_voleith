@@ -32,7 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Serialized-header offset of reserved[0] = the vole_kind discriminator
+/* Serialized-header offset of VOLE_KIND, the v2 / v3 discriminator
  * (proof_header.h layout table: byte 10). */
 #define VOLE_KIND_OFFSET 10u
 
@@ -54,7 +54,7 @@ static voleith_circuit_t *
 build_circuit(unsigned int n_wit)
 {
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id *w;
+    voleith_wire_id *w;
     unsigned int i;
 
     if (!c)
@@ -67,7 +67,7 @@ build_circuit(unsigned int n_wit)
     for (i = 0; i < n_wit; i++)
         w[i] = voleith_circuit_add_witness(c);
     for (i = 0; i + 1u < n_wit; i += 2u) {
-        wire_id a = voleith_circuit_add_and(c, w[i], w[i + 1u]);
+        voleith_wire_id a = voleith_circuit_add_and(c, w[i], w[i + 1u]);
         voleith_circuit_assert_zero(c, a);
     }
     free(w);
@@ -99,8 +99,14 @@ run(const char *name, const voleith_params_t *v2, const voleith_params_t *v3,
     }
     memset(fs_seed, 0x5a, sizeof(fs_seed));
 
-    int r2 = voleith_prove(&p2, v2, c, witness, NULL, fs_seed, sizeof(fs_seed));
-    int r3 = voleith_prove(&p3, v3, c, witness, NULL, fs_seed, sizeof(fs_seed));
+    int r2 =
+        voleith_prove(&p2, v2, c, witness, voleith_circuit_witness_byte_len(c),
+                      NULL, voleith_circuit_instance_byte_len(c), fs_seed,
+                      sizeof(fs_seed), NULL, NULL);
+    int r3 =
+        voleith_prove(&p3, v3, c, witness, voleith_circuit_witness_byte_len(c),
+                      NULL, voleith_circuit_instance_byte_len(c), fs_seed,
+                      sizeof(fs_seed), NULL, NULL);
     snprintf(msg, sizeof(msg), "%s: v2 prove ok", name);
     CHECK(r2 == 0, msg);
     snprintf(msg, sizeof(msg), "%s: v3 prove ok", name);
@@ -110,9 +116,13 @@ run(const char *name, const voleith_params_t *v2, const voleith_params_t *v3,
 
     /* Clause 1: one verifier reads both kinds. */
     snprintf(msg, sizeof(msg), "%s: verifier reads v2 proof", name);
-    CHECK(voleith_verify(&p2, v2, c, NULL, fs_seed, sizeof(fs_seed)) == 0, msg);
+    CHECK(voleith_verify(&p2, v2, c, NULL, voleith_circuit_instance_byte_len(c),
+                         fs_seed, sizeof(fs_seed), NULL) == 0,
+          msg);
     snprintf(msg, sizeof(msg), "%s: verifier reads v3 proof", name);
-    CHECK(voleith_verify(&p3, v3, c, NULL, fs_seed, sizeof(fs_seed)) == 0, msg);
+    CHECK(voleith_verify(&p3, v3, c, NULL, voleith_circuit_instance_byte_len(c),
+                         fs_seed, sizeof(fs_seed), NULL) == 0,
+          msg);
 
     /* Discriminator written into header byte 10. */
     snprintf(msg, sizeof(msg), "%s: v2 header discriminator = V2", name);
@@ -127,15 +137,23 @@ run(const char *name, const voleith_params_t *v2, const voleith_params_t *v3,
     /* Clause 2: the discriminator is bound (FS + params fingerprint), not
      * advisory: the wrong kind must reject each proof. */
     snprintf(msg, sizeof(msg), "%s: v3 params reject v2 proof", name);
-    CHECK(voleith_verify(&p2, v3, c, NULL, fs_seed, sizeof(fs_seed)) != 0, msg);
+    CHECK(voleith_verify(&p2, v3, c, NULL, voleith_circuit_instance_byte_len(c),
+                         fs_seed, sizeof(fs_seed), NULL) != 0,
+          msg);
     snprintf(msg, sizeof(msg), "%s: v2 params reject v3 proof", name);
-    CHECK(voleith_verify(&p3, v2, c, NULL, fs_seed, sizeof(fs_seed)) != 0, msg);
+    CHECK(voleith_verify(&p3, v2, c, NULL, voleith_circuit_instance_byte_len(c),
+                         fs_seed, sizeof(fs_seed), NULL) != 0,
+          msg);
 
     /* Clause 4: determinism, each kind. */
     int r2b =
-        voleith_prove(&p2b, v2, c, witness, NULL, fs_seed, sizeof(fs_seed));
+        voleith_prove(&p2b, v2, c, witness, voleith_circuit_witness_byte_len(c),
+                      NULL, voleith_circuit_instance_byte_len(c), fs_seed,
+                      sizeof(fs_seed), NULL, NULL);
     int r3b =
-        voleith_prove(&p3b, v3, c, witness, NULL, fs_seed, sizeof(fs_seed));
+        voleith_prove(&p3b, v3, c, witness, voleith_circuit_witness_byte_len(c),
+                      NULL, voleith_circuit_instance_byte_len(c), fs_seed,
+                      sizeof(fs_seed), NULL, NULL);
     snprintf(msg, sizeof(msg), "%s: v2 proof is deterministic", name);
     CHECK(r2b == 0 && p2b.len == p2.len &&
               memcmp(p2b.data, p2.data, p2.len) == 0,
@@ -161,8 +179,10 @@ run(const char *name, const voleith_params_t *v2, const voleith_params_t *v3,
         CHECK(memcmp(&flipped, v2, sizeof(voleith_params_t)) == 0, msg);
 
         voleith_proof_t pf;
-        int rf = voleith_prove(&pf, &flipped, c, witness, NULL, fs_seed,
-                               sizeof(fs_seed));
+        int rf = voleith_prove(&pf, &flipped, c, witness,
+                               voleith_circuit_witness_byte_len(c), NULL,
+                               voleith_circuit_instance_byte_len(c), fs_seed,
+                               sizeof(fs_seed), NULL, NULL);
         snprintf(msg, sizeof(msg), "%s: discriminator-flip reproduces v2 bytes",
                  name);
         CHECK(rf == 0 && pf.len == p2.len &&

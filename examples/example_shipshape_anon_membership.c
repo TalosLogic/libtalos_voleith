@@ -12,8 +12,8 @@
  *
  * Claim proved: "I know a credential that is a leaf of the public group tree,
  * without revealing which leaf."  The membership statement is loaded from
- * tests/data/shipshape/anon_membership_hirose.ship, which uses the crypto-v2
- * construction stdlib/crypto/merkle/path_secret[hirose_fixed_32].
+ * tests/data/shipshape/anon_membership_hirose.ship, which uses the
+ * construction stdlib/crypto/merkle/path_secret[hirose_fixed_32_norm].
  *
  * Privacy model: the leaf credential, the sibling path, and the per-level
  * directions are ALL witness (private).  Only the group root is public
@@ -21,12 +21,12 @@
  * so distinct membership proofs are unlinkable: nothing but the root is
  * revealed.
  *
- * Hash choice: hirose_fixed_32 uses 32-byte nodes (128-bit collision
+ * Hash choice: hirose_fixed_32_norm uses 32-byte nodes (128-bit collision
  * resistance) with a fixed 32-byte single-block leaf record for minimal proving
  * cost.
  *
  * Tree depth: 8 (256-leaf group).  The node width is fixed at 32 bytes by
- * hirose_fixed_32, so depth scales by changing only the sibling and direction
+ * hirose_fixed_32_norm, so depth scales by changing only the sibling and direction
  * widths: for depth D, sib = D * 32 bytes, dirs = D bytes, N_LEAVES = 2^D, and
  * ext = 32 + D * 32 + D.  The .ship %sib / %dirs widths must match D; %leaf,
  * %root, and the 32 ASSERT_EQUAL lines are depth-independent (the root is one
@@ -34,16 +34,8 @@
  *
  *   ./example_shipshape_anon_membership [path/to/file.ship]
  */
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "shipshape.h"
-#include "shipshape_witgen_construction.h"
-#include "shipshape_witgen_dispatch.h"
-#include "shipshape_witness.h"
-#include "util.h"
+#include "voleith_gf8.h"
+#include "voleith_parsers.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -55,7 +47,7 @@
 #endif
 
 /* Tree shape: depth 8 (256-leaf group); the secret member sits at index 100.
- * The node width is fixed at 32 bytes (hirose_fixed_32), so depth scales by
+ * The node width is fixed at 32 bytes (hirose_fixed_32_norm), so depth scales by
  * changing only MEM_DEPTH: sib = MEM_DEPTH * 32, dirs = MEM_DEPTH,
  * N_LEAVES = 2^MEM_DEPTH, ext = 32 + MEM_DEPTH * 32 + MEM_DEPTH. */
 #define MEM_DEPTH 8
@@ -69,7 +61,7 @@ main(int argc, char **argv)
                                   : VOLEITH_SHIPSHAPE_DATA_DIR
                            "/anon_membership_hirose.ship";
     const voleith_params_t *params = &voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_fixed32;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_fixed32_norm;
     voleith_shipshape_parsed_t p;
     voleith_proof_t proof;
     uint8_t member_cred[32];
@@ -111,7 +103,7 @@ main(int argc, char **argv)
     printf("  constraints:  %zu\n\n",
            voleith_gf8_circuit_constraint_count(p.circuit));
 
-    /* Confirm the file matches the depth-8 hirose_fixed_32 membership layout. */
+    /* Confirm the file matches the depth-8 hirose_fixed_32_norm membership layout. */
     ext_len = voleith_shipshape_external_witness_len(&p);
     inst_count = voleith_gf8_circuit_instance_count(p.circuit);
     if (ext_len != sizeof(ext) || inst_count != node_bytes) {
@@ -123,7 +115,7 @@ main(int argc, char **argv)
     }
 
     /*
-     * 2. Build the public group tree with the hirose_fixed_32 vt.
+     * 2. Build the public group tree with the hirose_fixed_32_norm vt.
      *
      * The secret member credential is the RAW 32-byte preimage; the
      * construction hashes it into a leaf internally.  Every other leaf secret
@@ -177,9 +169,9 @@ main(int argc, char **argv)
     memcpy(ext + 32 + MEM_DEPTH * 32, dirs, MEM_DEPTH);
 
     /*
-     * 4. Register the W8 Tier 2a native hirose construction backend so witness
+     * 4. Register the Tier 2a native hirose construction backend so witness
      * dispatch uses the fast path.  The generic Tier 1 evaluator is an
-     * always-correct fallback when no backend is registered (the W8
+     * always-correct fallback when no backend is registered (the
      * fail-closed speed layer).
      */
     voleith_shipshape_witgen_reset();
@@ -202,8 +194,8 @@ main(int argc, char **argv)
 
     /* 6. Prove. */
     memset(fs_seed, 0x5A, sizeof(fs_seed));
-    r = voleith_gf8_prove_v2(&proof, params, p.circuit, witness, witness_len,
-                             root, node_bytes, fs_seed, sizeof(fs_seed));
+    r = voleith_gf8_prove(&proof, params, p.circuit, witness, witness_len, root,
+                          node_bytes, fs_seed, sizeof(fs_seed), NULL, NULL);
     if (r != 0) {
         fprintf(stderr, "prove failed (%d)\n", r);
         goto out_witness;
@@ -211,15 +203,15 @@ main(int argc, char **argv)
     printf("Proof:             %zu bytes\n\n", proof.len);
 
     /* 7. Verify. */
-    r = voleith_gf8_verify_v2(&proof, params, p.circuit, root, node_bytes,
-                              fs_seed, sizeof(fs_seed));
+    r = voleith_gf8_verify(&proof, params, p.circuit, root, node_bytes, fs_seed,
+                           sizeof(fs_seed), NULL);
     printf("Verification: %s\n", r == 0 ? "PASS" : "FAIL");
 
     /* 8. Tamper check: flip proof byte 0; verify must reject. */
     if (r == 0) {
         proof.data[0] ^= 0xFF;
-        r = voleith_gf8_verify_v2(&proof, params, p.circuit, root, node_bytes,
-                                  fs_seed, sizeof(fs_seed));
+        r = voleith_gf8_verify(&proof, params, p.circuit, root, node_bytes,
+                               fs_seed, sizeof(fs_seed), NULL);
         tamper_detected = (r != 0);
         proof.data[0] ^= 0xFF;
         printf("Tamper detection: %s\n", tamper_detected ? "PASS" : "FAIL");

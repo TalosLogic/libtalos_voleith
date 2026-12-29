@@ -8,7 +8,7 @@
  *
  * A proof is produced once (single-threaded) and then verified repeatedly,
  * varying only the worker-thread count passed through
- * voleith_gf8_verify_reconstruct_ex's threading options.  What is parallelized
+ * voleith_gf8_verify_reconstruct's threading options.  What is parallelized
  * is VOLE reconstruct: the tau leaf-commitment loop (BAVC.Reconstruct) and the
  * per-vector ConvertToVOLE loop, mirroring the prover's tau-rep commit.  Phase
  * 2 (the QuickSilver verify / respond) is NOT threaded by T3.4a and is not
@@ -28,10 +28,7 @@
  * macOS keeps __DARWIN_C_LEVEL above the guard that would otherwise hide
  * snprintf in <stdio.h>. */
 #define _POSIX_C_SOURCE 200112L
-
-#include "aes_norm_gf8_circuit.h"
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
+#include "voleith_gf8.h"
 
 #include <ichor/cpu.h>
 #include <ichor/pool.h>
@@ -81,18 +78,18 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
         goto done;
 
     /* Produce one proof single-threaded; reused across every verify below. */
-    if (voleith_gf8_prove_v2_ex(&p, params, c, witness, wlen, instance, ilen,
-                                label, strlen(label), &serial) != 0) {
+    if (voleith_gf8_prove(&p, params, c, witness, wlen, instance, ilen, label,
+                          strlen(label), &serial, NULL) != 0) {
         fprintf(stderr, "%s: prove failed\n", label);
         goto done;
     }
-    int full_ok = (voleith_gf8_verify_v2(&p, params, c, instance, ilen, label,
-                                         strlen(label)) == 0);
+    int full_ok = (voleith_gf8_verify(&p, params, c, instance, ilen, label,
+                                      strlen(label), NULL) == 0);
 
     printf("  [%s]  witness %zu B, mul gates %zu, proof %zu B  verify=%s\n",
            label, voleith_gf8_circuit_witness_count(c),
            voleith_gf8_circuit_mul_count(c),
-           voleith_gf8_proof_byte_size(params, ell), full_ok ? "OK" : "FAIL");
+           voleith_gf8_proof_byte_size(params, c), full_ok ? "OK" : "FAIL");
     printf("    %-10s %10s %10s %9s %6s\n", "workers", "min(ms)", "median(ms)",
            "speedup", "det");
 
@@ -119,8 +116,8 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
 
         for (int w = 0; w < BENCH_WARMUP; w++) {
             voleith_gf8_verifier_reconstruct_t *vc = NULL;
-            if (voleith_gf8_verify_reconstruct_ex(&vc, &p, params, c, blob,
-                                                  &opts) != 0) {
+            if (voleith_gf8_verify_reconstruct(&vc, &p, params, c, blob, &opts,
+                                               NULL, 0, NULL, 0) != 0) {
                 fprintf(stderr, "%s: reconstruct failed (warmup, n=%u)\n",
                         label, nt);
                 goto done;
@@ -130,8 +127,8 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
         for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
             voleith_gf8_verifier_reconstruct_t *vc = NULL;
             uint64_t t0 = bench_now_ns();
-            int r = voleith_gf8_verify_reconstruct_ex(&vc, &p, params, c, blob,
-                                                      &opts);
+            int r = voleith_gf8_verify_reconstruct(&vc, &p, params, c, blob,
+                                                   &opts, NULL, 0, NULL, 0);
             uint64_t t1 = bench_now_ns();
             if (r != 0) {
                 fprintf(stderr, "%s: reconstruct failed (n=%u)\n", label, nt);
@@ -178,7 +175,7 @@ run_aes(const char *label, int key_bits)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     size_t key_bytes = (key_bits == 256) ? 32u : 16u;
-    gf8_wire_id key_wires[32], pt_wires[16], ct_computed[16];
+    voleith_gf8_wire_id key_wires[32], pt_wires[16], ct_computed[16];
     uint8_t ct_ref[16], instance[32];
     uint8_t *witness = NULL;
     size_t wlen;
@@ -193,12 +190,12 @@ run_aes(const char *label, int key_bits)
         pt_wires[i] = voleith_gf8_add_instance(c);
 
     if (key_bits == 256)
-        aes256_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+        voleith_aes256_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
     else
-        aes128_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+        voleith_aes128_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
 
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, ct_computed[i], ct_inst);
     }
 
@@ -208,9 +205,9 @@ run_aes(const char *label, int key_bits)
         goto done;
 
     if (key_bits == 256)
-        aes256_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
+        voleith_aes256_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
     else
-        aes128_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
+        voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
 
     memcpy(instance, PT, 16);
     memcpy(instance + 16, ct_ref, 16);

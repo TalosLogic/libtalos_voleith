@@ -96,7 +96,7 @@ run_eval(const voleith_node_hash_vt *vt, int tamper)
 
     /* Opener leaf = OWF(sk || id); a 4-leaf tree; path for leaf 0. */
     memset(leaves, 0, sizeof(leaves));
-    if (rs_leaf_gf8_hash(vt, sk, 16, id, 16, leaves) != 0)
+    if (voleith_rs_leaf_gf8_hash(vt, sk, 16, id, 16, leaves) != 0)
         goto done;
     for (i = 1; i < n_leaves; i++)
         leaves[i * 16] = (uint8_t)(0x11u * i);
@@ -115,7 +115,7 @@ run_eval(const voleith_node_hash_vt *vt, int tamper)
     cfg.opener_pk_bytes = Mlen;
 
     c = voleith_gf8_circuit_new();
-    if (voleith_rs_build_circuit(c, &cfg, &L) != 0)
+    if (voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f_v3, &L) != 0)
         goto done;
 
     witness = calloc(L.witness_bytes ? L.witness_bytes : 1, 1);
@@ -167,13 +167,15 @@ main(void)
 {
     printf("test_rs_opener_e2e_gf8 (OP.CIRC.4 full tuple, set 128_5)\n");
 
-    printf("-- frozen node hash (aes-dm) --\n");
+    printf("-- d7 node hash (aes-dm-d7) --\n");
     check("honest (id, support, s, tag_ct) accepts",
-          run_eval(&voleith_node_hash_aes_dm, 0) == 1);
-    check("wrong s bit rejects", run_eval(&voleith_node_hash_aes_dm, 1) == 0);
-    check("wrong tag_ct rejects", run_eval(&voleith_node_hash_aes_dm, 2) == 0);
+          run_eval(&voleith_node_hash_aes_dm_d7, 0) == 1);
+    check("wrong s bit rejects",
+          run_eval(&voleith_node_hash_aes_dm_d7, 1) == 0);
+    check("wrong tag_ct rejects",
+          run_eval(&voleith_node_hash_aes_dm_d7, 2) == 0);
     check("malformed support (duplicate) rejects",
-          run_eval(&voleith_node_hash_aes_dm, 3) == 0);
+          run_eval(&voleith_node_hash_aes_dm_d7, 3) == 0);
 
     printf("-- norm node hash (aes-dm-norm) --\n");
     check("norm: honest (id, support, s, tag_ct) accepts",

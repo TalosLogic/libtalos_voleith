@@ -56,15 +56,15 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     gf2x_t ga, gb, gm, gr;
     unsigned int k;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
-    gf2x_zero(&gm);
-    gf2x_setbit(&gm, lambda);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_zero(&gm);
+    voleith_gf2x_setbit(&gm, lambda);
     for (k = 0; k < 12u; k++)
         if ((red >> k) & 1u)
-            gf2x_setbit(&gm, k);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+            voleith_gf2x_setbit(&gm, k);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 /* gamma_z = Horner_X(zc, Delta): evaluate the degree-d coefficient vector. */

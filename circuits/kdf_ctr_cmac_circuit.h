@@ -49,7 +49,7 @@
  *   n = ceil(output_bits / 128) CMAC calls.
  *   Each CMAC call costs (1 + ceil(msg_bytes / 16)) × AES_AND_gates,
  *   where msg_bytes = 4 + fixed_input_bytes (4-byte counter prefix),
- *   and AES_AND_gates = 7200 (AES-128) or 9936 (AES-256).
+ *   and AES_AND_gates = 6400 (AES-128) or 8832 (AES-256).
  *
  * Constraints:
  *   - key_bits must be 128 or 256.
@@ -65,7 +65,7 @@
 #include <stddef.h>
 
 /*
- * kdf_ctr_cmac_circuit - KDF in Counter Mode using AES-CMAC as PRF.
+ * voleith_kdf_ctr_cmac_circuit - KDF in Counter Mode using AES-CMAC as PRF.
  *
  * Appends gates to circuit c for NIST SP 800-108r1 Section 4.1.
  *
@@ -79,10 +79,21 @@
  *   output             - caller-allocated array of output_bits wire IDs;
  *                        receives wire IDs for derived keying material K_OUT
  *   output_bits        - requested output length in bits (multiple of 8, > 0)
+ *
+ * When 32 + fixed_input_bits is above the message limit of this builder, when
+ * fixed_input_bits is not a multiple of 8, when key_bits is not 128 or 256,
+ * when output_bits is 0 or not a multiple of 8, or when key, output (or
+ * fixed_input with fixed_input_bits > 0) is NULL, nothing is added, `output`
+ * is filled with VOLEITH_WIRE_ID_INVALID and voleith_circuit_ok() returns 0
+ * from then on.  An output_bits of more than 2^32 - 1 blocks of 128 bits
+ * (the range of the counter), or one whose block count would wrap, is
+ * refused the same way, except that `output` is not written: its length is
+ * the argument that was refused.
  */
-void kdf_ctr_cmac_circuit(voleith_circuit_t *c, const wire_id *key,
-                          size_t key_bits, const wire_id *fixed_input,
-                          size_t fixed_input_bits, wire_id *output,
-                          size_t output_bits);
+void voleith_kdf_ctr_cmac_circuit(voleith_circuit_t *c,
+                                  const voleith_wire_id *key, size_t key_bits,
+                                  const voleith_wire_id *fixed_input,
+                                  size_t fixed_input_bits,
+                                  voleith_wire_id *output, size_t output_bits);
 
 #endif /* VOLEITH_KDF_CTR_CMAC_CIRCUIT_H */

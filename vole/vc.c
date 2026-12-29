@@ -12,12 +12,41 @@
 #include "prg.h"
 #include "hash.h"
 #include "util.h"
+#include "stack_scrub.h"
 #include <assert.h>
 #include <ichor/pool.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* ---- Parameter initialization ---- */
+
+/*
+ * (lambda, tau, w_grind, T_open) of the twelve named parameter sets
+ * (proof/proof.c, voleith_params_em_*): nine tuples, the three "s" sets
+ * being the same in v2 and v3.  tests/test_params_reject.c checks that the
+ * tuple of every named set is here and that near misses are not.
+ */
+static const struct {
+    int lambda, tau, w_grind, T_open;
+} VC_NAMED_TUPLES[] = {
+    {128, 11, 7, 103}, {128, 16, 8, 112}, {128, 17, 8, 105},
+    {192, 16, 8, 162}, {192, 24, 8, 176}, {192, 25, 8, 171},
+    {256, 22, 6, 218}, {256, 32, 8, 234}, {256, 33, 8, 229},
+};
+
+static int
+vc_tuple_is_named(int lambda, int tau, int w_grind, int T_open)
+{
+    size_t i;
+
+    for (i = 0; i < sizeof(VC_NAMED_TUPLES) / sizeof(VC_NAMED_TUPLES[0]); i++)
+        if (VC_NAMED_TUPLES[i].lambda == lambda &&
+            VC_NAMED_TUPLES[i].tau == tau &&
+            VC_NAMED_TUPLES[i].w_grind == w_grind &&
+            VC_NAMED_TUPLES[i].T_open == T_open)
+            return 1;
+    return 0;
+}
 
 int
 voleith_vc_params_init(voleith_vc_params_t *params, int lambda, int tau,
@@ -27,7 +56,13 @@ voleith_vc_params_init(voleith_vc_params_t *params, int lambda, int tau,
         return -1;
     if (tau <= 0)
         return -1;
-    if (n_leafcom != 2 && n_leafcom != 3)
+    /*
+     * N5 (SEC-9): only the FAEST-EM leaf commitment (n_leafcom = 2) is
+     * implemented.  n_leafcom = 3 (FAEST's LeafHash) is not: accepting it
+     * would leave every leaf commitment all-zero, so the commitment hash
+     * would not depend on the seeds.
+     */
+    if (n_leafcom != 2)
         return -1;
     if (T_open <= 0)
         return -1;
@@ -43,6 +78,15 @@ voleith_vc_params_init(voleith_vc_params_t *params, int lambda, int tau,
      *     array in vole/convert.c and risks `1 << k` past size_t width.
      */
     if (w_grind < 0 || w_grind >= lambda)
+        return -1;
+    /*
+     * D9 (SEC-9): the named sets only, at this layer as at
+     * voleith_params_validate.  The security of the commitment and of the
+     * grinding is stated for these tuples and for no other; a direct caller
+     * could otherwise commit on, say, lambda 256 with tau 62 and T_open 1.
+     * The range tests above stay as the guard of the arithmetic below.
+     */
+    if (!vc_tuple_is_named(lambda, tau, w_grind, T_open))
         return -1;
 
     /*
@@ -71,6 +115,20 @@ voleith_vc_params_init(voleith_vc_params_t *params, int lambda, int tau,
     params->L = (size_t)params->tau1 * two_k + (size_t)params->tau0 * two_km1;
 
     return 0;
+}
+
+int
+voleith_vc_params_is_named(const voleith_vc_params_t *params)
+{
+    voleith_vc_params_t ref;
+
+    if (params == NULL ||
+        voleith_vc_params_init(&ref, params->lambda, params->tau,
+                               params->w_grind, params->n_leafcom,
+                               params->T_open) != 0)
+        return 0;
+    return params->k == ref.k && params->tau0 == ref.tau0 &&
+           params->tau1 == ref.tau1 && params->L == ref.L;
 }
 
 size_t
@@ -383,8 +441,8 @@ typedef struct {
  * PosInTree leaves), so fusing the compute and hash steps changes no output.
  * Returns 0 (no failure path today; leaf_commit_em is infallible).
  */
-static int
-bavc_commit_vector_job(size_t i, void *ud, ichor_job_ctx_t *jctx)
+VOLEITH_SECRET_BODY static int
+bavc_commit_vector_job_body(size_t i, void *ud, ichor_job_ctx_t *jctx)
 {
     const bavc_commit_job_t *a = ud;
     const voleith_vc_params_t *params = a->params;
@@ -425,6 +483,18 @@ bavc_commit_vector_job(size_t i, void *ud, ichor_job_ctx_t *jctx)
     return 0;
 }
 
+/* The pool job: the body in a frame of its own, then the wipe of the stack
+ * it used (core/stack_scrub.h). */
+static int
+bavc_commit_vector_job(size_t i, void *ud, ichor_job_ctx_t *jctx)
+{
+    int rc;
+
+    rc = bavc_commit_vector_job_body(i, ud, jctx);
+    voleith_stack_scrub();
+    return rc;
+}
+
 int
 voleith_bavc_commit(voleith_bavc_t *result, const voleith_vc_params_t *params,
                     const uint8_t *root_seed, const uint8_t iv[16],
@@ -440,6 +510,13 @@ voleith_bavc_commit(voleith_bavc_t *result, const voleith_vc_params_t *params,
     result->seed_bytes = sb;
     result->leaf_coms = NULL;
     result->leaf_seeds = NULL;
+    result->tree.nodes = NULL;
+    result->tree.L = 0;
+
+    /* D9 (SEC-9): the struct is the one voleith_vc_params_init makes for a
+     * named set; a caller cannot fill it by hand with another tuple. */
+    if (!voleith_vc_params_is_named(params))
+        return -1;
 
     /* Step 1: Expand GGM tree (lines 5-7 of Figure 5.4) */
     if (voleith_ggm_tree_alloc(&result->tree, L, lambda) != 0)
@@ -632,6 +709,11 @@ voleith_bavc_open(voleith_bavc_opening_t *opening, const voleith_bavc_t *bavc,
     opening->data_len = 0;
     opening->n_revealed = 0;
 
+    /* D9 (SEC-9): the struct is the one voleith_vc_params_init makes for a
+     * named set; a caller cannot fill it by hand with another tuple. */
+    if (!voleith_vc_params_is_named(params))
+        return -1;
+
     /*
      * V-12: Validate i_delta[i] < N_i for every vector.  Without this,
      * voleith_pos_in_tree() can return alpha outside [L-1, 2L-2],
@@ -677,8 +759,10 @@ voleith_bavc_open(voleith_bavc_opening_t *opening, const voleith_bavc_t *bavc,
     }
     size_t n_revealed = n_h - 2 * (size_t)tau + 1;
     if (n_revealed > (size_t)params->T_open) {
+        /* The one result a prover retries on (vc.h); every other failure of
+         * this function is -1. */
         free(S);
-        return -1;
+        return VOLEITH_BAVC_OPEN_RETRY;
     }
 
     /* Allocate the output buffer */
@@ -839,6 +923,11 @@ voleith_bavc_reconstruct_ex(voleith_bavc_reconstruct_t *rec,
     rec->com_bytes = com_bytes;
     rec->L = L;
     memset(rec->com, 0, sizeof(rec->com));
+
+    /* D9 (SEC-9): the struct is the one voleith_vc_params_init makes for a
+     * named set; a caller cannot fill it by hand with another tuple. */
+    if (!voleith_vc_params_is_named(params))
+        return -1;
 
     /*
      * V-1: Validate the opening buffer length against the expected

@@ -2,12 +2,12 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_shipshape_witgen_construction_failclosed.c - W8.6 fail-closed property
- * test for a crypto-v2 CONSTRUCTION witness backend.
+ * test_shipshape_witgen_construction_failclosed.c - fail-closed property
+ * test for a CONSTRUCTION witness backend.
  *
- * Mirrors test_shipshape_witgen_failclosed.c (the W8.4 FIXED-entry version),
- * but the vehicle is the hash-parametric construction ring_sig/v1[aes_dm] over
- * a REAL satisfiable depth-2 tree.  Under the W8.4 interleaved skip a registered
+ * Mirrors test_shipshape_witgen_failclosed.c (the FIXED-entry version), but
+ * the vehicle is the hash-parametric construction ring_sig/v1[aes_dm_norm]
+ * over a REAL satisfiable depth-2 tree.  Under the interleaved skip a registered
  * backend is AUTHORITATIVE: the generic forward pass no longer recomputes the
  * inverse for a dispatched slot, so a WRONG construction backend produces a
  * wrong witness.  The fail-closed guarantee (the witness-generation design §7.1, §7.5)
@@ -58,22 +58,21 @@ check(const char *name, int cond)
     }
 }
 
-/* crypto-v2 header. */
-#define HDR_V2                                                                 \
-    ".shipshape 1\n"                                                           \
+#define HDR                                                                    \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v2\n"
+    "stdlib crypto-v1\n"
 
-/* ring_sig/v1[aes_dm]: sk=16, depth=2, sib=32, root(inst)=16. */
+/* ring_sig/v1[aes_dm_norm]: sk=16, depth=2, sib=32, root(inst)=16. */
 static const char RING_SIG_SRC[] =
-    HDR_V2 "WITNESS  -> %sk   : byte[16]\n"
-           "WITNESS  -> %dirs : byte[2]\n"
-           "WITNESS  -> %sib  : byte[32]\n"
-           "INSTANCE -> %root : byte[16]\n"
-           "stdlib/crypto/ring_sig/v1[aes_dm](%sk, %dirs, %sib, %root)\n";
+    HDR "WITNESS  -> %sk   : byte[16]\n"
+        "WITNESS  -> %dirs : byte[2]\n"
+        "WITNESS  -> %sib  : byte[32]\n"
+        "INSTANCE -> %root : byte[16]\n"
+        "stdlib/crypto/ring_sig/v1[aes_dm_norm](%sk, %dirs, %sib, %root)\n";
 
 /* The exact bracketed name the wrong backend registers under. */
-#define RING_SIG_NAME "stdlib/crypto/ring_sig/v1[aes_dm]"
+#define RING_SIG_NAME "stdlib/crypto/ring_sig/v1[aes_dm_norm]"
 
 static const uint8_t FS_SEED[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
                                     0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC,
@@ -90,8 +89,8 @@ zfree(uint8_t *buf, size_t len)
 
 /*
  * Build a real two-leaf-level tree (n_leaves=4, depth=2, leaf_index=0 so
- * dirs={0,0}) with the aes_dm software oracles.  Copied verbatim from
- * test_shipshape_crypto_v2_proof.c.
+ * dirs={0,0}) with the aes_dm_norm software oracles (the tree of
+ * test_shipshape_crypto_v2_proof.c).
  *
  * Input: sk (16 bytes) as the raw leaf secret.
  * Output: sib_out (32 bytes), root_out (16 bytes).
@@ -100,7 +99,7 @@ zfree(uint8_t *buf, size_t len)
 static int
 build_tree(const uint8_t *sk, uint8_t *sib_out, uint8_t *root_out)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     size_t W = vt->node_bytes; /* 16 */
 
     static const uint8_t seed1[16] = {0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45,
@@ -298,15 +297,15 @@ test_prove_rejects_wrong_backend(const uint8_t *root)
           r == 0 && wit != NULL);
 
     if (r == 0 && wit != NULL) {
-        r = voleith_gf8_prove_v2(&proof, params, p.circuit, wit, wit_len, rt,
-                                 16, FS_SEED, sizeof(FS_SEED));
+        r = voleith_gf8_prove(&proof, params, p.circuit, wit, wit_len, rt, 16,
+                              FS_SEED, sizeof(FS_SEED), NULL, NULL);
         if (r != 0) {
             /* Prover refused the unsatisfied circuit: fail-closed. */
             check("prove-reject: prover refuses unsatisfied circuit", 1);
         } else {
             /* If prove unexpectedly succeeds, verify MUST reject. */
-            r = voleith_gf8_verify_v2(&proof, params, p.circuit, rt, 16,
-                                      FS_SEED, sizeof(FS_SEED));
+            r = voleith_gf8_verify(&proof, params, p.circuit, rt, 16, FS_SEED,
+                                   sizeof(FS_SEED), NULL);
             check("prove-reject: verify rejects bad-witness proof", r != 0);
             voleith_proof_free(&proof);
         }
@@ -363,13 +362,13 @@ test_real_backend_transparent(const uint8_t *genuine, size_t genuine_len,
 
     /* The dispatched (correct) witness proves and verifies. */
     if (dispatched != NULL) {
-        r = voleith_gf8_prove_v2(&proof, params, p.circuit, dispatched,
-                                 dispatched_len, rt, 16, FS_SEED,
-                                 sizeof(FS_SEED));
+        r = voleith_gf8_prove(&proof, params, p.circuit, dispatched,
+                              dispatched_len, rt, 16, FS_SEED, sizeof(FS_SEED),
+                              NULL, NULL);
         check("control: correct witness proves", r == 0);
         if (r == 0) {
-            r = voleith_gf8_verify_v2(&proof, params, p.circuit, rt, 16,
-                                      FS_SEED, sizeof(FS_SEED));
+            r = voleith_gf8_verify(&proof, params, p.circuit, rt, 16, FS_SEED,
+                                   sizeof(FS_SEED), NULL);
             check("control: proof verifies", r == 0);
             voleith_proof_free(&proof);
         }

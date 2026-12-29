@@ -1,0 +1,177 @@
+# AES-128 with the degree-7 S-box, written from opcodes alone: no
+# registry call.  The circuit is the one voleith_aes128_d7_gf8_circuit
+# builds, wire for wire (tests/test_shipshape_raw_opcodes.c compares
+# the fingerprints).  v3 parameter sets.
+#
+# Every WITNESS below is external: besides the key, the caller supplies
+# the 16 reset-state bytes of each of the five round pairs
+# (voleith_aes128_d7_gf8_build_witness computes them).  The 40
+# key-schedule inverses are INV outputs and are filled by the witness
+# generator.
+.shipshape 2
+field GF(2^8) irreducible 0x11B
+stdlib crypto-v1
+
+# The key-schedule S-box: the inverse, the AES affine map, the constant.
+subcircuit user/sbox (%x : byte) -> (%y : byte) {
+    INV %x -> %i
+    LINEAR_MAP [0xF1 0xE3 0xC7 0x8F 0x1F 0x3E 0x7C 0xF8] %i -> %l
+    ADD_CONST %l 0x63 -> %y
+}
+
+# MixColumns on one column.  The matrix is multiplication by 0x02.
+subcircuit user/mixcol (%a : byte[4]) -> (%o0 : byte, %o1 : byte, %o2 : byte, %o3 : byte) {
+    LINEAR_MAP [0x80 0x81 0x02 0x84 0x88 0x10 0x20 0x40] %a[0] -> %x0
+    LINEAR_MAP [0x80 0x81 0x02 0x84 0x88 0x10 0x20 0x40] %a[1] -> %x1
+    LINEAR_MAP [0x80 0x81 0x02 0x84 0x88 0x10 0x20 0x40] %a[2] -> %x2
+    LINEAR_MAP [0x80 0x81 0x02 0x84 0x88 0x10 0x20 0x40] %a[3] -> %x3
+    ADD %x0 %a[0] -> %t0
+    ADD %x1 %a[1] -> %t1
+    ADD %x2 %a[2] -> %t2
+    ADD %x3 %a[3] -> %t3
+    ADD %x0 %t1 -> %u0
+    ADD %u0 %a[2] -> %v0
+    ADD %v0 %a[3] -> %o0
+    ADD %a[0] %x1 -> %u1
+    ADD %u1 %t2 -> %v1
+    ADD %v1 %a[3] -> %o1
+    ADD %a[0] %a[1] -> %u2
+    ADD %u2 %x2 -> %v2
+    ADD %v2 %t3 -> %o2
+    ADD %t0 %a[1] -> %u3
+    ADD %u3 %a[2] -> %v3
+    ADD %v3 %x3 -> %o3
+}
+
+WITNESS -> %key : byte[16]
+INSTANCE -> %pt : byte[16]
+INSTANCE -> %ct : byte[16]
+
+# Key schedule: round keys 1 to 10, four words each.
+user/sbox(%key[13]) -> %s1_0
+user/sbox(%key[14]) -> %s1_1
+user/sbox(%key[15]) -> %s1_2
+user/sbox(%key[12]) -> %s1_3
+ADD_CONST %s1_0 0x01 -> %t1
+ADD %key[0] ++ %key[1] ++ %key[2] ++ %key[3] %t1 ++ %s1_1 ++ %s1_2 ++ %s1_3 -> %w1_0
+ADD %key[4] ++ %key[5] ++ %key[6] ++ %key[7] %w1_0 -> %w1_1
+ADD %key[8] ++ %key[9] ++ %key[10] ++ %key[11] %w1_1 -> %w1_2
+ADD %key[12] ++ %key[13] ++ %key[14] ++ %key[15] %w1_2 -> %w1_3
+user/sbox(%w1_3[1]) -> %s2_0
+user/sbox(%w1_3[2]) -> %s2_1
+user/sbox(%w1_3[3]) -> %s2_2
+user/sbox(%w1_3[0]) -> %s2_3
+ADD_CONST %s2_0 0x02 -> %t2
+ADD %w1_0 %t2 ++ %s2_1 ++ %s2_2 ++ %s2_3 -> %w2_0
+ADD %w1_1 %w2_0 -> %w2_1
+ADD %w1_2 %w2_1 -> %w2_2
+ADD %w1_3 %w2_2 -> %w2_3
+user/sbox(%w2_3[1]) -> %s3_0
+user/sbox(%w2_3[2]) -> %s3_1
+user/sbox(%w2_3[3]) -> %s3_2
+user/sbox(%w2_3[0]) -> %s3_3
+ADD_CONST %s3_0 0x04 -> %t3
+ADD %w2_0 %t3 ++ %s3_1 ++ %s3_2 ++ %s3_3 -> %w3_0
+ADD %w2_1 %w3_0 -> %w3_1
+ADD %w2_2 %w3_1 -> %w3_2
+ADD %w2_3 %w3_2 -> %w3_3
+user/sbox(%w3_3[1]) -> %s4_0
+user/sbox(%w3_3[2]) -> %s4_1
+user/sbox(%w3_3[3]) -> %s4_2
+user/sbox(%w3_3[0]) -> %s4_3
+ADD_CONST %s4_0 0x08 -> %t4
+ADD %w3_0 %t4 ++ %s4_1 ++ %s4_2 ++ %s4_3 -> %w4_0
+ADD %w3_1 %w4_0 -> %w4_1
+ADD %w3_2 %w4_1 -> %w4_2
+ADD %w3_3 %w4_2 -> %w4_3
+user/sbox(%w4_3[1]) -> %s5_0
+user/sbox(%w4_3[2]) -> %s5_1
+user/sbox(%w4_3[3]) -> %s5_2
+user/sbox(%w4_3[0]) -> %s5_3
+ADD_CONST %s5_0 0x10 -> %t5
+ADD %w4_0 %t5 ++ %s5_1 ++ %s5_2 ++ %s5_3 -> %w5_0
+ADD %w4_1 %w5_0 -> %w5_1
+ADD %w4_2 %w5_1 -> %w5_2
+ADD %w4_3 %w5_2 -> %w5_3
+user/sbox(%w5_3[1]) -> %s6_0
+user/sbox(%w5_3[2]) -> %s6_1
+user/sbox(%w5_3[3]) -> %s6_2
+user/sbox(%w5_3[0]) -> %s6_3
+ADD_CONST %s6_0 0x20 -> %t6
+ADD %w5_0 %t6 ++ %s6_1 ++ %s6_2 ++ %s6_3 -> %w6_0
+ADD %w5_1 %w6_0 -> %w6_1
+ADD %w5_2 %w6_1 -> %w6_2
+ADD %w5_3 %w6_2 -> %w6_3
+user/sbox(%w6_3[1]) -> %s7_0
+user/sbox(%w6_3[2]) -> %s7_1
+user/sbox(%w6_3[3]) -> %s7_2
+user/sbox(%w6_3[0]) -> %s7_3
+ADD_CONST %s7_0 0x40 -> %t7
+ADD %w6_0 %t7 ++ %s7_1 ++ %s7_2 ++ %s7_3 -> %w7_0
+ADD %w6_1 %w7_0 -> %w7_1
+ADD %w6_2 %w7_1 -> %w7_2
+ADD %w6_3 %w7_2 -> %w7_3
+user/sbox(%w7_3[1]) -> %s8_0
+user/sbox(%w7_3[2]) -> %s8_1
+user/sbox(%w7_3[3]) -> %s8_2
+user/sbox(%w7_3[0]) -> %s8_3
+ADD_CONST %s8_0 0x80 -> %t8
+ADD %w7_0 %t8 ++ %s8_1 ++ %s8_2 ++ %s8_3 -> %w8_0
+ADD %w7_1 %w8_0 -> %w8_1
+ADD %w7_2 %w8_1 -> %w8_2
+ADD %w7_3 %w8_2 -> %w8_3
+user/sbox(%w8_3[1]) -> %s9_0
+user/sbox(%w8_3[2]) -> %s9_1
+user/sbox(%w8_3[3]) -> %s9_2
+user/sbox(%w8_3[0]) -> %s9_3
+ADD_CONST %s9_0 0x1B -> %t9
+ADD %w8_0 %t9 ++ %s9_1 ++ %s9_2 ++ %s9_3 -> %w9_0
+ADD %w8_1 %w9_0 -> %w9_1
+ADD %w8_2 %w9_1 -> %w9_2
+ADD %w8_3 %w9_2 -> %w9_3
+user/sbox(%w9_3[1]) -> %s10_0
+user/sbox(%w9_3[2]) -> %s10_1
+user/sbox(%w9_3[3]) -> %s10_2
+user/sbox(%w9_3[0]) -> %s10_3
+ADD_CONST %s10_0 0x36 -> %t10
+ADD %w9_0 %t10 ++ %s10_1 ++ %s10_2 ++ %s10_3 -> %w10_0
+ADD %w9_1 %w10_0 -> %w10_1
+ADD %w9_2 %w10_1 -> %w10_2
+ADD %w9_3 %w10_2 -> %w10_3
+
+# Five round pairs.  Pair r takes the S-box inputs %st<r> and round key
+# 2r + 1, and commits the reset state %sx<r>.
+ADD %pt %key -> %st0
+WITNESS -> %sx0 : byte[16]
+ASSERT_AES_D7_ROUNDPAIR %st0 %sx0 %w1_0 ++ %w1_1 ++ %w1_2 ++ %w1_3
+user/mixcol(%sx0[0] ++ %sx0[1] ++ %sx0[2] ++ %sx0[3]) -> %m0_0, %m0_1, %m0_2, %m0_3
+user/mixcol(%sx0[4] ++ %sx0[5] ++ %sx0[6] ++ %sx0[7]) -> %m0_4, %m0_5, %m0_6, %m0_7
+user/mixcol(%sx0[8] ++ %sx0[9] ++ %sx0[10] ++ %sx0[11]) -> %m0_8, %m0_9, %m0_10, %m0_11
+user/mixcol(%sx0[12] ++ %sx0[13] ++ %sx0[14] ++ %sx0[15]) -> %m0_12, %m0_13, %m0_14, %m0_15
+ADD %m0_0 ++ %m0_1 ++ %m0_2 ++ %m0_3 ++ %m0_4 ++ %m0_5 ++ %m0_6 ++ %m0_7 ++ %m0_8 ++ %m0_9 ++ %m0_10 ++ %m0_11 ++ %m0_12 ++ %m0_13 ++ %m0_14 ++ %m0_15 %w2_0 ++ %w2_1 ++ %w2_2 ++ %w2_3 -> %st1
+WITNESS -> %sx1 : byte[16]
+ASSERT_AES_D7_ROUNDPAIR %st1 %sx1 %w3_0 ++ %w3_1 ++ %w3_2 ++ %w3_3
+user/mixcol(%sx1[0] ++ %sx1[1] ++ %sx1[2] ++ %sx1[3]) -> %m1_0, %m1_1, %m1_2, %m1_3
+user/mixcol(%sx1[4] ++ %sx1[5] ++ %sx1[6] ++ %sx1[7]) -> %m1_4, %m1_5, %m1_6, %m1_7
+user/mixcol(%sx1[8] ++ %sx1[9] ++ %sx1[10] ++ %sx1[11]) -> %m1_8, %m1_9, %m1_10, %m1_11
+user/mixcol(%sx1[12] ++ %sx1[13] ++ %sx1[14] ++ %sx1[15]) -> %m1_12, %m1_13, %m1_14, %m1_15
+ADD %m1_0 ++ %m1_1 ++ %m1_2 ++ %m1_3 ++ %m1_4 ++ %m1_5 ++ %m1_6 ++ %m1_7 ++ %m1_8 ++ %m1_9 ++ %m1_10 ++ %m1_11 ++ %m1_12 ++ %m1_13 ++ %m1_14 ++ %m1_15 %w4_0 ++ %w4_1 ++ %w4_2 ++ %w4_3 -> %st2
+WITNESS -> %sx2 : byte[16]
+ASSERT_AES_D7_ROUNDPAIR %st2 %sx2 %w5_0 ++ %w5_1 ++ %w5_2 ++ %w5_3
+user/mixcol(%sx2[0] ++ %sx2[1] ++ %sx2[2] ++ %sx2[3]) -> %m2_0, %m2_1, %m2_2, %m2_3
+user/mixcol(%sx2[4] ++ %sx2[5] ++ %sx2[6] ++ %sx2[7]) -> %m2_4, %m2_5, %m2_6, %m2_7
+user/mixcol(%sx2[8] ++ %sx2[9] ++ %sx2[10] ++ %sx2[11]) -> %m2_8, %m2_9, %m2_10, %m2_11
+user/mixcol(%sx2[12] ++ %sx2[13] ++ %sx2[14] ++ %sx2[15]) -> %m2_12, %m2_13, %m2_14, %m2_15
+ADD %m2_0 ++ %m2_1 ++ %m2_2 ++ %m2_3 ++ %m2_4 ++ %m2_5 ++ %m2_6 ++ %m2_7 ++ %m2_8 ++ %m2_9 ++ %m2_10 ++ %m2_11 ++ %m2_12 ++ %m2_13 ++ %m2_14 ++ %m2_15 %w6_0 ++ %w6_1 ++ %w6_2 ++ %w6_3 -> %st3
+WITNESS -> %sx3 : byte[16]
+ASSERT_AES_D7_ROUNDPAIR %st3 %sx3 %w7_0 ++ %w7_1 ++ %w7_2 ++ %w7_3
+user/mixcol(%sx3[0] ++ %sx3[1] ++ %sx3[2] ++ %sx3[3]) -> %m3_0, %m3_1, %m3_2, %m3_3
+user/mixcol(%sx3[4] ++ %sx3[5] ++ %sx3[6] ++ %sx3[7]) -> %m3_4, %m3_5, %m3_6, %m3_7
+user/mixcol(%sx3[8] ++ %sx3[9] ++ %sx3[10] ++ %sx3[11]) -> %m3_8, %m3_9, %m3_10, %m3_11
+user/mixcol(%sx3[12] ++ %sx3[13] ++ %sx3[14] ++ %sx3[15]) -> %m3_12, %m3_13, %m3_14, %m3_15
+ADD %m3_0 ++ %m3_1 ++ %m3_2 ++ %m3_3 ++ %m3_4 ++ %m3_5 ++ %m3_6 ++ %m3_7 ++ %m3_8 ++ %m3_9 ++ %m3_10 ++ %m3_11 ++ %m3_12 ++ %m3_13 ++ %m3_14 ++ %m3_15 %w8_0 ++ %w8_1 ++ %w8_2 ++ %w8_3 -> %st4
+WITNESS -> %sx4 : byte[16]
+ASSERT_AES_D7_ROUNDPAIR %st4 %sx4 %w9_0 ++ %w9_1 ++ %w9_2 ++ %w9_3
+ADD %sx4 %w10_0 ++ %w10_1 ++ %w10_2 ++ %w10_3 -> %out
+
+ASSERT_EQUAL %out %ct

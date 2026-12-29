@@ -31,6 +31,18 @@
  * (erasure/rs.h), the tree helpers (erasure/rs_membership.h), and the
  * certificate verifier (proof/rs_chunk_cert_proof.h).
  *
+ * Timing.  In secret-index mode the index of a chunk is hidden from the
+ * network: the certificate does not carry it.  It is not hidden from the
+ * retriever, which recovers it, and the retriever's running time is not
+ * protected: voleith_rs_recover_index stops at the candidate that reaches
+ * the root, the duplicate check reads seen[index], and the decode (row
+ * selection and matrix inversion) depends on which indexes are held.  A
+ * party that can time the retriever, a serving node that sees when the next
+ * request arrives among them, can learn about the indexes of the chunks it
+ * was given.  A caller that must keep them from such a party has to hide
+ * the retriever's timing itself (docs/ERASURE_CODES_DESIGN.md: index secrecy
+ * is aimed at the network, not at the legitimate rebuilder).
+ *
  * See docs/ERASURE_CODES_DESIGN.md section 6.8.
  */
 
@@ -89,6 +101,10 @@ typedef struct {
  *
  * Returns 0 on success, -1 on a NULL / out-of-range argument or if no
  * candidate reaches merkle_root (not a member with this path).
+ *
+ * Not constant-time in the index: the trial stops at the first candidate
+ * that reaches the root, so the call takes index + 1 walks (see "Timing" at
+ * the top of this header).
  */
 int voleith_rs_recover_index(voleith_rs_cr_profile_t cr,
                              const voleith_node_hash_vt *node_vt,
@@ -99,11 +115,21 @@ int voleith_rs_recover_index(voleith_rs_cr_profile_t cr,
 /*
  * voleith_rs_retriever_init - configure a retriever for a dataset.
  *
- * n, k, and chunk_size are read from metadata (bound to R).  kind is the RS
+ * n, k, and chunk_size are read from metadata.  init first checks that the
+ * metadata and merkle_root are the ones R commits to (voleith_rs_verify_R,
+ * with merkle_root of voleith_rs_cr_digest_bytes(cr) bytes) and returns
+ * VOLEITH_EC_ERR_VERIFY, before allocating anything, when they are not: R is
+ * the trust anchor, and a descriptor received with the data is untrusted
+ * until then.  It then allocates k * chunk_size bytes.  kind is the RS
  * generator construction the dataset was encoded with (CAUCHY for the
  * systematic MDS default).  fwk is required iff secret_index (for index
  * recovery) and must be NULL otherwise-relevant only to an authorized
  * rebuilder.  merkle_root, R, metadata, params, and fwk are borrowed.
+ *
+ * node_vt is the chunk tree's node hash; NULL selects the default for (cr,
+ * params): fixed-input Grostl in the norm form on a v2 set, the d7 form on a
+ * v3 set (rs_membership.h).  It must be the node_vt the certificates were
+ * proved with.
  *
  * Returns 0 on success, a negative VOLEITH_EC_ERR_* on a bad argument or
  * allocation failure.  On success, free with voleith_rs_retriever_free.
@@ -130,6 +156,9 @@ void voleith_rs_retriever_free(voleith_rs_retriever_t *r);
  *                  public-index mode, ignored in secret-index mode.
  *   siblings     - the chunk's sibling path (depth * node_bytes); used only in
  *                  secret-index mode for index recovery, may be NULL otherwise.
+ *   opts         - threading options for the certificate verify
+ *                  (voleith_threading_opts_t, proof.h); NULL is
+ *                  single-threaded.  The disposition does not depend on it.
  *
  * Verifies the certificate (genuineness + digest gate), determines the index,
  * and deduplicates.  Writes the disposition through disp_out.  Returns 0 when
@@ -141,7 +170,8 @@ int voleith_rs_retriever_offer(voleith_rs_retriever_t *r,
                                const uint8_t *chunk_bytes, size_t chunk_len,
                                const voleith_proof_t *cert, size_t public_index,
                                const uint8_t *siblings,
-                               voleith_rs_chunk_disposition_t *disp_out);
+                               voleith_rs_chunk_disposition_t *disp_out,
+                               const voleith_threading_opts_t *opts);
 
 /* Number of distinct verified chunks held so far. */
 size_t voleith_rs_retriever_distinct(const voleith_rs_retriever_t *r);

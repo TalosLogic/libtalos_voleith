@@ -22,8 +22,7 @@
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
 
-#include "node_hash_vt.h"
-#include "rs_gf8.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,10 +46,13 @@ main(void)
      * move from 128-bit to 256-bit strength:
      *
      *   128-bit (default):
-     *     &voleith_node_hash_hirose          sk_bytes 16  params em_128f
-     *     &voleith_node_hash_grostl256_fixed sk_bytes 16  params em_128f
+     *     &voleith_node_hash_hirose_norm          sk_bytes 16  params em_128f
+     *     &voleith_node_hash_grostl256_fixed_norm sk_bytes 16  params em_128f
      *   256-bit:
-     *     &voleith_node_hash_grostl512_fixed sk_bytes 32  params em_256f
+     *     &voleith_node_hash_grostl512_fixed_norm sk_bytes 32  params em_256f
+     *
+     * These are the _norm vts, for the v2 parameter sets named here; a v3
+     * set (em_128f_v3, ...) takes the _d7 vt of the same hash.
      *
      * The node hash sets the commitment binding strength (Hirose-AES-256
      * and Grostl-256 = 2^128, Grostl-512 = 2^256); the param set sets the
@@ -59,7 +61,7 @@ main(void)
      * so they scale with the chosen strength.
      * =================================================================
      */
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_norm;
     const size_t sk_bytes = 16;
     voleith_params_t params = voleith_params_em_128f;
 
@@ -88,7 +90,7 @@ main(void)
 
     /* 1. Enroll. */
     uint8_t *sks = calloc(n_members, sk_bytes);
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
     voleith_rs_path_t *paths = calloc(n_members, sizeof(*paths));
     uint8_t *sib = calloc(n_members, depth_m * W);
     if (sks == NULL || paths == NULL || sib == NULL) {
@@ -105,7 +107,8 @@ main(void)
     }
 
     /* The signer's commitment opening (id and rand are commit_bytes wide). */
-    uint8_t id[MERKLE_VT_MAX_NODE_BYTES], rand[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t id[VOLEITH_MERKLE_VT_MAX_NODE_BYTES],
+        rand[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     for (size_t i = 0; i < commit_bytes; i++) {
         id[i] = (uint8_t)(0xA0 + i);
         rand[i] = (uint8_t)(0x5C - i);
@@ -132,8 +135,8 @@ main(void)
     voleith_rs_sig_t sig = {NULL, 0};
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    int rc =
-        voleith_rs_sign(&sig, &cfg, &params, sk, NULL, &path, &pub, m, m_len);
+    int rc = voleith_rs_sign(&sig, &cfg, &params, sk, NULL, &path, &pub, m,
+                             m_len, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     if (rc != 0) {
         fprintf(stderr, "sign failed\n");
@@ -141,7 +144,7 @@ main(void)
     }
     printf("Sign:    %zu proof bytes in %.2f ms\n", sig.len,
            elapsed_ms(t0, t1));
-    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len);
+    int v = voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL);
     printf("Verify:  %s (commitment bound into transcript)\n",
            v == 0 ? "PASS" : "FAIL");
     ok = ok && v == 0;
@@ -155,7 +158,7 @@ main(void)
 
     /* 4. Non-transferability: a different signature's C is not opened by the
      * same (id, rand). */
-    uint8_t other_C[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t other_C[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     memcpy(other_C, C, W);
     other_C[0] ^= 0x01;
     int crossclaim = voleith_rs_claim_verify(&cfg, other_C, id, rand);

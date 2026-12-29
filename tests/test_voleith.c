@@ -2,7 +2,7 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_voleith.c - Tests for the VOLEitH protocol layer (vole/voleith.c)
+ * test_voleith.c - Tests for the VOLEitH protocol layer (vole/vole.c)
  *
  * Tests:
  *   1: decode_challenge extracts correct indices
@@ -13,7 +13,7 @@
  *   6: Tampered hcom causes commitment mismatch
  */
 
-#include "voleith.h"
+#include "vole.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -33,21 +33,31 @@ check(const char *name, int cond)
 }
 
 /*
- * Small parameter set used throughout:
- * lambda=128, tau=16, k=1, tau1=8 → 8 v/q vectors, small L
+ * Parameter set used throughout: the named set EM-128f.
+ * lambda=128, tau=16, w_grind=8, T_open=112: k=8, tau1=8, so vectors 0..7
+ * take 8 challenge bits each and vectors 8..15 take 7; 120 v/q rows,
+ * L=3072.  voleith_vc_params_init takes the tuples of the named sets only.
+ *
+ * The fixed challenges below open 7, 15 or 29 nodes of the T_open = 112 of
+ * this set.  The derived one of test 7 is not the test's to choose (110 for
+ * its first root seed): a challenge that opens more than T_open is refused
+ * by voleith_open, and test 7 then takes the next root seed, as a signer
+ * takes its next counter.
  */
 static void
 make_small_params(voleith_vc_params_t *p)
 {
-    voleith_vc_params_init(p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(p, 128, 16, 8, 2, 112);
 }
 
 /*
  * Test 1: decode_challenge extracts bit groups correctly.
  *
- * With k=1, tau1=8: first 8 vectors get 1 bit each, next 8 get 0 bits each
- * (k-1=0, so depth is 0 and they contribute no index bits - they always
- * take index 0). The first 8 bits of delta map to i_delta[0..7].
+ * With k=8, tau1=8: vector i < 8 takes the 8 bits 8i .. 8i+7, which is byte
+ * i of delta; vector i >= 8 takes the 7 bits from 64 + 7(i-8), a window
+ * that crosses byte boundaries.  Bit b of an index is the b-th bit of its
+ * window, bit n of delta being bit n mod 8 of byte n / 8.  The top
+ * w_grind = 8 bits (byte 15) belong to no vector.
  */
 static void
 test_decode_challenge_basic(void)
@@ -55,30 +65,30 @@ test_decode_challenge_basic(void)
     voleith_vc_params_t p;
     make_small_params(&p);
 
-    /* delta = 0b10110100 ... (packed LE) → bits 0..7 = 0,0,1,0,1,1,0,1 */
-    uint8_t delta[16] = {0xB4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-                         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t delta[16] = {0xB4, 0x12, 0xfe, 0x01, 0x80, 0x7f,
+                                      0xa5, 0x5a, 0xc3, 0x3c, 0x96, 0x69,
+                                      0xf0, 0x0f, 0x55, 0x00};
     size_t i_delta[16];
     voleith_decode_challenge(delta, &p, i_delta);
 
-    /* k=1, so each of the first 8 vectors takes 1 bit */
-    /* 0xB4 = 0b10110100, LE bit order: bit0=0,bit1=0,bit2=1,bit3=0,bit4=1,bit5=1,bit6=0,bit7=1 */
-    static const size_t expected[8] = {0, 0, 1, 0, 1, 1, 0, 1};
+    /* The windows, read here bit by bit. */
     int ok = 1;
-    for (int i = 0; i < 8; i++) {
-        if (i_delta[i] != expected[i]) {
+    unsigned int pos = 0;
+    for (int i = 0; i < 16; i++) {
+        unsigned int width = i < 8 ? 8u : 7u;
+        size_t want = 0;
+
+        for (unsigned int b = 0; b < width; b++, pos++)
+            want |= (size_t)((delta[pos / 8u] >> (pos % 8u)) & 1u) << b;
+        if (i_delta[i] != want)
             ok = 0;
-            break;
-        }
     }
-    /* vectors 8..15 have depth k-1=0, so they always get index 0 */
-    for (int i = 8; i < 16; i++) {
-        if (i_delta[i] != 0) {
-            ok = 0;
-            break;
-        }
-    }
-    check("decode_challenge: basic bit extraction", ok);
+    check("decode_challenge: basic bit extraction", ok && pos == 120u);
+    /* Three windows by hand: byte 0; bits 64..70 = the low seven bits of
+     * 0xc3; bits 71..77 = the top bit of 0xc3, then the low six of 0x3c. */
+    check("decode_challenge: vector 0 is byte 0", i_delta[0] == 0xB4);
+    check("decode_challenge: vector 8 is bits 64..70", i_delta[8] == 0x43);
+    check("decode_challenge: vector 9 is bits 71..77", i_delta[9] == 0x79);
 }
 
 /*
@@ -428,23 +438,60 @@ test_noninteractive_roundtrip(void)
 
     voleith_commitment_t com = {0};
     voleith_prover_t state = {0};
-    voleith_commit(&com, &state, &p, root_seed, iv, ellhat, NULL);
-
-    /* Derive challenge from commitment (Fiat-Shamir) */
+    voleith_bavc_opening_t opening = {0};
     uint8_t delta[16];
-    voleith_challenge_from_commitment(iv, &com, delta);
+    size_t i_delta[16];
+    int commit_rc = -1, open_rc = -1;
+    unsigned int retries = 0;
+
+    /*
+     * The challenge is derived from the commitment (Fiat-Shamir), so the
+     * test does not choose how many nodes it opens.  A derived challenge
+     * that needs more than T_open is refused by voleith_open with
+     * VOLEITH_BAVC_OPEN_RETRY, and a signer then moves to its next counter.
+     * The counter here is the last byte of the root seed, 0x77 + n with the
+     * other bytes 0x77 (measured on this set: 40 of the 256 values of n are
+     * refused).  The loop starts at n = 10: 10 and 11 are refused and 12
+     * opens 103 nodes, so the retry path runs.
+     */
+    for (unsigned int ctr = 0; ctr < 32u; ctr++) {
+        root_seed[15] = (uint8_t)(0x77u + 10u + ctr);
+        commit_rc =
+            voleith_commit(&com, &state, &p, root_seed, iv, ellhat, NULL);
+        if (commit_rc != 0)
+            break;
+        voleith_challenge_from_commitment(iv, &com, delta);
+        voleith_decode_challenge(delta, &p, i_delta);
+        open_rc = voleith_open(&opening, &state, &p, i_delta);
+        if (open_rc != VOLEITH_BAVC_OPEN_RETRY)
+            break;
+        retries++;
+        voleith_bavc_opening_free(&opening);
+        voleith_commitment_free(&com);
+        voleith_prover_free(&state);
+        memset(&opening, 0, sizeof(opening));
+        memset(&com, 0, sizeof(com));
+        memset(&state, 0, sizeof(state));
+    }
+    check("noninteractive: commit returns 0", commit_rc == 0);
+    check("noninteractive: a derived challenge opens within 32 counters",
+          open_rc == 0);
+    check("noninteractive: the first counter is refused and a later one opens",
+          open_rc == 0 && retries >= 1u);
+    if (commit_rc != 0)
+        return;
+    if (open_rc != 0) {
+        voleith_bavc_opening_free(&opening);
+        voleith_commitment_free(&com);
+        voleith_prover_free(&state);
+        return;
+    }
 
     /* Determinism: same inputs → same delta */
     uint8_t delta2[16];
     voleith_challenge_from_commitment(iv, &com, delta2);
     check("noninteractive: challenge derivation is deterministic",
           memcmp(delta, delta2, lambda_bytes) == 0);
-
-    size_t i_delta[16];
-    voleith_decode_challenge(delta, &p, i_delta);
-
-    voleith_bavc_opening_t opening = {0};
-    voleith_open(&opening, &state, &p, i_delta);
 
     uint8_t **q = calloc((size_t)p.lambda, sizeof(uint8_t *));
     uint8_t *qs = calloc((size_t)p.lambda * ellhat_bytes, 1);

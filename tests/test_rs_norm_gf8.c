@@ -12,26 +12,22 @@
  * commitment modules on top of membership.
  *
  * The composable data-layer suite (test_rs_gf8.c) exercises the bitmap,
- * validator, fingerprint, and each module's shaping against the frozen
- * node hashes; that machinery is node-hash-agnostic and is not re-run
- * here.  What this file adds is the end-to-end sign/verify round-trip
- * (all modules off, the canonical membership-only config) driven through
- * the norm twins of the node hashes the composable suite uses as a tree
- * hash:
+ * validator, fingerprint, and each module's shaping; that machinery is
+ * node-hash-agnostic and is not re-run here.  What this file adds is the
+ * end-to-end sign/verify round-trip (all modules off, the canonical
+ * membership-only config) driven through each norm node hash the
+ * composable suite uses as a tree hash:
  *
- *   frozen tree hash                 norm twin exercised here
- *   voleith_node_hash_aes_dm             -> aes_dm_norm
- *   voleith_node_hash_grostl256_fixed    -> grostl256_fixed_norm
- *   voleith_node_hash_grostl512_fixed    -> grostl512_fixed_norm
- *   voleith_node_hash_hirose_fixed32     -> hirose_fixed32_norm
+ *   voleith_node_hash_aes_dm_norm
+ *   voleith_node_hash_hirose_fixed32_norm
+ *   voleith_node_hash_grostl256_fixed_norm
+ *   voleith_node_hash_grostl512_fixed_norm
  *
- * This mirrors the node hashes the frozen composable suite uses as a
- * tree hash.  The deprecated variable-input Grostl (no norm twin) is not
- * used by the frozen composable suite and so is not exercised here.
- *
- * Each norm config is a DISTINCT ring config from its frozen counterpart
- * (the node-hash name feeds the cfg fingerprint), asserted per case as
- * norm_fp != frozen_fp rather than a baked SHAKE golden.
+ * Each norm config is a DISTINCT ring config from the same config over
+ * the d7 twin of its node hash (the node-hash name feeds the cfg
+ * fingerprint), asserted per case as norm_fp != d7_fp rather than a
+ * baked SHAKE golden.  The d7 twin is only fingerprinted here, never
+ * proved: these cases run on a v2 parameter set.
  */
 
 #include "rs_gf8.h"
@@ -74,25 +70,26 @@ check(const char *name, int cond)
 }
 
 /*
- * One norm ring-hash case: the norm vt under test, its frozen twin (for
+ * One norm ring-hash case: the norm vt under test, its d7 twin (for
  * the fingerprint-distinctness assertion), and the sk width the
  * membership OWF-leaf requires for that vt.
  */
 typedef struct {
     const char *label;
     const voleith_node_hash_vt *norm;
-    const voleith_node_hash_vt *frozen;
+    const voleith_node_hash_vt *d7;
     size_t sk_bytes;
 } norm_case_t;
 
 static const norm_case_t CASES[] = {
-    {"aes-dm", &voleith_node_hash_aes_dm_norm, &voleith_node_hash_aes_dm, 16},
+    {"aes-dm", &voleith_node_hash_aes_dm_norm, &voleith_node_hash_aes_dm_d7,
+     16},
     {"hirose-fixed32", &voleith_node_hash_hirose_fixed32_norm,
-     &voleith_node_hash_hirose_fixed32, 32},
+     &voleith_node_hash_hirose_fixed32_d7, 32},
     {"grostl256-fixed", &voleith_node_hash_grostl256_fixed_norm,
-     &voleith_node_hash_grostl256_fixed, 32},
+     &voleith_node_hash_grostl256_fixed_d7, 32},
     {"grostl512-fixed", &voleith_node_hash_grostl512_fixed_norm,
-     &voleith_node_hash_grostl512_fixed, 64},
+     &voleith_node_hash_grostl512_fixed_d7, 64},
 };
 
 static voleith_params_t
@@ -144,7 +141,7 @@ build_ring(const voleith_rs_config_t *cfg, uint8_t **sks_out,
 }
 
 /* ================================================================
- * Per-case: cfg fingerprint is distinct from the frozen twin (the norm
+ * Per-case: cfg fingerprint is distinct from the d7 twin (the norm
  * ring is a different ring) and deterministic.
  * ================================================================ */
 static void
@@ -152,24 +149,24 @@ test_case_fingerprint(const norm_case_t *tc)
 {
     char label[96];
     voleith_rs_config_t cfg = case_cfg(tc);
-    voleith_rs_config_t frozen = cfg;
-    frozen.membership.tree_hash = tc->frozen;
+    voleith_rs_config_t twin = cfg;
+    twin.membership.tree_hash = tc->d7;
 
     uint8_t fp_norm1[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
     uint8_t fp_norm2[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
-    uint8_t fp_frozen[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
+    uint8_t fp_d7[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
 
     MUST_OK(voleith_rs_config_fingerprint(&cfg, fp_norm1));
     MUST_OK(voleith_rs_config_fingerprint(&cfg, fp_norm2));
-    MUST_OK(voleith_rs_config_fingerprint(&frozen, fp_frozen));
+    MUST_OK(voleith_rs_config_fingerprint(&twin, fp_d7));
 
     snprintf(label, sizeof(label), "%s: norm fingerprint deterministic",
              tc->label);
     check(label, memcmp(fp_norm1, fp_norm2, sizeof(fp_norm1)) == 0);
 
-    snprintf(label, sizeof(label), "%s: norm fingerprint != frozen twin",
+    snprintf(label, sizeof(label), "%s: norm fingerprint != d7 twin",
              tc->label);
-    check(label, memcmp(fp_norm1, fp_frozen, sizeof(fp_norm1)) != 0);
+    check(label, memcmp(fp_norm1, fp_d7, sizeof(fp_norm1)) != 0);
 }
 
 /* ================================================================
@@ -199,7 +196,7 @@ test_case_sign_verify(const norm_case_t *tc)
 
     int sign_rc =
         voleith_rs_sign(&sig, &cfg, &params, sks + RING_SIGNER * sk_bytes, NULL,
-                        &paths[RING_SIGNER], &pub, m, m_len);
+                        &paths[RING_SIGNER], &pub, m, m_len, NULL, NULL);
     snprintf(label, sizeof(label), "%s: sign succeeds", tc->label);
     check(label, sign_rc == 0);
     snprintf(label, sizeof(label), "%s: sig.data populated", tc->label);
@@ -207,41 +204,41 @@ test_case_sign_verify(const norm_case_t *tc)
 
     if (sign_rc == 0) {
         snprintf(label, sizeof(label), "%s: verify accepts", tc->label);
-        check(label,
-              voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == 0);
+        check(label, voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len,
+                                       NULL) == 0);
 
         /* Tamper proof bytes. */
         sig.data[0] ^= 0x01;
         snprintf(label, sizeof(label), "%s: tampered sig rejects", tc->label);
-        check(label,
-              voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == -1);
+        check(label, voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len,
+                                       NULL) == -1);
         sig.data[0] ^= 0x01;
 
         /* Tamper the membership root (public). */
-        uint8_t bad_root[MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t bad_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         memcpy(bad_root, root, W);
         bad_root[0] ^= 0x01;
         voleith_rs_public_t pub_bad = pub;
         pub_bad.membership_root = bad_root;
         snprintf(label, sizeof(label), "%s: tampered root rejects", tc->label);
-        check(label,
-              voleith_rs_verify(&sig, &cfg, &params, &pub_bad, m, m_len) == -1);
+        check(label, voleith_rs_verify(&sig, &cfg, &params, &pub_bad, m, m_len,
+                                       NULL) == -1);
 
         /* Tamper m. */
         uint8_t bad_m[sizeof(m)];
         memcpy(bad_m, m, m_len);
         bad_m[0] ^= 0x01;
         snprintf(label, sizeof(label), "%s: tampered m rejects", tc->label);
-        check(label,
-              voleith_rs_verify(&sig, &cfg, &params, &pub, bad_m, m_len) == -1);
+        check(label, voleith_rs_verify(&sig, &cfg, &params, &pub, bad_m, m_len,
+                                       NULL) == -1);
 
         /* Tamper cfg: different depth_m -> different fingerprint ->
          * different fs_seed -> verifier challenges desynchronise. */
         voleith_rs_config_t cfg_bad = cfg;
         cfg_bad.membership.depth_m = cfg.membership.depth_m + 1;
         snprintf(label, sizeof(label), "%s: tampered cfg rejects", tc->label);
-        check(label,
-              voleith_rs_verify(&sig, &cfg_bad, &params, &pub, m, m_len) == -1);
+        check(label, voleith_rs_verify(&sig, &cfg_bad, &params, &pub, m, m_len,
+                                       NULL) == -1);
     }
 
     voleith_rs_sig_free(&sig);
@@ -276,9 +273,9 @@ test_case_wrong_sk(const norm_case_t *tc)
 
     /* Member 2's sk at member 5's path slot: the leaf computed from
      * sk(2) does not sit at index 5, eval fails, prove rejects. */
-    int rc =
-        voleith_rs_sign(&sig, &cfg, &params, sks + 2 * sk_bytes, NULL,
-                        &paths[RING_SIGNER], &pub, (const uint8_t *)"x", 1);
+    int rc = voleith_rs_sign(&sig, &cfg, &params, sks + 2 * sk_bytes, NULL,
+                             &paths[RING_SIGNER], &pub, (const uint8_t *)"x", 1,
+                             NULL, NULL);
     snprintf(label, sizeof(label), "%s: wrong sk rejected at sign", tc->label);
     check(label, rc == -1);
     snprintf(label, sizeof(label), "%s: failed sign leaves sig zeroed",

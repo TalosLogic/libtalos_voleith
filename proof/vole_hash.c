@@ -76,7 +76,7 @@ gf_mul(uint8_t *out, const uint8_t *a, const uint8_t *b, unsigned int lambda)
 
 void
 voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
-                  size_t ell, unsigned int lambda)
+                  size_t x0_bits, unsigned int lambda)
 {
     unsigned int nb = lambda / 8;
 
@@ -89,16 +89,19 @@ voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
     const uint8_t *t = sd + 5 * nb; /* 8 bytes, GF(2^64) */
 
     /*
-     * x splits into x0 (the first ell + 2*lambda bits) and the masking
-     * tail x1 (lambda + B bytes).  Pad x0 up to a whole number of
-     * lambda-bit chunks.
+     * x splits at bit x0_bits into the hashed data x0 and the masking tail
+     * x1 (lambda/8 + B bytes).  x0_bits need not be a multiple of 8: the last
+     * data chunk is zero-padded to lambda bits and x1 is read from the bit
+     * offset x0_bits.  GF(2) ell is any value; the GF(2^8) / GF(2^16) data
+     * regions are byte-aligned, so x1_shift is 0 there.
      */
-    size_t x0_bits = ell + 2u * (size_t)lambda;
-    const uint8_t *x1 = x + x0_bits / 8u;
+    size_t x0_bytes = x0_bits / 8u;
+    unsigned int x1_shift = (unsigned int)(x0_bits % 8u);
 
     unsigned int n_chunks = (unsigned int)((x0_bits + lambda - 1u) / lambda);
     unsigned int partial_bits = (unsigned int)(x0_bits % lambda);
-    unsigned int last_bytes = (partial_bits == 0u) ? nb : partial_bits / 8u;
+    unsigned int last_whole = (partial_bits == 0u) ? nb : partial_bits / 8u;
+    unsigned int last_rem = (partial_bits == 0u) ? 0u : partial_bits % 8u;
 
     /*
      * Single pass over the n_chunks lambda-bit chunks, accumulating both
@@ -112,13 +115,21 @@ voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
     voleith_gf64_t t_key;
 
     memset(h0, 0, nb);
-    memcpy(&t_key, t, 8);
+    /* t and the data words are little-endian 64-bit values by the
+     * specification, whatever the host (N7 / SEC-11). */
+    t_key = voleith_load64_le(t);
 
     for (unsigned int ci = 0; ci < n_chunks; ci++) {
-        unsigned int nbytes = (ci + 1u < n_chunks) ? nb : last_bytes;
+        unsigned int whole = (ci + 1u < n_chunks) ? nb : last_whole;
+        unsigned int rem = (ci + 1u < n_chunks) ? 0u : last_rem;
 
         memset(chunk, 0, nb);
-        memcpy(chunk, x + (size_t)ci * nb, nbytes);
+        memcpy(chunk, x + (size_t)ci * nb, whole);
+        /* The last chunk may end mid-byte: keep only its `rem` low bits, so
+         * the x1 bits that share that byte do not enter the data hash. */
+        if (rem != 0u)
+            chunk[whole] =
+                (uint8_t)(x[(size_t)ci * nb + whole] & ((1u << rem) - 1u));
 
         /* h0 = h0 * s + chunk */
         gf_mul(tmp, h0, s, lambda);
@@ -128,7 +139,8 @@ voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
         /* h1 = h1 * t + word, for each 64-bit word low to high */
         for (unsigned int off = 0; off < nb; off += 8) {
             voleith_gf64_t word;
-            memcpy(&word, chunk + off, 8);
+
+            word = voleith_load64_le(chunk + off);
             h1 = voleith_gf64_add(voleith_gf64_mul(h1, t_key), word);
         }
     }
@@ -136,7 +148,7 @@ voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
     /* h1 zero-extended to lambda bits is the low 8 bytes, rest zero. */
     uint8_t h1_ext[32];
     memset(h1_ext, 0, nb);
-    memcpy(h1_ext, &h1, 8);
+    voleith_store64_le(h1_ext, h1);
 
     /*
      * h2 = r0 * h0 + r1 * h1'
@@ -154,6 +166,23 @@ voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
     for (unsigned int k = 0; k < nb; k++)
         h3[k] = term0[k] ^ term1[k];
 
+    /*
+     * Gather the lambda/8 + B-byte masking tail x1 from bit offset x0_bits.
+     * Byte-aligned (x1_shift == 0) is a plain copy; otherwise each output
+     * byte is assembled from two source bytes.  The final source byte is the
+     * last byte of the ellhat-bit vector; its bits above the vector are
+     * shifted out.
+     */
+    uint8_t x1[32 + VOLEITH_VOLE_HASH_B];
+    if (x1_shift == 0u) {
+        memcpy(x1, x + x0_bytes, (size_t)nb + VOLEITH_VOLE_HASH_B);
+    } else {
+        const uint8_t *src = x + x0_bytes;
+        for (unsigned int k = 0; k < nb + VOLEITH_VOLE_HASH_B; k++)
+            x1[k] = (uint8_t)((src[k] >> x1_shift) |
+                              (src[k + 1u] << (8u - x1_shift)));
+    }
+
     /* Output = (h2 || h3[0..B)) XOR x1. */
     for (unsigned int k = 0; k < nb; k++)
         h_out[k] = h2[k] ^ x1[k];
@@ -165,8 +194,10 @@ voleith_vole_hash(uint8_t *h_out, const uint8_t *sd, const uint8_t *x,
      * over secret data (x is the prover's u or a V-matrix row).  chunk
      * holds plaintext chunks of x; h0 / h1 are the Horner accumulators;
      * tmp / term0 / term1 are field-mul intermediates; t_key is the
-     * GF(2^64) Horner key; h1_ext / h2 / h3 are the final accumulators.
+     * GF(2^64) Horner key; h1_ext / h2 / h3 are the final accumulators;
+     * x1 is the gathered masking tail.
      */
+    voleith_secure_zero(x1, sizeof(x1));
     voleith_secure_zero(chunk, sizeof(chunk));
     voleith_secure_zero(h0, sizeof(h0));
     voleith_secure_zero(tmp, sizeof(tmp));
@@ -188,7 +219,7 @@ voleith_vole_hash_crt(uint8_t *out, const uint8_t *sd, const uint8_t *x0,
                       size_t n0, const uint8_t *x1, unsigned int lambda)
 {
     unsigned int nb = lambda / 8u;
-    const uint8_t *key[5]; /* s0..s3, then s4 (64-bit-valued, zero-extended) */
+    const uint8_t *key[5]; /* s0..s3, then s4 = t (64-bit, zero-extended) */
     const uint8_t *r[4];
     uint8_t s4ext[32];
     uint8_t y[5][32]; /* Horner accumulators y0..y4, all in F2^lambda */
@@ -202,12 +233,16 @@ voleith_vole_hash_crt(uint8_t *out, const uint8_t *sd, const uint8_t *x0,
      * word hash.  Keeping every y_j in F2^lambda is what makes VOLEHash
      * F2^lambda-linear, so e~Q = e~V + Delta * e~u holds.
      */
+    /*
+     * FAEST v3 Fig 4.4 line 3: sd = r0 | r1 | r2 | r3 | s0 | s1 | s2 | s3 | t,
+     * the r_i and s_i lambda bits each, t 64 bits (N7 / SEC-10).
+     */
     for (j = 0; j < 4u; j++) {
-        key[j] = sd + (size_t)j * nb;
-        r[j] = sd + (size_t)4u * nb + 8u + (size_t)j * nb;
+        r[j] = sd + (size_t)j * nb;
+        key[j] = sd + (size_t)(4u + j) * nb;
     }
     memset(s4ext, 0, nb);
-    memcpy(s4ext, sd + (size_t)4u * nb, 8);
+    memcpy(s4ext, sd + (size_t)8u * nb, 8);
     key[4] = s4ext;
 
     for (j = 0; j < 5u; j++)

@@ -2,12 +2,11 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * shipshape_node_hash_types.c - frozen node-hash type-id registry for
- * the Shipshape crypto-v2 bracket selector.
+ * shipshape_node_hash_types.c - node-hash type-id table for the Shipshape
+ * bracket selector (format major 2, stdlib crypto-v1).
  *
- * The table is ordered by type_id and MUST remain so.  Type ids are
- * frozen: never renumber, never remove, only append.  See
- * the crypto-v2 implementation plan MR1.
+ * The table is ordered by type_id and must remain so.  Within format major
+ * 2 an id is never renumbered or reused; a new type takes the next id.
  */
 
 #include "shipshape_node_hash_types.h"
@@ -18,43 +17,46 @@
 #include <string.h>
 
 /*
- * Frozen table.  Entries are in strict type_id order (0..15).
- * The .name field is the surface name used in .ship bracket selectors,
- * e.g. merkle/path_secret[aes_dm].  The .vt pointer references the
- * extern vt declared in node_hash_vt.h.
+ * The table, in strict type_id order (0..15).  The .name field is the
+ * surface name used in .ship bracket selectors, e.g.
+ * merkle/path_secret[aes_dm_norm].  The .vt pointer references the extern
+ * vt declared in node_hash_vt.h.  Every type is in stdlib crypto-v1.
  */
 const voleith_shipshape_node_hash_type_t voleith_shipshape_node_hash_types[] = {
-    {"aes_dm", VOLEITH_SHIPSHAPE_NHT_AES_DM, &voleith_node_hash_aes_dm, 2},
-    {"aes_cmac_128", VOLEITH_SHIPSHAPE_NHT_AES_CMAC_128,
-     &voleith_node_hash_aes_cmac128, 2},
-    {"grostl_256", VOLEITH_SHIPSHAPE_NHT_GROSTL_256,
-     &voleith_node_hash_grostl256, 2},
-    {"grostl_256_t27", VOLEITH_SHIPSHAPE_NHT_GROSTL_256_T27,
-     &voleith_node_hash_grostl256_t27, 2},
-    {"grostl_512", VOLEITH_SHIPSHAPE_NHT_GROSTL_512,
-     &voleith_node_hash_grostl512, 2},
-    {"grostl_512_t59", VOLEITH_SHIPSHAPE_NHT_GROSTL_512_T59,
-     &voleith_node_hash_grostl512_t59, 2},
-    {"hirose", VOLEITH_SHIPSHAPE_NHT_HIROSE, &voleith_node_hash_hirose, 2},
-    {"hirose_fixed_32", VOLEITH_SHIPSHAPE_NHT_HIROSE_FIXED_32,
-     &voleith_node_hash_hirose_fixed32, 2},
-    {"grostl_256_fixed", VOLEITH_SHIPSHAPE_NHT_GROSTL_256_FIXED,
-     &voleith_node_hash_grostl256_fixed, 2},
-    {"grostl_512_fixed", VOLEITH_SHIPSHAPE_NHT_GROSTL_512_FIXED,
-     &voleith_node_hash_grostl512_fixed, 2},
-    /* crypto-v3 norm S-box twins. */
     {"aes_dm_norm", VOLEITH_SHIPSHAPE_NHT_AES_DM_NORM,
-     &voleith_node_hash_aes_dm_norm, 3},
-    {"aes_cmac_128_norm", VOLEITH_SHIPSHAPE_NHT_AES_CMAC_128_NORM,
-     &voleith_node_hash_aes_cmac128_norm, 3},
+     &voleith_node_hash_aes_dm_norm, 1},
+    {"aes_dm_d7", VOLEITH_SHIPSHAPE_NHT_AES_DM_D7, &voleith_node_hash_aes_dm_d7,
+     1},
     {"hirose_norm", VOLEITH_SHIPSHAPE_NHT_HIROSE_NORM,
-     &voleith_node_hash_hirose_norm, 3},
+     &voleith_node_hash_hirose_norm, 1},
+    {"hirose_d7", VOLEITH_SHIPSHAPE_NHT_HIROSE_D7, &voleith_node_hash_hirose_d7,
+     1},
     {"hirose_fixed_32_norm", VOLEITH_SHIPSHAPE_NHT_HIROSE_FIXED_32_NORM,
-     &voleith_node_hash_hirose_fixed32_norm, 3},
+     &voleith_node_hash_hirose_fixed32_norm, 1},
+    {"hirose_fixed_32_d7", VOLEITH_SHIPSHAPE_NHT_HIROSE_FIXED_32_D7,
+     &voleith_node_hash_hirose_fixed32_d7, 1},
+    {"hirose_fixed_96_norm", VOLEITH_SHIPSHAPE_NHT_HIROSE_FIXED_96_NORM,
+     &voleith_node_hash_hirose_fixed96_norm, 1},
+    {"hirose_fixed_96_d7", VOLEITH_SHIPSHAPE_NHT_HIROSE_FIXED_96_D7,
+     &voleith_node_hash_hirose_fixed96_d7, 1},
     {"grostl_256_fixed_norm", VOLEITH_SHIPSHAPE_NHT_GROSTL_256_FIXED_NORM,
-     &voleith_node_hash_grostl256_fixed_norm, 3},
+     &voleith_node_hash_grostl256_fixed_norm, 1},
+    {"grostl_256_fixed_d7", VOLEITH_SHIPSHAPE_NHT_GROSTL_256_FIXED_D7,
+     &voleith_node_hash_grostl256_fixed_d7, 1},
     {"grostl_512_fixed_norm", VOLEITH_SHIPSHAPE_NHT_GROSTL_512_FIXED_NORM,
-     &voleith_node_hash_grostl512_fixed_norm, 3},
+     &voleith_node_hash_grostl512_fixed_norm, 1},
+    {"grostl_512_fixed_d7", VOLEITH_SHIPSHAPE_NHT_GROSTL_512_FIXED_D7,
+     &voleith_node_hash_grostl512_fixed_d7, 1},
+    {"grostl_256_fixed_128_norm",
+     VOLEITH_SHIPSHAPE_NHT_GROSTL_256_FIXED_128_NORM,
+     &voleith_node_hash_grostl256_fixed128_norm, 1},
+    {"grostl_256_fixed_128_d7", VOLEITH_SHIPSHAPE_NHT_GROSTL_256_FIXED_128_D7,
+     &voleith_node_hash_grostl256_fixed128_d7, 1},
+    {"grostl_512_fixed_256_norm",
+     VOLEITH_SHIPSHAPE_NHT_GROSTL_512_FIXED_256_NORM,
+     &voleith_node_hash_grostl512_fixed256_norm, 1},
+    {"grostl_512_fixed_256_d7", VOLEITH_SHIPSHAPE_NHT_GROSTL_512_FIXED_256_D7,
+     &voleith_node_hash_grostl512_fixed256_d7, 1},
 };
 
 const size_t voleith_shipshape_node_hash_types_count =
@@ -97,3 +99,9 @@ voleith_shipshape_node_hash_type_by_id(uint16_t type_id)
     }
     return NULL;
 }
+
+_Static_assert(
+    sizeof(voleith_shipshape_node_hash_types) /
+            sizeof(voleith_shipshape_node_hash_types[0]) ==
+        VOLEITH_SHIPSHAPE_NHT_COUNT,
+    "node-hash type table must hold VOLEITH_SHIPSHAPE_NHT_COUNT rows");

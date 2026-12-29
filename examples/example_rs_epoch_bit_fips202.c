@@ -9,11 +9,7 @@
  * the state is advanced so earlier epochs can no longer be signed for.
  * SHAKE128-256 under the v3 base prover.
  */
-
-#include "rs_bit.h"
-#include "rs_epoch_bit.h"
-#include "node_hash_bit_vt.h"
-#include "proof.h"
+#include "voleith.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -77,7 +73,7 @@ main(void)
 
     if (voleith_rs_epoch_bit_sign(&sig, &states[signer], &cfg, params, NULL,
                                   &paths[signer], NULL, NULL, &pub, msg,
-                                  sizeof(msg)) != 0) {
+                                  sizeof(msg), NULL, NULL) != 0) {
         fprintf(stderr, "sign failed\n");
         goto fail;
     }
@@ -85,8 +81,8 @@ main(void)
            "bytes\n",
            (unsigned long long)t, signer, sig.len);
 
-    if (voleith_rs_bit_verify(&sig, &cfg, params, &pub, msg, sizeof(msg)) !=
-        0) {
+    if (voleith_rs_bit_verify(&sig, &cfg, params, &pub, msg, sizeof(msg),
+                              NULL) != 0) {
         fprintf(stderr, "verify failed\n");
         goto fail;
     }

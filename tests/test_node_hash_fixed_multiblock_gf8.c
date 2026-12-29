@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * test_node_hash_fixed_multiblock_gf8.c - focused checks for the
- * two-block fixed leaf-hash vts added for RSv5 (OP.VT):
+ * two-block fixed leaf-hash vts added for RSv5 (OP.VT), norm form:
  *
- *   voleith_node_hash_hirose_fixed96    (6 iterations, 96B leaf, 3000 slots)
- *   voleith_node_hash_grostl256_fixed128 (2 blocks, 128B leaf, 3200 slots)
- *   voleith_node_hash_grostl512_fixed256 (2 blocks, 256B leaf, 8960 slots)
+ *   voleith_node_hash_hirose_fixed96_norm     (6 iterations, 96B leaf, 2328 slots)
+ *   voleith_node_hash_grostl256_fixed128_norm (2 blocks, 128B leaf, 2400 slots)
+ *   voleith_node_hash_grostl512_fixed256_norm (2 blocks, 256B leaf, 6720 slots)
  *
  * The circuit-vs-software leaf/inode equivalence, invin sizing, domain
  * separation, and full path e2e for these vts are covered uniformly by
@@ -25,7 +25,8 @@
  */
 
 #include "node_hash_vt.h"
-#include "grostl_gf8_circuit.h"
+#include "grostl_norm_gf8_circuit.h"
+#include "grostl_gf8_node_internal.h" /* the node functions are internal */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,39 +68,41 @@ print_hex(const char *label, const uint8_t *d, size_t n)
 static void
 check_pins(void)
 {
-    const voleith_node_hash_vt *h96 = &voleith_node_hash_hirose_fixed96;
-    const voleith_node_hash_vt *g128 = &voleith_node_hash_grostl256_fixed128;
-    const voleith_node_hash_vt *g256 = &voleith_node_hash_grostl512_fixed256;
+    const voleith_node_hash_vt *h96 = &voleith_node_hash_hirose_fixed96_norm;
+    const voleith_node_hash_vt *g128 =
+        &voleith_node_hash_grostl256_fixed128_norm;
+    const voleith_node_hash_vt *g256 =
+        &voleith_node_hash_grostl512_fixed256_norm;
 
     check("hirose_fixed96 node_bytes==32", h96->node_bytes == 32);
     check("hirose_fixed96 cr_bits==128", h96->cr_bits == 128);
     check("hirose_fixed96 leaf_block_bytes==96", h96->leaf_block_bytes == 96);
-    check("hirose_fixed96 leaf slots==3000", h96->leaf_invin_bytes(96) == 3000);
+    check("hirose_fixed96 leaf slots==2328", h96->leaf_invin_bytes(96) == 2328);
 
     check("grostl256_fixed128 node_bytes==32", g128->node_bytes == 32);
     check("grostl256_fixed128 cr_bits==128", g128->cr_bits == 128);
     check("grostl256_fixed128 leaf_block_bytes==128",
           g128->leaf_block_bytes == 128);
-    check("grostl256_fixed128 leaf slots==3200",
-          g128->leaf_invin_bytes(128) == 3200);
-    check("grostl256 node2 invin==3200",
-          grostl256_gf8_node2_invin_bytes() == 3200);
+    check("grostl256_fixed128 leaf slots==2400",
+          g128->leaf_invin_bytes(128) == 2400);
+    check("grostl256 node2 invin==2400",
+          voleith_grostl256_norm_gf8_node2_invin_bytes() == 2400);
 
     check("grostl512_fixed256 node_bytes==64", g256->node_bytes == 64);
     check("grostl512_fixed256 cr_bits==256", g256->cr_bits == 256);
     check("grostl512_fixed256 leaf_block_bytes==256",
           g256->leaf_block_bytes == 256);
-    check("grostl512_fixed256 leaf slots==8960",
-          g256->leaf_invin_bytes(256) == 8960);
-    check("grostl512 node2 invin==8960",
-          grostl512_gf8_node2_invin_bytes() == 8960);
+    check("grostl512_fixed256 leaf slots==6720",
+          g256->leaf_invin_bytes(256) == 6720);
+    check("grostl512 node2 invin==6720",
+          voleith_grostl512_norm_gf8_node2_invin_bytes() == 6720);
 
     /* Inode is the single-block compression (L||R = one block), so its
      * slot count matches the single-block fixed sibling. */
-    check("grostl256_fixed128 inode slots==1920",
-          g128->inode_invin_bytes() == 1920);
-    check("grostl512_fixed256 inode slots==5376",
-          g256->inode_invin_bytes() == 5376);
+    check("grostl256_fixed128 inode slots==1440",
+          g128->inode_invin_bytes() == 1440);
+    check("grostl512_fixed256 inode slots==4032",
+          g256->inode_invin_bytes() == 4032);
 }
 
 /* ================================================================
@@ -164,10 +167,11 @@ check_capacity_extension(const voleith_node_hash_vt *small,
 static void
 check_determinism_and_distinctness(void)
 {
-    const voleith_node_hash_vt *h32 = &voleith_node_hash_hirose_fixed32;
-    const voleith_node_hash_vt *h96 = &voleith_node_hash_hirose_fixed96;
-    const voleith_node_hash_vt *g64 = &voleith_node_hash_grostl256_fixed;
-    const voleith_node_hash_vt *g128 = &voleith_node_hash_grostl256_fixed128;
+    const voleith_node_hash_vt *h32 = &voleith_node_hash_hirose_fixed32_norm;
+    const voleith_node_hash_vt *h96 = &voleith_node_hash_hirose_fixed96_norm;
+    const voleith_node_hash_vt *g64 = &voleith_node_hash_grostl256_fixed_norm;
+    const voleith_node_hash_vt *g128 =
+        &voleith_node_hash_grostl256_fixed128_norm;
 
     uint8_t in[32];
     uint8_t a[32], b[32], c[32], d[32];
@@ -207,21 +211,21 @@ main(void)
 
     check_pins();
 
-    check_reject_over_capacity(&voleith_node_hash_hirose_fixed96,
+    check_reject_over_capacity(&voleith_node_hash_hirose_fixed96_norm,
                                "hirose_fixed96");
-    check_reject_over_capacity(&voleith_node_hash_grostl256_fixed128,
+    check_reject_over_capacity(&voleith_node_hash_grostl256_fixed128_norm,
                                "grostl256_fixed128");
-    check_reject_over_capacity(&voleith_node_hash_grostl512_fixed256,
+    check_reject_over_capacity(&voleith_node_hash_grostl512_fixed256_norm,
                                "grostl512_fixed256");
 
-    check_capacity_extension(&voleith_node_hash_hirose_fixed32,
-                             &voleith_node_hash_hirose_fixed96, 96,
+    check_capacity_extension(&voleith_node_hash_hirose_fixed32_norm,
+                             &voleith_node_hash_hirose_fixed96_norm, 96,
                              "hirose 32->96");
-    check_capacity_extension(&voleith_node_hash_grostl256_fixed,
-                             &voleith_node_hash_grostl256_fixed128, 96,
+    check_capacity_extension(&voleith_node_hash_grostl256_fixed_norm,
+                             &voleith_node_hash_grostl256_fixed128_norm, 96,
                              "grostl256 64->128");
-    check_capacity_extension(&voleith_node_hash_grostl512_fixed,
-                             &voleith_node_hash_grostl512_fixed256, 256,
+    check_capacity_extension(&voleith_node_hash_grostl512_fixed_norm,
+                             &voleith_node_hash_grostl512_fixed256_norm, 256,
                              "grostl512 128->256");
 
     check_determinism_and_distinctness();

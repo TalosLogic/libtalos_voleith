@@ -11,7 +11,7 @@
  * generator verifies against the configuration the harness reconstructs.
  * The single source of truth is here: deterministic secret keys, a small
  * V1 membership-only ring (cheapest circuit = fastest fuzz iterations),
- * the AES-DM 16-byte node hash, and the em_128f parameter set.
+ * the AES-DM 16-byte node hash (norm form), and the em_128f parameter set.
  *
  * Everything is header-only / static so no extra translation unit is added
  * to the library; each harness gets its own copy.
@@ -44,7 +44,7 @@ static inline void
 fuzz_rs_make_cfg(voleith_rs_config_t *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->membership.tree_hash = &voleith_node_hash_aes_dm;
+    cfg->membership.tree_hash = &voleith_node_hash_aes_dm_norm;
     cfg->membership.sk_bytes = FUZZ_RS_SK_BYTES;
     cfg->membership.depth_m = FUZZ_RS_DEPTH_M;
 }

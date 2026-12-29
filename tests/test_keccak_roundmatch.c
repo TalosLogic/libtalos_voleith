@@ -49,11 +49,12 @@ run(unsigned int lambda)
     char name[80];
     typedef uint8_t rm_poly[KECCAK_RM_COEFFS][KECCAK_RM_ROW];
 
-    rm_poly *in_lines = malloc((size_t)KECCAK_STATE_BITS * sizeof(rm_poly));
-    rm_poly *out = malloc((size_t)KECCAK_STATE_BITS * sizeof(rm_poly));
-    uint8_t *bits0 = malloc(KECCAK_STATE_BITS);
-    uint8_t *cur = malloc(KECCAK_STATE_BITS);
-    uint8_t *nxt = malloc(KECCAK_STATE_BITS);
+    rm_poly *in_lines =
+        malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(rm_poly));
+    rm_poly *out = malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(rm_poly));
+    uint8_t *bits0 = malloc(VOLEITH_KECCAK_STATE_BITS);
+    uint8_t *cur = malloc(VOLEITH_KECCAK_STATE_BITS);
+    uint8_t *nxt = malloc(VOLEITH_KECCAK_STATE_BITS);
 
     if (!in_lines || !out || !bits0 || !cur || !nxt) {
         check("alloc", 0);
@@ -61,9 +62,9 @@ run(unsigned int lambda)
     }
 
     /* Random committed bits; pure lines (V=0, w at coefficient 1). */
-    for (unsigned int p = 0; p < KECCAK_STATE_BITS; p++)
+    for (unsigned int p = 0; p < VOLEITH_KECCAK_STATE_BITS; p++)
         bits0[p] = rng_bit();
-    for (unsigned int p = 0; p < KECCAK_STATE_BITS; p++) {
+    for (unsigned int p = 0; p < VOLEITH_KECCAK_STATE_BITS; p++) {
         memset(in_lines[p], 0, sizeof(rm_poly));
         in_lines[p][1][0] = bits0[p]; /* embed(w) at X^1, tag V = 0 */
     }
@@ -74,22 +75,22 @@ run(unsigned int lambda)
     }
 
     /* Reference: Round^4 at the bit level. */
-    memcpy(cur, bits0, KECCAK_STATE_BITS);
-    for (unsigned int r = 0; r < KECCAK_D16_FWD; r++) {
+    memcpy(cur, bits0, VOLEITH_KECCAK_STATE_BITS);
+    for (unsigned int r = 0; r < VOLEITH_KECCAK_D16_FWD; r++) {
         voleith_keccak_f1600_round_bits(cur, nxt, r);
-        memcpy(cur, nxt, KECCAK_STATE_BITS);
+        memcpy(cur, nxt, VOLEITH_KECCAK_STATE_BITS);
     }
 
     int top_ok = 1, low_ok = 1;
-    for (unsigned int p = 0; p < KECCAK_STATE_BITS; p++) {
+    for (unsigned int p = 0; p < VOLEITH_KECCAK_STATE_BITS; p++) {
         /* top coefficient (X^16) == clear bit, as a field element. */
-        if (out[p][KECCAK_D16_DEGREE][0] != cur[p])
+        if (out[p][VOLEITH_KECCAK_D16_DEGREE][0] != cur[p])
             top_ok = 0;
         for (unsigned int b = 1; b < nb; b++)
-            if (out[p][KECCAK_D16_DEGREE][b] != 0u)
+            if (out[p][VOLEITH_KECCAK_D16_DEGREE][b] != 0u)
                 top_ok = 0;
         /* lower coefficients vanish on pure lines. */
-        for (unsigned int k = 0; k < KECCAK_D16_DEGREE; k++)
+        for (unsigned int k = 0; k < VOLEITH_KECCAK_D16_DEGREE; k++)
             for (unsigned int b = 0; b < nb; b++)
                 if (out[p][k][b] != 0u)
                     low_ok = 0;
@@ -118,10 +119,10 @@ test_segment_meet(void)
 {
     unsigned int lambda = 128u, nb = 16u;
     typedef uint8_t rm_poly[KECCAK_RM_COEFFS][KECCAK_RM_ROW];
-    uint64_t in[25], snaps[KECCAK_D16_NSNAP][25];
-    rm_poly *al = malloc((size_t)KECCAK_STATE_BITS * sizeof(rm_poly));
-    rm_poly *bl = malloc((size_t)KECCAK_STATE_BITS * sizeof(rm_poly));
-    rm_poly *out = malloc((size_t)KECCAK_STATE_BITS * sizeof(rm_poly));
+    uint64_t in[25], snaps[VOLEITH_KECCAK_D16_NSNAP][25];
+    rm_poly *al = malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(rm_poly));
+    rm_poly *bl = malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(rm_poly));
+    rm_poly *out = malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(rm_poly));
 
     if (!al || !bl || !out) {
         check("alloc", 0);
@@ -132,20 +133,20 @@ test_segment_meet(void)
     voleith_keccak_f1600_snapshots(in, snaps);
 
     int ok = 1;
-    for (unsigned int g = 0; g < KECCAK_D16_NSEG; g++) {
-        for (unsigned int p = 0; p < KECCAK_STATE_BITS; p++) {
+    for (unsigned int g = 0; g < VOLEITH_KECCAK_D16_NSEG; g++) {
+        for (unsigned int p = 0; p < VOLEITH_KECCAK_STATE_BITS; p++) {
             memset(al[p], 0, sizeof(rm_poly));
             memset(bl[p], 0, sizeof(rm_poly));
             al[p][1][0] = (uint8_t)((snaps[g][p >> 6] >> (p & 63u)) & 1u);
             bl[p][1][0] = (uint8_t)((snaps[g + 1u][p >> 6] >> (p & 63u)) & 1u);
         }
-        if (voleith_keccak_rm_segment_poly(al, bl, g * KECCAK_D16_SEGMENT, out,
-                                           lambda) != 0) {
+        if (voleith_keccak_rm_segment_poly(
+                al, bl, g * VOLEITH_KECCAK_D16_SEGMENT, out, lambda) != 0) {
             ok = 0;
             break;
         }
-        for (unsigned int p = 0; p < KECCAK_STATE_BITS; p++)
-            for (unsigned int k = 0; k <= KECCAK_D16_DEGREE; k++)
+        for (unsigned int p = 0; p < VOLEITH_KECCAK_STATE_BITS; p++)
+            for (unsigned int k = 0; k <= VOLEITH_KECCAK_D16_DEGREE; k++)
                 for (unsigned int b = 0; b < nb; b++)
                     if (out[p][k][b] != 0u)
                         ok = 0;

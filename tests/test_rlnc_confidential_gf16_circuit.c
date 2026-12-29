@@ -13,6 +13,10 @@
  *   3: prove + verify roundtrip, without and with the certificate.
  *   4: soundness - flipped permutation bit, wrong coefficient, and wrong packet
  *      are rejected; a singular L is rejected at witness-build (cert path).
+ *
+ * Test 3 runs twice: on the v2 prover (em_128f) and on the v3 prover
+ * (em_128f_v3).  It also checks that a tampered proof, a wrong public packet
+ * and the other prover's parameter set are rejected at verify time.
  */
 
 #include "rlnc_confidential_gf16_circuit.h"
@@ -33,6 +37,15 @@
 static int test_count = 0;
 static int pass_count = 0;
 
+/*
+ * The parameter set the proving tests run under, the set of the other prover
+ * at the same level, and a tag for failure messages.  main() runs the proving
+ * tests once per prover.
+ */
+static const voleith_params_t *g_params = &voleith_params_em_128f;
+static const voleith_params_t *g_other = &voleith_params_em_128f_v3;
+static const char *g_tag = "v2";
+
 static void
 check(const char *name, int cond)
 {
@@ -40,7 +53,7 @@ check(const char *name, int cond)
     if (cond)
         pass_count++;
     else
-        printf("  FAIL: %s\n", name);
+        printf("  FAIL [%s]: %s\n", g_tag, name);
 }
 
 #define M 3u
@@ -102,10 +115,12 @@ build(const voleith_gf16_t *L, const voleith_gf16_t *P, const size_t *perm,
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
 
     size_t s = voleith_rlnc_confidential_gf16_n_ctrl(M, L_COLS);
-    gf16_wire_id *coeff = calloc(M * M, sizeof(gf16_wire_id));
-    gf16_wire_id *cinv = with_cert ? calloc(M * M, sizeof(gf16_wire_id)) : NULL;
-    gf16_wire_id *ctrl = calloc(s, sizeof(gf16_wire_id));
-    gf16_wire_id *data = calloc(M * L_COLS, sizeof(gf16_wire_id));
+    voleith_gf16_wire_id *coeff = calloc(M * M, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *cinv =
+        with_cert ? calloc(M * M, sizeof(voleith_gf16_wire_id)) : NULL;
+    voleith_gf16_wire_id *ctrl = calloc(s, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *data =
+        calloc(M * L_COLS, sizeof(voleith_gf16_wire_id));
 
     /* Witness add-order: coeff, [cinv], ctrl.  Record witness indices. */
     *coeff0_widx = 0;
@@ -241,14 +256,36 @@ test_prove_verify(void)
         uint8_t fs[16];
         memset(fs, 0x5a, sizeof(fs));
         voleith_proof_t proof;
-        int pr = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, wit,
-                                    inst, fs, sizeof(fs));
+        int pr = voleith_gf16_prove(
+            &proof, g_params, c, wit, voleith_gf16_circuit_witness_len(c), inst,
+            voleith_gf16_circuit_instance_len(c), fs, sizeof(fs), NULL, NULL);
         check(with_cert ? "prove ok (cert)" : "prove ok (no cert)", pr == 0);
         if (pr == 0) {
-            int vr = voleith_gf16_verify(&proof, &voleith_params_em_128f, c,
-                                         inst, fs, sizeof(fs));
+            int vr = voleith_gf16_verify(&proof, g_params, c, inst,
+                                         voleith_gf16_circuit_instance_len(c),
+                                         fs, sizeof(fs), NULL);
             check(with_cert ? "verify ok (cert)" : "verify ok (no cert)",
                   vr == 0);
+
+            /* Rejections at verify time. */
+            proof.data[proof.len / 2] ^= 0x01;
+            check("verify rejects a tampered proof",
+                  voleith_gf16_verify(&proof, g_params, c, inst,
+                                      voleith_gf16_circuit_instance_len(c), fs,
+                                      sizeof(fs), NULL) != 0);
+            proof.data[proof.len / 2] ^= 0x01;
+
+            inst[0] ^= 0x0001;
+            check("verify rejects a wrong public packet",
+                  voleith_gf16_verify(&proof, g_params, c, inst,
+                                      voleith_gf16_circuit_instance_len(c), fs,
+                                      sizeof(fs), NULL) != 0);
+            inst[0] ^= 0x0001;
+
+            check("verify rejects the other prover's parameter set",
+                  voleith_gf16_verify(&proof, g_other, c, inst,
+                                      voleith_gf16_circuit_instance_len(c), fs,
+                                      sizeof(fs), NULL) != 0);
             voleith_proof_free(&proof);
         }
         free(wit);
@@ -309,7 +346,19 @@ main(void)
     printf("=== GF(2^16) confidential-RLNC proof wrapper (T7.6) ===\n");
     test_shape();
     test_eval_matches_codec();
-    test_prove_verify();
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0) {
+            g_params = &voleith_params_em_128f;
+            g_other = &voleith_params_em_128f_v3;
+            g_tag = "v2";
+        } else {
+            g_params = &voleith_params_em_128f_v3;
+            g_other = &voleith_params_em_128f;
+            g_tag = "v3";
+        }
+        printf("  proving tests on the %s prover\n", g_tag);
+        test_prove_verify();
+    }
     test_soundness();
     printf("%d/%d tests passed\n", pass_count, test_count);
     return pass_count == test_count ? 0 : 1;

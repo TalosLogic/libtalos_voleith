@@ -14,6 +14,9 @@
 
 #include "keccak_circuit.h"
 #include "../core/keccak_wiring.h"
+#include "../core/stack_scrub.h"
+#include "../core/util.h"
+#include "../proof/circuit_fail.h"
 #include "../proof/circuit_highdeg.h"
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +46,8 @@ keccak_theta(uint64_t a[25])
     for (unsigned int y = 0; y < 5; y++)
         for (unsigned int x = 0; x < 5; x++)
             a[x + 5u * y] ^= d[x];
+    voleith_secure_zero(c, sizeof(c)); /* column parities of the state */
+    voleith_secure_zero(d, sizeof(d));
 }
 
 /* rho + pi - FIPS 202 Algorithms 2 and 3, combined.
@@ -78,12 +83,14 @@ voleith_keccak_f1600_round(uint64_t state[25], unsigned int round_idx)
     keccak_rho_pi(state, b);
     keccak_chi(state, b);
     state[0] ^= KECCAK_RC[round_idx]; /* iota - FIPS 202 Algorithm 6 */
+    /* The witness builders run this on a secret state. */
+    voleith_secure_zero(b, sizeof(b));
 }
 
 void
 voleith_keccak_f1600(uint64_t state[25])
 {
-    for (unsigned int r = 0; r < KECCAK_F1600_ROUNDS; r++)
+    for (unsigned int r = 0; r < VOLEITH_KECCAK_F1600_ROUNDS; r++)
         voleith_keccak_f1600_round(state, r);
 }
 
@@ -112,6 +119,8 @@ theta_bits(const uint8_t in[1600], uint8_t out[1600])
         for (unsigned int y = 0; y < 5; y++)
             for (unsigned int z = 0; z < 64; z++)
                 out[kbit(x, y, z)] = in[kbit(x, y, z)] ^ d[x][z];
+    voleith_secure_zero(c, sizeof(c));
+    voleith_secure_zero(d, sizeof(d));
 }
 
 /* rho + pi at the bit level: dest lane L' = y + 5*((2x+3y)%5) receives source
@@ -153,27 +162,30 @@ voleith_keccak_f1600_round_bits(const uint8_t in[1600], uint8_t out[1600],
     chi_bits(t2, out);
     for (unsigned int z = 0; z < 64; z++) /* iota */
         out[kbit(0, 0, z)] ^= (uint8_t)((KECCAK_RC[round_idx] >> z) & 1u);
+    voleith_secure_zero(t1, sizeof(t1));
+    voleith_secure_zero(t2, sizeof(t2));
 }
 
 void
 voleith_keccak_f1600_snapshots(const uint64_t in[25],
-                               uint64_t snaps[KECCAK_D16_NSNAP][25])
+                               uint64_t snaps[VOLEITH_KECCAK_D16_NSNAP][25])
 {
     uint64_t s[25];
 
     memcpy(s, in, sizeof(s));
     memcpy(snaps[0], s, sizeof(s)); /* st0 = input */
-    for (unsigned int seg = 0; seg < KECCAK_D16_NSEG; seg++) {
-        for (unsigned int k = 0; k < KECCAK_D16_SEGMENT; k++)
-            voleith_keccak_f1600_round(s, seg * KECCAK_D16_SEGMENT + k);
+    for (unsigned int seg = 0; seg < VOLEITH_KECCAK_D16_NSEG; seg++) {
+        for (unsigned int k = 0; k < VOLEITH_KECCAK_D16_SEGMENT; k++)
+            voleith_keccak_f1600_round(s, seg * VOLEITH_KECCAK_D16_SEGMENT + k);
         memcpy(snaps[seg + 1u], s, sizeof(s));
     }
+    voleith_secure_zero(s, sizeof(s));
 }
 
 void
 voleith_keccak_lanes_to_bytes(const uint64_t state[25], uint8_t out[200])
 {
-    for (unsigned int l = 0; l < KECCAK_STATE_LANES; l++)
+    for (unsigned int l = 0; l < VOLEITH_KECCAK_STATE_LANES; l++)
         for (unsigned int b = 0; b < 8; b++)
             out[8u * l + b] = (uint8_t)(state[l] >> (8u * b));
 }
@@ -181,7 +193,7 @@ voleith_keccak_lanes_to_bytes(const uint64_t state[25], uint8_t out[200])
 void
 voleith_keccak_bytes_to_lanes(const uint8_t in[200], uint64_t state[25])
 {
-    for (unsigned int l = 0; l < KECCAK_STATE_LANES; l++) {
+    for (unsigned int l = 0; l < VOLEITH_KECCAK_STATE_LANES; l++) {
         uint64_t v = 0;
         for (unsigned int b = 0; b < 8; b++)
             v |= (uint64_t)in[8u * l + b] << (8u * b);
@@ -196,8 +208,9 @@ voleith_keccak_bytes_to_lanes(const uint8_t in[200], uint64_t state[25])
 void
 voleith_keccak_f1600_circuit(voleith_circuit_t *c)
 {
-    const size_t total = (size_t)KECCAK_D16_NSNAP * KECCAK_STATE_BITS;
-    wire_id *w;
+    const size_t total =
+        (size_t)VOLEITH_KECCAK_D16_NSNAP * VOLEITH_KECCAK_STATE_BITS;
+    voleith_wire_id *w;
 
     if (!c)
         return;
@@ -205,99 +218,157 @@ voleith_keccak_f1600_circuit(voleith_circuit_t *c)
     /* Declare the committed-state witness wires: state s bit b at wire
      * s*1600 + b, snapshot order.  The returned ids are sequential, but record
      * them so the round-match wire lists are explicit. */
-    w = calloc(total, sizeof(wire_id));
-    if (!w)
-        return; /* add_witness not called; voleith_circuit_ok() stays as-is */
+    w = calloc(total, sizeof(voleith_wire_id));
+    if (!w) {
+        /* Nothing was added: report it, or the circuit would pass as ok
+         * without the permutation relation. */
+        voleith_circuit_fail(c);
+        return;
+    }
     for (size_t i = 0; i < total; i++)
         w[i] = voleith_circuit_add_witness(c);
 
     /* Segment g couples committed states g and g+1 (consecutive, hence a
      * contiguous 2*1600 wire range starting at g*1600). */
-    for (unsigned int g = 0; g < KECCAK_D16_NSEG; g++)
+    for (unsigned int g = 0; g < VOLEITH_KECCAK_D16_NSEG; g++)
         voleith_circuit_add_highdeg(c, VOLEITH_HIGHDEG_KECCAK_ROUNDMATCH,
-                                    w + (size_t)g * KECCAK_STATE_BITS,
-                                    2u * KECCAK_STATE_BITS, KECCAK_D16_DEGREE,
-                                    g * KECCAK_D16_SEGMENT);
+                                    w + (size_t)g * VOLEITH_KECCAK_STATE_BITS,
+                                    2u * VOLEITH_KECCAK_STATE_BITS,
+                                    VOLEITH_KECCAK_D16_DEGREE,
+                                    g * VOLEITH_KECCAK_D16_SEGMENT);
 
     free(w);
 }
 
-void
-voleith_keccak_f1600_build_witness(
-    const uint64_t in[25], uint8_t witness[KECCAK_CIRCUIT_WITNESS_BYTES])
+VOLEITH_SECRET_BODY static void
+voleith_keccak_f1600_build_witness_body(
+    const uint64_t in[25],
+    uint8_t witness[VOLEITH_KECCAK_CIRCUIT_WITNESS_BYTES])
 {
-    uint64_t snaps[KECCAK_D16_NSNAP][25];
+    voleith_builder_enter();
+    uint64_t snaps[VOLEITH_KECCAK_D16_NSNAP][25];
 
     voleith_keccak_f1600_snapshots(in, snaps);
-    for (unsigned int s = 0; s < KECCAK_D16_NSNAP; s++)
-        voleith_keccak_lanes_to_bytes(snaps[s],
-                                      witness + (size_t)s * KECCAK_STATE_BYTES);
+    for (unsigned int s = 0; s < VOLEITH_KECCAK_D16_NSNAP; s++)
+        voleith_keccak_lanes_to_bytes(
+            snaps[s], witness + (size_t)s * VOLEITH_KECCAK_STATE_BYTES);
+    voleith_secure_zero(snaps, sizeof(snaps));
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+void
+voleith_keccak_f1600_build_witness(
+    const uint64_t in[25],
+    uint8_t witness[VOLEITH_KECCAK_CIRCUIT_WITNESS_BYTES])
+{
+    voleith_keccak_f1600_build_witness_body(in, witness);
+    voleith_builder_leave();
 }
 
 /* ================================================================
  * I/O-wired permutation instance (for the K2 sponge)
  * ================================================================ */
 
-void
-voleith_keccak_f1600_perm_circuit(voleith_circuit_t *c,
-                                  const wire_id in[KECCAK_STATE_BITS],
-                                  wire_id out[KECCAK_STATE_BITS])
+/* Mark the circuit failed and set every output id to the invalid id. */
+static void
+keccak_perm_fail(voleith_circuit_t *c, voleith_wire_id *out)
 {
-    const wire_id *snap[KECCAK_D16_NSNAP];
-    wire_id *committed;
-    wire_id *seg;
+    if (out)
+        for (size_t b = 0; b < VOLEITH_KECCAK_STATE_BITS; b++)
+            out[b] = VOLEITH_WIRE_ID_INVALID;
+    voleith_circuit_fail(c);
+}
+
+void
+voleith_keccak_f1600_perm_circuit(
+    voleith_circuit_t *c, const voleith_wire_id in[VOLEITH_KECCAK_STATE_BITS],
+    voleith_wire_id out[VOLEITH_KECCAK_STATE_BITS])
+{
+    const voleith_wire_id *snap[VOLEITH_KECCAK_D16_NSNAP];
+    voleith_wire_id *committed;
+    voleith_wire_id *seg;
     size_t b;
 
-    if (!c || !in || !out)
+    if (!c)
         return;
 
+    /*
+     * From here on a return that adds nothing clears the circuit's ok flag and
+     * gives out[] defined ids: a caller that goes on would otherwise hold a
+     * circuit that passes as ok without the permutation relation.
+     */
+    if (!in || !out) {
+        keccak_perm_fail(c, out);
+        return;
+    }
+
     /* snap[0] aliases the caller's input; snap[1..4] are committed states. */
-    committed = malloc((size_t)KECCAK_PERM_COMMITTED_STATES *
-                       KECCAK_STATE_BITS * sizeof(wire_id));
-    seg = malloc((size_t)2u * KECCAK_STATE_BITS * sizeof(wire_id));
+    committed = malloc((size_t)VOLEITH_KECCAK_PERM_COMMITTED_STATES *
+                       VOLEITH_KECCAK_STATE_BITS * sizeof(voleith_wire_id));
+    seg = malloc((size_t)2u * VOLEITH_KECCAK_STATE_BITS *
+                 sizeof(voleith_wire_id));
     if (!committed || !seg) {
         free(committed);
         free(seg);
-        return; /* add_witness not reached; voleith_circuit_ok() stays as-is */
+        keccak_perm_fail(c, out);
+        return;
     }
 
     snap[0] = in;
-    for (unsigned int s = 1; s < KECCAK_D16_NSNAP; s++) {
-        wire_id *row = committed + (size_t)(s - 1u) * KECCAK_STATE_BITS;
-        for (b = 0; b < KECCAK_STATE_BITS; b++)
+    for (unsigned int s = 1; s < VOLEITH_KECCAK_D16_NSNAP; s++) {
+        voleith_wire_id *row =
+            committed + (size_t)(s - 1u) * VOLEITH_KECCAK_STATE_BITS;
+        for (b = 0; b < VOLEITH_KECCAK_STATE_BITS; b++)
             row[b] = voleith_circuit_add_witness(c);
         snap[s] = row;
     }
 
     /* Segment g couples snap[g] (ws[0..1599]) and snap[g+1] (ws[1600..3199]). */
-    for (unsigned int g = 0; g < KECCAK_D16_NSEG; g++) {
-        for (b = 0; b < KECCAK_STATE_BITS; b++) {
+    for (unsigned int g = 0; g < VOLEITH_KECCAK_D16_NSEG; g++) {
+        for (b = 0; b < VOLEITH_KECCAK_STATE_BITS; b++) {
             seg[b] = snap[g][b];
-            seg[KECCAK_STATE_BITS + b] = snap[g + 1u][b];
+            seg[VOLEITH_KECCAK_STATE_BITS + b] = snap[g + 1u][b];
         }
         voleith_circuit_add_highdeg(c, VOLEITH_HIGHDEG_KECCAK_ROUNDMATCH, seg,
-                                    2u * KECCAK_STATE_BITS, KECCAK_D16_DEGREE,
-                                    g * KECCAK_D16_SEGMENT);
+                                    2u * VOLEITH_KECCAK_STATE_BITS,
+                                    VOLEITH_KECCAK_D16_DEGREE,
+                                    g * VOLEITH_KECCAK_D16_SEGMENT);
     }
 
-    for (b = 0; b < KECCAK_STATE_BITS; b++)
-        out[b] = snap[KECCAK_D16_NSNAP - 1u][b];
+    for (b = 0; b < VOLEITH_KECCAK_STATE_BITS; b++)
+        out[b] = snap[VOLEITH_KECCAK_D16_NSNAP - 1u][b];
 
     free(committed);
     free(seg);
 }
 
-void
-voleith_keccak_f1600_perm_build_witness(
-    const uint8_t in_state[KECCAK_STATE_BYTES],
-    uint8_t committed[KECCAK_PERM_WITNESS_BYTES])
+VOLEITH_SECRET_BODY static void
+voleith_keccak_f1600_perm_build_witness_body(
+    const uint8_t in_state[VOLEITH_KECCAK_STATE_BYTES],
+    uint8_t committed[VOLEITH_KECCAK_PERM_WITNESS_BYTES])
 {
+    voleith_builder_enter();
     uint64_t lanes[25];
-    uint64_t snaps[KECCAK_D16_NSNAP][25];
+    uint64_t snaps[VOLEITH_KECCAK_D16_NSNAP][25];
 
     voleith_keccak_bytes_to_lanes(in_state, lanes);
     voleith_keccak_f1600_snapshots(lanes, snaps);
-    for (unsigned int s = 1; s < KECCAK_D16_NSNAP; s++)
+    for (unsigned int s = 1; s < VOLEITH_KECCAK_D16_NSNAP; s++)
         voleith_keccak_lanes_to_bytes(
-            snaps[s], committed + (size_t)(s - 1u) * KECCAK_STATE_BYTES);
+            snaps[s],
+            committed + (size_t)(s - 1u) * VOLEITH_KECCAK_STATE_BYTES);
+    voleith_secure_zero(lanes, sizeof(lanes));
+    voleith_secure_zero(snaps, sizeof(snaps));
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+void
+voleith_keccak_f1600_perm_build_witness(
+    const uint8_t in_state[VOLEITH_KECCAK_STATE_BYTES],
+    uint8_t committed[VOLEITH_KECCAK_PERM_WITNESS_BYTES])
+{
+    voleith_keccak_f1600_perm_build_witness_body(in_state, committed);
+    voleith_builder_leave();
 }

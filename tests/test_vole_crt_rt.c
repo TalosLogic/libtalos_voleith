@@ -45,11 +45,11 @@ field_mod(unsigned int lambda, gf2x_t *m)
     uint64_t red = (lambda == 256) ? 0x425u : 0x87u; /* 192/128 share 0x87 */
     unsigned int b;
 
-    gf2x_zero(m);
-    gf2x_setbit(m, lambda);
+    voleith_gf2x_zero(m);
+    voleith_gf2x_setbit(m, lambda);
     for (b = 0; b < 12u; b++)
         if ((red >> b) & 1u)
-            gf2x_setbit(m, b);
+            voleith_gf2x_setbit(m, b);
 }
 
 /* r = a * b mod P_lambda, on lambda/8-byte little-endian field elements. */
@@ -59,11 +59,11 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     size_t lb = lambda / 8u;
     gf2x_t ga, gb, gm, gr;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
     field_mod(lambda, &gm);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 static void

@@ -2,16 +2,18 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * rs_opener_gf8_circuit.c - V5 designated-opener in-circuit relation (OP.CIRC.2:
- * the syndrome + well-formedness half).  See rs_opener_gf8_circuit.h.
+ * rs_opener_gf8_circuit.c - V5 designated-opener in-circuit relation: the
+ * syndrome + well-formedness half and the KDF + DEM clause.  See
+ * rs_opener_gf8_circuit.h.
  */
 
 #include "rs_opener_gf8_circuit.h"
 
 #include "aes_d7_gf8_circuit.h"
-#include "aes_gf8_circuit.h"
 #include "grostl_d7_gf8_circuit.h"
-#include "grostl_gf8_circuit.h"
+#include "grostl_gf8_node_internal.h"
+#include "../proof/qs_degree.h"
+#include "../core/util.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -32,15 +34,29 @@ grostl256_kdf_nblocks(size_t msg_bytes)
     return full + (rem != 0 ? 1u : 0u);
 }
 
+/*
+ * A message length whose padded length n_blocks * 64 does not wrap.  Above
+ * it the block buffer was allocated with a wrapped size and then written
+ * with msg_bytes bytes.
+ */
+static int
+grostl256_kdf_len_ok(size_t msg_bytes)
+{
+    return msg_bytes <= SIZE_MAX - (GROSTL256_BLOCK - 1u);
+}
+
 int
 voleith_rs_opener_syndrome_gf8(voleith_gf8_circuit_t *c,
-                               const gf8_wire_id *support_wires,
-                               const gf8_wire_id *s_bit_wires, uint32_t t,
-                               uint32_t idx_bits, uint32_t p, uint32_t n0,
-                               const uint8_t *M)
+                               const voleith_gf8_wire_id *support_wires,
+                               const voleith_gf8_wire_id *s_bit_wires,
+                               uint32_t t, uint32_t idx_bits, uint32_t p,
+                               uint32_t n0, const uint8_t *M)
 {
-    gf8_wire_id *idx_w = NULL; /* t*idx_bits MSB-first index bit wires */
-    gf8_wire_id *n_w = NULL;   /* idx_bits const bits of n = n0*p       */
+    voleith_gf8_wire_id *idx_w =
+        NULL;                        /* t*idx_bits MSB-first index bit wires */
+    voleith_gf8_wire_id *n_w = NULL; /* idx_bits const bits of n = n0*p       */
+    voleith_gf8_wire_id pad_w;
+    size_t used_bits;
     uint32_t n;
     int rc = -1;
     uint32_t k;
@@ -52,7 +68,19 @@ voleith_rs_opener_syndrome_gf8(voleith_gf8_circuit_t *c,
         return -1;
     if (n0 > 1u && M == NULL)
         return -1;
+    /*
+     * n = n0 * p is written into the circuit as idx_bits constant bits and
+     * every index is asserted below it.  The index width is the one the
+     * validator takes for a syndrome entry and for the less-than chain; a
+     * wider one would also shift n by 32 or more below.  The product is
+     * tested before it is made, and n must fit the width: a truncated n
+     * would bound the indexes by another value.
+     */
+    if (idx_bits > VOLEITH_QS_D_MAX - 1u || p > UINT32_MAX / n0)
+        return -1;
     n = n0 * p;
+    if (n >= ((uint32_t)1u << idx_bits))
+        return -1;
 
     idx_w = calloc((size_t)t * idx_bits, sizeof(*idx_w));
     n_w = calloc(idx_bits, sizeof(*n_w));
@@ -99,6 +127,27 @@ voleith_rs_opener_syndrome_gf8(voleith_gf8_circuit_t *c,
     voleith_gf8_assert_lt(c, idx_w + (size_t)(t - 1u) * idx_bits, n_w,
                           idx_bits);
 
+    /*
+     * Canonical packing: the bits of the last packed byte above the
+     * t*idx_bits support bits are zero.  Nothing above reads them, but the KDF
+     * absorbs the packed bytes whole, so a free spare bit would let a signer
+     * derive a key the opener does not: the opener recomputes K from the
+     * decoded support, packed with zero padding, and would get another
+     * identity.  One linear map keeps the spare bits and one assert_zero pins
+     * them.  Zero VOLE slots.  Nothing is added when t*idx_bits is a multiple
+     * of 8.
+     */
+    used_bits = (size_t)t * idx_bits;
+    if (used_bits % 8u != 0u) {
+        uint8_t keep[8] = {0};
+
+        for (b = (uint32_t)(used_bits % 8u); b < 8u; b++)
+            keep[b] = (uint8_t)(1u << b);
+        pad_w =
+            voleith_gf8_add_linear_map(c, support_wires[used_bits / 8u], keep);
+        voleith_gf8_assert_zero(c, pad_w);
+    }
+
     rc = 0;
 out:
     free(idx_w);
@@ -111,126 +160,16 @@ out:
  * ichor_aesdm_init_iv/absorb/finalize_fixed.  h seeded at ds_iv; each 16-byte
  * support block is the AES KEY, h the plaintext; h = AES_block(h) XOR h.  A final
  * partial block is zero-padded and run once more; an exact block multiple adds
- * nothing (msg_bytes == 0 leaves K = ds_iv).
- */
-static void
-opener_kdf_aesdm_gf8(voleith_gf8_circuit_t *c, const uint8_t ds_iv[16],
-                     const gf8_wire_id *support_wires, size_t msg_bytes,
-                     gf8_wire_id out_k[16])
-{
-    gf8_wire_id h[16];
-    size_t full = msg_bytes / 16u;
-    size_t rem = msg_bytes % 16u;
-    size_t blk, k;
-
-    for (k = 0; k < 16; k++)
-        h[k] = voleith_gf8_add_const(c, ds_iv[k]);
-
-    for (blk = 0; blk < full; blk++) {
-        const gf8_wire_id *M = support_wires + blk * 16u;
-        gf8_wire_id cipher[16];
-        aes128_gf8_circuit(c, M, h, cipher); /* AES_M(h): block = key */
-        for (k = 0; k < 16; k++)
-            h[k] = voleith_gf8_add_xor(c, cipher[k], h[k]); /* XOR h */
-    }
-
-    if (rem > 0) {
-        gf8_wire_id padded[16];
-        gf8_wire_id cipher[16];
-        for (k = 0; k < rem; k++)
-            padded[k] = support_wires[full * 16u + k];
-        for (k = rem; k < 16; k++)
-            padded[k] = voleith_gf8_add_const(c, 0x00);
-        aes128_gf8_circuit(c, padded, h, cipher);
-        for (k = 0; k < 16; k++)
-            h[k] = voleith_gf8_add_xor(c, cipher[k], h[k]);
-    }
-
-    for (k = 0; k < 16; k++)
-        out_k[k] = h[k];
-}
-
-int
-voleith_rs_opener_dem_aesdm_gf8(voleith_gf8_circuit_t *c,
-                                const gf8_wire_id *support_wires,
-                                size_t msg_bytes, const uint8_t ds_iv[16],
-                                const gf8_wire_id *id_wires,
-                                const gf8_wire_id *tag_ct_wires,
-                                size_t key_bytes)
-{
-    gf8_wire_id K[16];
-    size_t j;
-
-    if (c == NULL || ds_iv == NULL || id_wires == NULL || tag_ct_wires == NULL)
-        return -1;
-    if (msg_bytes > 0 && support_wires == NULL)
-        return -1;
-    if (key_bytes != 16u) /* AES-DM K width; Grostl-256 (32) is OP.CIRC.3b */
-        return -1;
-
-    opener_kdf_aesdm_gf8(c, ds_iv, support_wires, msg_bytes, K);
-
-    /* XOR-OTP DEM: assert tag_ct == K XOR id (free XOR + equality). */
-    for (j = 0; j < key_bytes; j++) {
-        gf8_wire_id x = voleith_gf8_add_xor(c, K[j], id_wires[j]);
-        voleith_gf8_assert_equal(c, x, tag_ct_wires[j]);
-    }
-    return 0;
-}
-
-size_t
-voleith_rs_opener_kdf_aesdm_invin_bytes(size_t msg_bytes)
-{
-    size_t full = msg_bytes / 16u;
-    size_t n_aes = full + ((msg_bytes % 16u) != 0u ? 1u : 0u);
-    return n_aes * 200u;
-}
-
-void
-voleith_rs_opener_kdf_aesdm_build_witness(const uint8_t ds_iv[16],
-                                          const uint8_t *msg, size_t msg_bytes,
-                                          uint8_t *out_invin)
-{
-    uint8_t h[16];
-    uint8_t block[16];
-    uint8_t w[216];
-    uint8_t ct[16];
-    size_t full = msg_bytes / 16u;
-    size_t rem = msg_bytes % 16u;
-    size_t blk, k, off = 0;
-
-    memcpy(h, ds_iv, 16);
-    for (blk = 0; blk < full; blk++) {
-        memcpy(block, msg + blk * 16u, 16);
-        aes128_gf8_build_witness(block, h, w, ct); /* key = block, pt = h */
-        memcpy(out_invin + off, w + 16, 200);      /* inv_in only (KS+data) */
-        off += 200;
-        for (k = 0; k < 16; k++)
-            h[k] = (uint8_t)(ct[k] ^ h[k]); /* Davies-Meyer feed-forward */
-    }
-    if (rem > 0) {
-        memcpy(block, msg + full * 16u, rem);
-        memset(block + rem, 0, 16 - rem);
-        aes128_gf8_build_witness(block, h, w, ct);
-        memcpy(out_invin + off, w + 16, 200);
-        off += 200;
-        for (k = 0; k < 16; k++)
-            h[k] = (uint8_t)(ct[k] ^ h[k]);
-    }
-}
-
-/*
- * K = AES-DM(ds_iv, support), degree-7 twin of opener_kdf_aesdm_gf8.  Identical
- * Davies-Meyer chain and byte-exact K; only the in-circuit S-box form differs
- * (aes128_d7_gf8_circuit emits the FAEST v3 degree-7 round pairs, provable only
- * under the v3 zero-form prover).  Caller selects this twin for a v3 proof.
+ * nothing (msg_bytes == 0 leaves K = ds_iv).  Each AES call is
+ * voleith_aes128_d7_gf8_circuit (the FAEST v3 degree-7 round pairs), so the circuit
+ * proves on a v3 parameter set only.
  */
 static void
 opener_kdf_aesdm_d7_gf8(voleith_gf8_circuit_t *c, const uint8_t ds_iv[16],
-                        const gf8_wire_id *support_wires, size_t msg_bytes,
-                        gf8_wire_id out_k[16])
+                        const voleith_gf8_wire_id *support_wires,
+                        size_t msg_bytes, voleith_gf8_wire_id out_k[16])
 {
-    gf8_wire_id h[16];
+    voleith_gf8_wire_id h[16];
     size_t full = msg_bytes / 16u;
     size_t rem = msg_bytes % 16u;
     size_t blk, k;
@@ -239,21 +178,22 @@ opener_kdf_aesdm_d7_gf8(voleith_gf8_circuit_t *c, const uint8_t ds_iv[16],
         h[k] = voleith_gf8_add_const(c, ds_iv[k]);
 
     for (blk = 0; blk < full; blk++) {
-        const gf8_wire_id *M = support_wires + blk * 16u;
-        gf8_wire_id cipher[16];
-        aes128_d7_gf8_circuit(c, M, h, cipher); /* AES_M(h): block = key */
+        const voleith_gf8_wire_id *M = support_wires + blk * 16u;
+        voleith_gf8_wire_id cipher[16];
+        voleith_aes128_d7_gf8_circuit(c, M, h,
+                                      cipher); /* AES_M(h): block = key */
         for (k = 0; k < 16; k++)
             h[k] = voleith_gf8_add_xor(c, cipher[k], h[k]); /* XOR h */
     }
 
     if (rem > 0) {
-        gf8_wire_id padded[16];
-        gf8_wire_id cipher[16];
+        voleith_gf8_wire_id padded[16];
+        voleith_gf8_wire_id cipher[16];
         for (k = 0; k < rem; k++)
             padded[k] = support_wires[full * 16u + k];
         for (k = rem; k < 16; k++)
             padded[k] = voleith_gf8_add_const(c, 0x00);
-        aes128_d7_gf8_circuit(c, padded, h, cipher);
+        voleith_aes128_d7_gf8_circuit(c, padded, h, cipher);
         for (k = 0; k < 16; k++)
             h[k] = voleith_gf8_add_xor(c, cipher[k], h[k]);
     }
@@ -264,18 +204,19 @@ opener_kdf_aesdm_d7_gf8(voleith_gf8_circuit_t *c, const uint8_t ds_iv[16],
 
 int
 voleith_rs_opener_dem_aesdm_d7_gf8(voleith_gf8_circuit_t *c,
-                                   const gf8_wire_id *support_wires,
+                                   const voleith_gf8_wire_id *support_wires,
                                    size_t msg_bytes, const uint8_t ds_iv[16],
-                                   const gf8_wire_id *id_wires,
-                                   const gf8_wire_id *tag_ct_wires,
+                                   const voleith_gf8_wire_id *id_wires,
+                                   const voleith_gf8_wire_id *tag_ct_wires,
                                    size_t key_bytes)
 {
-    gf8_wire_id K[16];
+    voleith_gf8_wire_id K[16];
     size_t j;
 
     if (c == NULL || ds_iv == NULL || id_wires == NULL || tag_ct_wires == NULL)
         return -1;
-    if (msg_bytes > 0 && support_wires == NULL)
+    /* An empty support would make the key the public ds_iv. */
+    if (msg_bytes == 0 || support_wires == NULL)
         return -1;
     if (key_bytes != 16u) /* AES-DM K width; Grostl-256 (32) is OP.CIRC.3b */
         return -1;
@@ -284,7 +225,7 @@ voleith_rs_opener_dem_aesdm_d7_gf8(voleith_gf8_circuit_t *c,
 
     /* XOR-OTP DEM: assert tag_ct == K XOR id (free XOR + equality). */
     for (j = 0; j < key_bytes; j++) {
-        gf8_wire_id x = voleith_gf8_add_xor(c, K[j], id_wires[j]);
+        voleith_gf8_wire_id x = voleith_gf8_add_xor(c, K[j], id_wires[j]);
         voleith_gf8_assert_equal(c, x, tag_ct_wires[j]);
     }
     return 0;
@@ -297,10 +238,10 @@ voleith_rs_opener_kdf_aesdm_d7_invin_bytes(size_t msg_bytes)
     size_t n_aes = full + ((msg_bytes % 16u) != 0u ? 1u : 0u);
     /* Per block: the d7 witness minus the 16 caller-declared key bytes (the
      * support block), i.e. key-schedule inv_in + committed even-round states. */
-    return n_aes * (size_t)(AES128_D7_GF8_WITNESS_BYTES - 16u);
+    return n_aes * (size_t)(VOLEITH_AES128_D7_GF8_WITNESS_BYTES - 16u);
 }
 
-void
+int
 voleith_rs_opener_kdf_aesdm_d7_build_witness(const uint8_t ds_iv[16],
                                              const uint8_t *msg,
                                              size_t msg_bytes,
@@ -308,18 +249,23 @@ voleith_rs_opener_kdf_aesdm_d7_build_witness(const uint8_t ds_iv[16],
 {
     uint8_t h[16];
     uint8_t block[16];
-    uint8_t w[AES128_D7_GF8_WITNESS_BYTES];
+    uint8_t w[VOLEITH_AES128_D7_GF8_WITNESS_BYTES];
     uint8_t ct[16];
     size_t full = msg_bytes / 16u;
     size_t rem = msg_bytes % 16u;
     size_t blk, k, off = 0;
-    size_t inv = (size_t)(AES128_D7_GF8_WITNESS_BYTES - 16u);
+    size_t inv = (size_t)(VOLEITH_AES128_D7_GF8_WITNESS_BYTES - 16u);
 
+    /* As the circuit twin: an empty support would make the key a hash of
+     * the public ds_iv.  Nothing is written. */
+    if (ds_iv == NULL || msg == NULL || out_invin == NULL || msg_bytes == 0)
+        return -1;
     memcpy(h, ds_iv, 16);
     for (blk = 0; blk < full; blk++) {
         memcpy(block, msg + blk * 16u, 16);
-        aes128_d7_gf8_build_witness(block, h, w, ct); /* key = block, pt = h */
-        memcpy(out_invin + off, w + 16, inv);         /* inv_in only */
+        voleith_aes128_d7_gf8_build_witness(block, h, w,
+                                            ct); /* key = block, pt = h */
+        memcpy(out_invin + off, w + 16, inv);    /* inv_in only */
         off += inv;
         for (k = 0; k < 16; k++)
             h[k] = (uint8_t)(ct[k] ^ h[k]); /* Davies-Meyer feed-forward */
@@ -327,12 +273,20 @@ voleith_rs_opener_kdf_aesdm_d7_build_witness(const uint8_t ds_iv[16],
     if (rem > 0) {
         memcpy(block, msg + full * 16u, rem);
         memset(block + rem, 0, 16 - rem);
-        aes128_d7_gf8_build_witness(block, h, w, ct);
+        voleith_aes128_d7_gf8_build_witness(block, h, w, ct);
         memcpy(out_invin + off, w + 16, inv);
         off += inv;
         for (k = 0; k < 16; k++)
             h[k] = (uint8_t)(ct[k] ^ h[k]);
     }
+    /* msg is the packed support, the opener's secret error positions: the
+     * key blocks, the chaining value and the AES witness all derive from
+     * it. */
+    voleith_secure_zero(h, sizeof(h));
+    voleith_secure_zero(block, sizeof(block));
+    voleith_secure_zero(w, sizeof(w));
+    voleith_secure_zero(ct, sizeof(ct));
+    return 0;
 }
 
 /* ds_iv (16 bytes) zero-padded to the 64-byte Grostl-256 chaining IV. */
@@ -344,23 +298,26 @@ grostl256_kdf_iv(const uint8_t ds_iv[16], uint8_t iv64[64])
 }
 
 int
-voleith_rs_opener_dem_grostl256_gf8(voleith_gf8_circuit_t *c,
-                                    const gf8_wire_id *support_wires,
-                                    size_t msg_bytes, const uint8_t ds_iv[16],
-                                    const gf8_wire_id *id_wires,
-                                    const gf8_wire_id *tag_ct_wires,
-                                    size_t key_bytes)
+voleith_rs_opener_dem_grostl256_d7_gf8(voleith_gf8_circuit_t *c,
+                                       const voleith_gf8_wire_id *support_wires,
+                                       size_t msg_bytes,
+                                       const uint8_t ds_iv[16],
+                                       const voleith_gf8_wire_id *id_wires,
+                                       const voleith_gf8_wire_id *tag_ct_wires,
+                                       size_t key_bytes)
 {
     uint8_t iv64[64];
     size_t n_blocks = grostl256_kdf_nblocks(msg_bytes);
     size_t nb_wires = n_blocks * GROSTL256_BLOCK;
-    gf8_wire_id *blocks = NULL;
-    gf8_wire_id K[32];
+    voleith_gf8_wire_id *blocks = NULL;
+    voleith_gf8_wire_id K[32];
     size_t i, j;
 
     if (c == NULL || ds_iv == NULL || id_wires == NULL || tag_ct_wires == NULL)
         return -1;
-    if (msg_bytes > 0 && support_wires == NULL)
+    /* An empty support would make the key a hash of the public ds_iv. */
+    if (msg_bytes == 0 || support_wires == NULL ||
+        !grostl256_kdf_len_ok(msg_bytes))
         return -1;
     if (key_bytes != 32u) /* Grostl-256 K width; AES-DM (16) is OP.CIRC.3a */
         return -1;
@@ -377,79 +334,12 @@ voleith_rs_opener_dem_grostl256_gf8(voleith_gf8_circuit_t *c,
     for (i = msg_bytes; i < nb_wires; i++)
         blocks[i] = voleith_gf8_add_const(c, 0x00);
 
-    grostl256_gf8_nodeN_circuit(c, iv64, blocks, n_blocks, K);
+    voleith_grostl256_d7_gf8_nodeN_circuit(c, iv64, blocks, n_blocks, K);
     free(blocks);
 
     /* XOR-OTP DEM: assert tag_ct == K XOR id. */
     for (j = 0; j < key_bytes; j++) {
-        gf8_wire_id x = voleith_gf8_add_xor(c, K[j], id_wires[j]);
-        voleith_gf8_assert_equal(c, x, tag_ct_wires[j]);
-    }
-    return 0;
-}
-
-size_t
-voleith_rs_opener_kdf_grostl256_invin_bytes(size_t msg_bytes)
-{
-    return grostl256_gf8_nodeN_invin_bytes(grostl256_kdf_nblocks(msg_bytes));
-}
-
-void
-voleith_rs_opener_kdf_grostl256_build_witness(const uint8_t ds_iv[16],
-                                              const uint8_t *msg,
-                                              size_t msg_bytes,
-                                              uint8_t *out_invin)
-{
-    uint8_t iv64[64];
-    size_t n_blocks = grostl256_kdf_nblocks(msg_bytes);
-    size_t nb = n_blocks * GROSTL256_BLOCK;
-    uint8_t *blockbuf = calloc(nb, 1);
-
-    if (blockbuf == NULL)
-        return; /* caller pre-sizes; OOM here leaves inv unwritten */
-    if (msg_bytes > 0)
-        memcpy(blockbuf, msg, msg_bytes);
-    grostl256_kdf_iv(ds_iv, iv64);
-    grostl256_gf8_nodeN_build_witness(iv64, blockbuf, n_blocks, out_invin);
-    free(blockbuf);
-}
-
-int
-voleith_rs_opener_dem_grostl256_d7_gf8(
-    voleith_gf8_circuit_t *c, const gf8_wire_id *support_wires,
-    size_t msg_bytes, const uint8_t ds_iv[16], const gf8_wire_id *id_wires,
-    const gf8_wire_id *tag_ct_wires, size_t key_bytes)
-{
-    uint8_t iv64[64];
-    size_t n_blocks = grostl256_kdf_nblocks(msg_bytes);
-    size_t nb_wires = n_blocks * GROSTL256_BLOCK;
-    gf8_wire_id *blocks = NULL;
-    gf8_wire_id K[32];
-    size_t i, j;
-
-    if (c == NULL || ds_iv == NULL || id_wires == NULL || tag_ct_wires == NULL)
-        return -1;
-    if (msg_bytes > 0 && support_wires == NULL)
-        return -1;
-    if (key_bytes != 32u) /* Grostl-256 K width; AES-DM (16) is OP.CIRC.3a */
-        return -1;
-
-    grostl256_kdf_iv(ds_iv, iv64);
-
-    blocks = calloc(nb_wires, sizeof(*blocks));
-    if (blocks == NULL)
-        return -1;
-    for (i = 0; i < msg_bytes; i++)
-        blocks[i] = support_wires[i];
-    for (i = msg_bytes; i < nb_wires; i++)
-        blocks[i] = voleith_gf8_add_const(c, 0x00);
-
-    grostl256_d7_gf8_nodeN_circuit(c, iv64, blocks, n_blocks, K);
-    free(blocks);
-
-    /* XOR-OTP DEM: assert tag_ct == K XOR id. */
-    for (j = 0; j < key_bytes; j++) {
-        gf8_wire_id x = voleith_gf8_add_xor(c, K[j], id_wires[j]);
+        voleith_gf8_wire_id x = voleith_gf8_add_xor(c, K[j], id_wires[j]);
         voleith_gf8_assert_equal(c, x, tag_ct_wires[j]);
     }
     return 0;
@@ -458,10 +348,11 @@ voleith_rs_opener_dem_grostl256_d7_gf8(
 size_t
 voleith_rs_opener_kdf_grostl256_d7_invin_bytes(size_t msg_bytes)
 {
-    return grostl256_d7_gf8_nodeN_invin_bytes(grostl256_kdf_nblocks(msg_bytes));
+    return voleith_grostl256_d7_gf8_nodeN_invin_bytes(
+        grostl256_kdf_nblocks(msg_bytes));
 }
 
-void
+int
 voleith_rs_opener_kdf_grostl256_d7_build_witness(const uint8_t ds_iv[16],
                                                  const uint8_t *msg,
                                                  size_t msg_bytes,
@@ -470,13 +361,20 @@ voleith_rs_opener_kdf_grostl256_d7_build_witness(const uint8_t ds_iv[16],
     uint8_t iv64[64];
     size_t n_blocks = grostl256_kdf_nblocks(msg_bytes);
     size_t nb = n_blocks * GROSTL256_BLOCK;
-    uint8_t *blockbuf = calloc(nb, 1);
+    uint8_t *blockbuf;
 
+    if (ds_iv == NULL || out_invin == NULL || msg == NULL || msg_bytes == 0 ||
+        !grostl256_kdf_len_ok(msg_bytes))
+        return -1;
+    blockbuf = calloc(nb, 1);
     if (blockbuf == NULL)
-        return; /* caller pre-sizes; OOM here leaves inv unwritten */
+        return -1; /* out_invin is not written */
     if (msg_bytes > 0)
         memcpy(blockbuf, msg, msg_bytes);
     grostl256_kdf_iv(ds_iv, iv64);
-    grostl256_d7_gf8_nodeN_build_witness(iv64, blockbuf, n_blocks, out_invin);
+    voleith_grostl256_d7_gf8_nodeN_build_witness(iv64, blockbuf, n_blocks,
+                                                 out_invin);
+    voleith_secure_zero(blockbuf, nb); /* the packed support */
     free(blockbuf);
+    return 0;
 }

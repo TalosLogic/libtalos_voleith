@@ -59,9 +59,11 @@ typedef struct {
     const voleith_node_hash_bit_vt *epoch_hash;
     size_t node_bytes;
     uint8_t *public_nodes; /* heap: (2T-1) * node_bytes, level-major,
-                            * leaves first, root last (public) */
+                            * leaves first, root last.  Hashes, not keys,
+                            * and not for publication: they identify the
+                            * signer (rs_epoch_gf8.h, at the same field) */
     size_t public_nodes_len;
-    uint8_t epoch_root[NODE_HASH_BIT_VT_MAX_NODE_BYTES];
+    uint8_t epoch_root[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES];
     size_t leaf_salt_bytes; /* 0 = none */
     uint8_t leaf_salt[VOLEITH_RS_BIT_EPOCH_SALT_MAX_BYTES];
 
@@ -77,7 +79,9 @@ int voleith_rs_epoch_bit_state_init(voleith_rs_epoch_bit_state_t *st,
 int voleith_rs_epoch_bit_state_advance(voleith_rs_epoch_bit_state_t *st,
                                        uint64_t target_t);
 
-/* Derive the epoch seed sk_t (seed_bytes wide); t must be covered. */
+/* Derive the epoch seed sk_t (seed_bytes wide); t must be covered.  The
+ * time of the call follows st->t and t, both public: it shows how far the
+ * state lags behind the epoch, and nothing about a key. */
 int voleith_rs_epoch_bit_derive_sk(const voleith_rs_epoch_bit_state_t *st,
                                    uint64_t t, uint8_t *sk_out);
 
@@ -86,7 +90,7 @@ void voleith_rs_epoch_bit_state_clear(voleith_rs_epoch_bit_state_t *st);
 
 /*
  * Build an identity's epoch tree: GGM-expand master_seed to T leaf seeds,
- * hash each, build the Merkle tree, keep all 2T-1 public nodes, write the
+ * hash each, build the Merkle tree, keep all 2T-1 tree nodes, write the
  * root (the member's ring leaf anchor) to epoch_root_out, seed the
  * forward-secure state at epoch 0, and bind cfg.  cfg must validate with
  * depth_e > 0.  leaf_salt is cfg->leaf_salt_bytes wide (NULL iff 0).
@@ -100,7 +104,9 @@ int voleith_rs_epoch_bit_keygen(const voleith_rs_bit_config_t *cfg,
 
 /*
  * Extract the depth_e * node_bytes epoch authentication path for epoch t
- * (leaf level first) from the stored public nodes.
+ * (leaf level first) from the stored tree nodes.  The siblings identify
+ * the signer (with the epoch leaf they give epoch_root, the member's ring
+ * leaf): witness inputs of a signature, not for a verifier.
  */
 int voleith_rs_epoch_bit_path(const voleith_rs_epoch_bit_state_t *st,
                               uint64_t t, uint8_t *siblings_out);
@@ -136,12 +142,17 @@ int voleith_rs_epoch_bit_state_load(voleith_rs_epoch_bit_state_t *state_out,
  * other module inputs in `path`, the attributes, the V4 commitment opening
  * id / rand (NULL when off), and the public inputs (including pub->epoch).
  * state must have been built under cfg and cover pub->epoch.
+ *
+ * opts and seed are forwarded to voleith_rs_bit_sign unchanged: opts NULL is
+ * single-threaded, and seed is the optional params->lambda / 8 bytes of
+ * caller randomness.  With seed == NULL the signature is deterministic in
+ * its inputs; see "Randomness" on voleith_rs_bit_sign.
  */
 int voleith_rs_epoch_bit_sign(
     voleith_rs_bit_sig_t *sig_out, const voleith_rs_epoch_bit_state_t *state,
     const voleith_rs_bit_config_t *cfg, const voleith_params_t *params,
     const uint8_t *attrs, const voleith_rs_bit_path_t *path, const uint8_t *id,
     const uint8_t *rand, const voleith_rs_bit_public_t *pub, const uint8_t *m,
-    size_t m_len);
+    size_t m_len, const voleith_threading_opts_t *opts, const uint8_t *seed);
 
 #endif /* VOLEITH_RS_EPOCH_BIT_H */

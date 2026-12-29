@@ -14,20 +14,19 @@
  *   - ShiftBytes: a per-row cyclic shift of columns, given by shift[ROWS].  The
  *     Grostl-256 permutation (bits 512) has 8 columns; Grostl-512 (bits 1024)
  *     has 16.  grostl_norm_build_shift derives the flat byte permutation and
- *     its inverse (for the odd-round s recovery) exactly as the frozen
- *     shift_bytes_wires in circuits/grostl_gf8_circuit.c.
+ *     its inverse (for the odd-round s recovery).
  *   - MixBytes: multiply each 8-byte column by the circulant
  *     B = circ(2, 2, 3, 4, 5, 3, 5, 7); row i is row 0 right-rotated by i.
  *     The gadget works in the embedded conjugate domain, so it needs the scalar
- *     GF(2^8) multipliers (GROSTL_NORM_MIX) rather than the frozen path's GF(2)
- *     bit matrices.  The b=1 (squared) domain uses c^2 of each multiplier
+ *     GF(2^8) multipliers (GROSTL_NORM_MIX) rather than GF(2) bit
+ *     matrices.  The b=1 (squared) domain uses c^2 of each multiplier
  *     (SQ(2)=0x04, SQ(3)=0x05, SQ(4)=0x10, SQ(5)=0x11, SQ(7)=0x15),
  *     computed at runtime.
  *   - AddRoundConstant: public, applied before SubBytes.  grostl_norm_round_const
  *     reproduces add_round_constant_{p,q}_wires per byte.
  *
- * All layouts were derived and verified (circulant matches the frozen explicit
- * MixBytes rows and is GF(2^8)-consistent; every shift variant is a genuine
+ * All layouts were derived and verified (circulant matches the explicit
+ * MixBytes rows of the Grostl specification and is GF(2^8)-consistent; every shift variant is a genuine
  * permutation whose inverse round-trips and matches the byte-level reference).
  * This header is the single source of truth so the prover and verifier cannot
  * drift.

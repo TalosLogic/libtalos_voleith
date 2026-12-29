@@ -4,24 +4,23 @@
  *
  * example_kdf_gf8.c - ZK proof of KDF-CTR-CMAC key derivation (GF(2^8) circuit)
  *
- * Same statement as example_kdf.c using the element-level circuit.
+ * Same statement as example_kdf.c using the element-level circuit.  This is
+ * the norm form, for the v2 parameter sets;
+ * voleith_kdf_ctr_cmac_d7_gf8_circuit is the form for the v3 sets.
  *
  * Statement: "I know a KDK K such that KDF-CTR(K, FI) = KO"
  *
  * Public (instance): FI (60 bytes) || KO (16 bytes) - one wire per byte
- * Private (witness): K (16 bytes) + inv_in for 5 AES calls = 1016 bytes total
+ * Private (witness): K (16 bytes) + 160 bytes per AES call = 816 bytes total
  *
  * AES calls: 5 (1 subkey + 4 CBC for 64-byte CMAC input)
- *   inv_in per call: 200 bytes (AES-128)
- *   Total witness: 16 + 5*200 = 1016 bytes
- *   ell = 1016  (vs 36,128 for bit-level)
+ *   witness bytes per call: 160 (AES-128)
+ *   Total witness: 16 + 5*160 = 816 bytes
+ *   ell = 816  (vs 36,128 for bit-level)
  *
  * Test vector: NIST CAVS 14.4, SP800-108 Counter Mode, AES-128, L=128
  */
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "kdf_ctr_cmac_gf8_circuit.h"
+#include "voleith_gf8.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -56,41 +55,42 @@ main(void)
     }
 
     /* KDK: 16 private witness wires */
-    gf8_wire_id ki_wires[16];
+    voleith_gf8_wire_id ki_wires[16];
     for (int i = 0; i < 16; i++)
         ki_wires[i] = voleith_gf8_add_witness(c);
 
     /* FixedInputData: 60 public instance wires */
-    gf8_wire_id fi_wires[60];
+    voleith_gf8_wire_id fi_wires[60];
     for (int i = 0; i < 60; i++)
         fi_wires[i] = voleith_gf8_add_instance(c);
 
     /* KDF: 1 iteration, 16-byte output */
-    gf8_wire_id ko_computed[16];
-    if (kdf_ctr_cmac_gf8_circuit(c, ki_wires, 16, fi_wires, 60, ko_computed,
-                                 16) != 0) {
-        fprintf(stderr, "kdf_ctr_cmac_gf8_circuit: stack-VLA bound exceeded\n");
+    voleith_gf8_wire_id ko_computed[16];
+    if (voleith_kdf_ctr_cmac_norm_gf8_circuit(c, ki_wires, 16, fi_wires, 60,
+                                              ko_computed, 16) != 0) {
+        fprintf(stderr, "voleith_kdf_ctr_cmac_norm_gf8_circuit: stack-VLA "
+                        "bound exceeded\n");
         voleith_gf8_circuit_free(c);
         return 1;
     }
 
     /* Expected derived key: 16 public instance wires; assert equal */
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id ko_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id ko_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, ko_computed[i], ko_inst);
     }
 
     size_t ell = voleith_gf8_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_gf8_proof_byte_size(params, ell);
-    size_t n_aes = kdf_ctr_cmac_gf8_n_aes_calls(16, 60);
-    size_t wit_bytes = kdf_ctr_cmac_gf8_witness_bytes(16, 16, 60);
+    size_t proof_bytes = voleith_gf8_proof_byte_size(params, c);
+    size_t n_aes = voleith_kdf_ctr_cmac_norm_gf8_n_aes_calls(16, 60);
+    size_t wit_bytes = voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(16, 16, 60);
 
     printf("Circuit statistics:\n");
     printf("  AES calls:       %zu\n", n_aes);
     printf("  mul gates:       %zu\n", voleith_gf8_circuit_mul_count(c));
-    printf("  Witness wires:   %zu (16 KDK + %zu inv_in)\n",
-           voleith_gf8_circuit_witness_count(c), n_aes * 200u);
+    printf("  Witness wires:   %zu (16 KDK + %zu for the AES calls)\n",
+           voleith_gf8_circuit_witness_count(c), n_aes * 160u);
     printf("  Instance wires:  %zu (60 FI + 16 KO)\n",
            voleith_gf8_circuit_instance_count(c));
     printf("  ell:             %zu\n", ell);
@@ -106,7 +106,8 @@ main(void)
     }
 
     uint8_t ko_ref[16];
-    kdf_ctr_cmac_gf8_build_witness(KI, 16, FI, 60, 16, witness, ko_ref);
+    voleith_kdf_ctr_cmac_norm_gf8_build_witness(KI, 16, FI, 60, 16, witness,
+                                                ko_ref);
 
     if (memcmp(ko_ref, KO, 16) != 0) {
         fprintf(stderr, "witness build produced wrong derived key\n");
@@ -124,13 +125,13 @@ main(void)
     /* 3. Prove                                                             */
     /* ------------------------------------------------------------------ */
     voleith_proof_t proof = {0};
-    int rc = voleith_gf8_prove_v2(
+    int rc = voleith_gf8_prove(
         &proof, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
         instance, voleith_gf8_circuit_instance_byte_len(c), FS_SEED,
-        sizeof(FS_SEED) - 1);
+        sizeof(FS_SEED) - 1, NULL, NULL);
     free(witness);
     if (rc != 0) {
-        fprintf(stderr, "voleith_gf8_prove_v2 failed\n");
+        fprintf(stderr, "voleith_gf8_prove failed\n");
         voleith_gf8_circuit_free(c);
         return 1;
     }
@@ -139,9 +140,9 @@ main(void)
     /* ------------------------------------------------------------------ */
     /* 4. Verify                                                            */
     /* ------------------------------------------------------------------ */
-    rc = voleith_gf8_verify_v2(&proof, params, c, instance,
-                               voleith_gf8_circuit_instance_byte_len(c),
-                               FS_SEED, sizeof(FS_SEED) - 1);
+    rc = voleith_gf8_verify(&proof, params, c, instance,
+                            voleith_gf8_circuit_instance_byte_len(c), FS_SEED,
+                            sizeof(FS_SEED) - 1, NULL);
     printf("Verification: %s\n", (rc == 0) ? "PASS" : "FAIL");
 
     voleith_proof_free(&proof);

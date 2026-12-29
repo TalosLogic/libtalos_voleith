@@ -2,20 +2,20 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_shipshape_witgen_construction.c - mechanism tests for the W8.5a Tier 2a
- * crypto-v2 CONSTRUCTION witness-backend dispatch substrate
- * (parsers/shipshape_witgen_dispatch.c + the region cv2_* fields in
+ * test_shipshape_witgen_construction.c - mechanism tests for the Tier 2a
+ * CONSTRUCTION witness-backend dispatch substrate
+ * (parsers/shipshape_witgen_dispatch.c + the region hash_* fields in
  * parsers/shipshape.{h,c}).
  *
  * The substrate routes REG_HASH_PARAM construction calls (bracketed
- * "fqn[type]" names like stdlib/crypto/ring_sig/v1[aes_dm]) to a backend
- * registered under the exact bracketed name.  W8.5a adds NO real handler; this
- * suite uses a sentinel backend that deliberately returns -1 to observe that
+ * "fqn[type]" names like stdlib/crypto/ring_sig/v1[aes_dm_norm]) to a
+ * backend registered under the exact bracketed name.  This suite uses no real
+ * handler; it uses a sentinel backend that deliberately returns -1 to observe that
  * dispatch reached the construction region (fail-closed), and asserts the
  * substrate is inert when nothing matching is registered.
  *
- * Vehicle: RING_SIG_SRC (ring_sig/v1[aes_dm], depth 2, sk 16), the known-good
- * crypto-v2 source mirrored from test_shipshape_crypto_v2_proof.c.
+ * Vehicle: RING_SIG_SRC (ring_sig/v1[aes_dm_norm], depth 2, sk 16), the
+ * source of test_shipshape_crypto_v2_proof.c.
  */
 
 #include "field.h"
@@ -46,19 +46,18 @@ check(const char *name, int cond)
     }
 }
 
-/* crypto-v2 header. */
-#define HDR_V2                                                                 \
-    ".shipshape 1\n"                                                           \
+#define HDR                                                                    \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v2\n"
+    "stdlib crypto-v1\n"
 
-/* ring_sig/v1[aes_dm]: sk=16, depth=2, sib=32, root(inst)=16. */
+/* ring_sig/v1[aes_dm_norm]: sk=16, depth=2, sib=32, root(inst)=16. */
 static const char RING_SIG_SRC[] =
-    HDR_V2 "WITNESS  -> %sk   : byte[16]\n"
-           "WITNESS  -> %dirs : byte[2]\n"
-           "WITNESS  -> %sib  : byte[32]\n"
-           "INSTANCE -> %root : byte[16]\n"
-           "stdlib/crypto/ring_sig/v1[aes_dm](%sk, %dirs, %sib, %root)\n";
+    HDR "WITNESS  -> %sk   : byte[16]\n"
+        "WITNESS  -> %dirs : byte[2]\n"
+        "WITNESS  -> %sib  : byte[32]\n"
+        "INSTANCE -> %root : byte[16]\n"
+        "stdlib/crypto/ring_sig/v1[aes_dm_norm](%sk, %dirs, %sib, %root)\n";
 
 /* ext layout = sk[16] | dirs[2] | sib[32] = 50 bytes; instance = root[16]. */
 #define RING_SIG_EXT_LEN 50u
@@ -77,7 +76,7 @@ zfree(uint8_t *buf, size_t len)
 }
 
 /*
- * Sentinel construction backend.  W8.5a ships no real handler, so this only
+ * Sentinel construction backend.  It is not a real handler: it only
  * records that it was invoked and returns -1: a deliberate "I ran" signal that
  * needs no crypto.  A nonzero return aborts witness generation (fail-closed),
  * which is exactly how the test observes that dispatch reached the region.
@@ -158,9 +157,9 @@ test_region_recording(void)
         return;
     }
 
-    check("recording: cv2_valid set", p.regions[0].cv2_valid == 1);
-    check("recording: cv2_type_id is aes_dm",
-          p.regions[0].cv2_type_id == VOLEITH_SHIPSHAPE_NHT_AES_DM);
+    check("recording: hash_valid set", p.regions[0].hash_valid == 1);
+    check("recording: hash_type_id is aes_dm_norm",
+          p.regions[0].hash_type_id == VOLEITH_SHIPSHAPE_NHT_AES_DM_NORM);
 
     /* Look up the ring_sig/v1 reg_hash entry for the expected param shape. */
     for (i = 0; i < voleith_shipshape_reg_hash_count; i++) {
@@ -172,17 +171,17 @@ test_region_recording(void)
     }
     check("recording: ring_sig/v1 reg_hash entry found", e != NULL);
     if (e != NULL) {
-        check("recording: cv2_n_params matches entry",
-              p.regions[0].cv2_n_params == e->n_params);
-        check("recording: cv2_depth_param matches entry",
-              p.regions[0].cv2_depth_param == e->depth_param);
-        check("recording: cv2_leaf_param matches entry",
-              p.regions[0].cv2_leaf_param == e->leaf_param);
+        check("recording: hash_n_params matches entry",
+              p.regions[0].hash_n_params == e->n_params);
+        check("recording: hash_depth_param matches entry",
+              p.regions[0].hash_depth_param == e->depth_param);
+        check("recording: hash_leaf_param matches entry",
+              p.regions[0].hash_leaf_param == e->leaf_param);
     }
 
     /* The recorded depth param value must equal the source depth (2). */
     check("recording: depth param value == 2",
-          p.regions[0].cv2_params[p.regions[0].cv2_depth_param] == 2);
+          p.regions[0].hash_params[p.regions[0].hash_depth_param] == 2);
 
     voleith_shipshape_parsed_free(&p);
 }
@@ -202,7 +201,7 @@ test_dispatch_fires(void)
     s_backend_call_count = 0;
 
     r = voleith_shipshape_witgen_register_construction(
-        "stdlib/crypto/ring_sig/v1[aes_dm]", test_construction_backend);
+        "stdlib/crypto/ring_sig/v1[aes_dm_norm]", test_construction_backend);
     check("dispatch: register_construction succeeds", r == 0);
 
     r = run_ring_sig_witness_gen(&full, &full_len);
@@ -230,7 +229,8 @@ test_wrong_name_no_dispatch(void)
 
     /* A different valid bracketed name: must not match the ring_sig region. */
     r = voleith_shipshape_witgen_register_construction(
-        "stdlib/crypto/merkle/path_secret[aes_dm]", test_construction_backend);
+        "stdlib/crypto/merkle/path_secret[aes_dm_norm]",
+        test_construction_backend);
     check("wrong name: register_construction succeeds", r == 0);
 
     r = run_ring_sig_witness_gen(&full, &full_len);
@@ -278,9 +278,9 @@ test_register_validation(void)
               NULL, test_construction_backend) < 0);
     check("validate: NULL fn returns negative",
           voleith_shipshape_witgen_register_construction(
-              "stdlib/crypto/ring_sig/v1[aes_dm]", NULL) < 0);
+              "stdlib/crypto/ring_sig/v1[aes_dm_norm]", NULL) < 0);
 
-    /* Non-bracketed (no type): a bare crypto-v2 entry name. */
+    /* Non-bracketed (no type): a bare hash-parametric entry name. */
     check("validate: non-bracketed name returns negative",
           voleith_shipshape_witgen_register_construction(
               "stdlib/crypto/ring_sig/v1", test_construction_backend) < 0);
@@ -291,17 +291,23 @@ test_register_validation(void)
               "stdlib/crypto/ring_sig/v1[bogus]", test_construction_backend) <
               0);
 
+    /* A node-hash type name of format major 1 that major 2 does not have. */
+    check("validate: removed type aes_dm returns negative",
+          voleith_shipshape_witgen_register_construction(
+              "stdlib/crypto/ring_sig/v1[aes_dm]", test_construction_backend) <
+              0);
+
     /* Malformed: missing trailing ']'. */
     check("validate: malformed (no closing bracket) returns negative",
           voleith_shipshape_witgen_register_construction(
-              "stdlib/crypto/ring_sig/v1[aes_dm", test_construction_backend) <
-              0);
+              "stdlib/crypto/ring_sig/v1[aes_dm_norm",
+              test_construction_backend) < 0);
 
     /* Valid name. */
     check("validate: valid bracketed name returns 0",
           voleith_shipshape_witgen_register_construction(
-              "stdlib/crypto/ring_sig/v1[aes_dm]", test_construction_backend) ==
-              0);
+              "stdlib/crypto/ring_sig/v1[aes_dm_norm]",
+              test_construction_backend) == 0);
 
     voleith_shipshape_witgen_reset();
 }
@@ -309,7 +315,7 @@ test_register_validation(void)
 int
 main(void)
 {
-    printf("Running shipshape Tier 2a construction-dispatch tests (W8.5a)\n");
+    printf("Running shipshape Tier 2a construction-dispatch tests\n");
 
     test_region_recording();
     test_dispatch_fires();

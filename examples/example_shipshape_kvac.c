@@ -8,11 +8,11 @@
  * A keyed-verification anonymous credential (KVAC) system is not just an
  * issue-and-show protocol: it needs lifecycle management.  Members are issued
  * credentials, prove membership anonymously, and must be revocable.  This demo
- * shows the full arc using BOTH crypto-v2 secret-direction constructions over
- * the hirose_fixed_32 node hash (32-byte nodes, 128-bit collision resistance):
+ * shows the full arc using BOTH secret-direction tree constructions over
+ * the hirose_fixed_32_norm node hash (32-byte nodes, 128-bit collision resistance):
  *
- *   merkle/path_secret[hirose_fixed_32]              (membership)
- *   indexed_merkle/nonmember_secret[hirose_fixed_32] (non-revocation)
+ *   merkle/path_secret[hirose_fixed_32_norm]              (membership)
+ *   indexed_merkle/nonmember_secret[hirose_fixed_32_norm] (non-revocation)
  *
  * Phases:
  *   1. Membership:        the member proves they are a leaf of the group tree.
@@ -29,24 +29,15 @@
  * example reuses its anon_membership_hirose.ship for Phase 1 and adds the
  * revocation half via kvac_revocation_hirose.ship.
  *
- * Critical parameter fact: for hirose_fixed_32 the indexed leaf record is
- * value(12) || next_value(12) || next_index(8) = 32 = the fixed leaf size, so
- * the revocation IMT uses value_bytes = 12 and index_bytes = 8 (node/sibling
- * width is still 32 bytes).
+ * Parameter fact: for hirose_fixed_32_norm the indexed leaf record
+ * value || next_value || next_index must fit the 32-byte single-block leaf.
+ * The revocation IMT uses value_bytes = 12 and index_bytes = 8, a 32-byte
+ * record (node/sibling width is still 32 bytes).
  *
  *   ./example_shipshape_kvac
  */
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "indexed_merkle_vt_gf8_helpers.h"
-#include "merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "shipshape.h"
-#include "shipshape_witgen_construction.h"
-#include "shipshape_witgen_dispatch.h"
-#include "shipshape_witness.h"
-#include "util.h"
+#include "voleith_gf8.h"
+#include "voleith_parsers.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -67,9 +58,9 @@
 #define REV_N_RECS (1u << REV_DEPTH)
 
 /*
- * Field widths FROZEN by hirose_fixed_32: the indexed leaf record is
- * value(12) || next_value(12) || next_index(8) = 32 = fixed_leaf_bytes.  The
- * node / sibling / root width is the full 32 bytes.
+ * Field widths bounded by hirose_fixed_32_norm: the indexed leaf record is
+ * value(12) || next_value(12) || next_index(8) = 32 bytes, the leaf capacity
+ * of that hash.  The node / sibling / root width is the full 32 bytes.
  */
 #define VALUE_BYTES 12
 #define INDEX_BYTES 8
@@ -83,7 +74,7 @@
 
 /*
  * One revocation IMT record, adapted from the RSv1 revocable example to the
- * frozen hirose_fixed_32 widths (value_bytes = 12, index_bytes = 8).  Only the
+ * hirose_fixed_32_norm widths used here (value_bytes = 12, index_bytes = 8).  Only the
  * meaningful prefix of each field is used.
  */
 typedef struct {
@@ -190,8 +181,9 @@ run_revocation_proof(const voleith_params_t *params,
         return 0;
     }
 
-    r = voleith_gf8_prove_v2(&proof, params, p->circuit, witness, witness_len,
-                             rev_root, NODE_BYTES, fs_seed, fs_seed_len);
+    r = voleith_gf8_prove(&proof, params, p->circuit, witness, witness_len,
+                          rev_root, NODE_BYTES, fs_seed, fs_seed_len, NULL,
+                          NULL);
     if (r != 0) {
         /* Prover rejected the unsatisfied circuit: a clean reject. */
         voleith_secure_zero(witness, witness_len);
@@ -199,8 +191,8 @@ run_revocation_proof(const voleith_params_t *params,
         return 0;
     }
 
-    r = voleith_gf8_verify_v2(&proof, params, p->circuit, rev_root, NODE_BYTES,
-                              fs_seed, fs_seed_len);
+    r = voleith_gf8_verify(&proof, params, p->circuit, rev_root, NODE_BYTES,
+                           fs_seed, fs_seed_len, NULL);
     accept = (r == 0);
     if (accept_out != NULL)
         *accept_out = accept;
@@ -219,7 +211,7 @@ main(void)
     const char *rev_path =
         VOLEITH_SHIPSHAPE_DATA_DIR "/kvac_revocation_hirose.ship";
     const voleith_params_t *params = &voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_fixed32;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_fixed32_norm;
 
     voleith_shipshape_parsed_t pmem = {0};
     voleith_shipshape_parsed_t prev = {0};
@@ -280,7 +272,7 @@ main(void)
     }
     prev_ok = 1;
 
-    /* Confirm both circuits match the expected hirose_fixed_32 layouts. */
+    /* Confirm both circuits match the expected hirose_fixed_32_norm layouts. */
     if (voleith_shipshape_external_witness_len(&pmem) != MEM_EXT_LEN ||
         voleith_gf8_circuit_instance_count(pmem.circuit) != NODE_BYTES) {
         fprintf(stderr, "membership circuit layout mismatch\n");
@@ -293,7 +285,7 @@ main(void)
     }
 
     /*
-     * Register the W8 Tier 2a native hirose construction backends once.  Both
+     * Register the Tier 2a native hirose construction backends once.  Both
      * the membership and revocation constructions dispatch through these.  The
      * generic Tier 1 evaluator is the always-correct fallback.
      */
@@ -359,16 +351,16 @@ main(void)
         fprintf(stderr, "membership witness gen failed (%d)\n", r);
         goto out;
     }
-    r = voleith_gf8_prove_v2(&mem_proof, params, pmem.circuit, mem_witness,
-                             mem_witness_len, mem_root, NODE_BYTES, fs_seed,
-                             sizeof(fs_seed));
+    r = voleith_gf8_prove(&mem_proof, params, pmem.circuit, mem_witness,
+                          mem_witness_len, mem_root, NODE_BYTES, fs_seed,
+                          sizeof(fs_seed), NULL, NULL);
     if (r != 0) {
         fprintf(stderr, "membership prove failed (%d)\n", r);
         goto out;
     }
     mem_proof_live = 1;
-    r = voleith_gf8_verify_v2(&mem_proof, params, pmem.circuit, mem_root,
-                              NODE_BYTES, fs_seed, sizeof(fs_seed));
+    r = voleith_gf8_verify(&mem_proof, params, pmem.circuit, mem_root,
+                           NODE_BYTES, fs_seed, sizeof(fs_seed), NULL);
     membership_pass = (r == 0);
     printf("Membership proof: %s\n\n", membership_pass ? "PASS" : "FAIL");
 

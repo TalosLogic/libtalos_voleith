@@ -56,15 +56,15 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     uint64_t red = (lambda == 256) ? 0x425u : 0x87u;
     gf2x_t ga, gb, gm, gr;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
-    gf2x_zero(&gm);
-    gf2x_setbit(&gm, lambda);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_zero(&gm);
+    voleith_gf2x_setbit(&gm, lambda);
     for (unsigned int k = 0; k < 12u; k++)
         if ((red >> k) & 1u)
-            gf2x_setbit(&gm, k);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+            voleith_gf2x_setbit(&gm, k);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 static void
@@ -84,7 +84,7 @@ run(unsigned int lambda, unsigned int n)
     char name[80];
 
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id ws[16];
+    voleith_wire_id ws[16];
     for (unsigned int i = 0; i < n; i++)
         ws[i] = voleith_circuit_add_witness(c);
     voleith_circuit_add_highdeg(c, VOLEITH_HIGHDEG_TEST_MONOMIAL, ws, n, n, 0u);

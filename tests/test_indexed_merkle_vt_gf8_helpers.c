@@ -10,13 +10,14 @@
  *      leaf_hash + inode_hash.
  *   2. Depth-3 (8-leaf) IMT: for several non-member targets, look up
  *      the straddling record + path and assert the result drives
- *      merkle_vt_gf8_indexed_nonmember_circuit_secret_dir to a valid
+ *      voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir to a valid
  *      root match (circuit eval returns 1, root wires equal the
  *      helper-computed root).
  *   3. Lookup with target equal to an existing record's value (member)
  *      returns -1.
  *
- * Covers all eight wrapped vts.
+ * Covers node widths 16, 32 and 64 in the norm form, and d7 vts of
+ * widths 16 and 32.
  */
 
 #include "indexed_merkle_vt_gf8_helpers.h"
@@ -64,17 +65,19 @@ check(const char *what, int cond)
 }
 
 /*
- * voleith_node_hash_hirose_fixed32 is intentionally NOT covered here:
- * its leaf_hash silently consumes 32 input bytes regardless of the
- * declared leaf_data_bytes (see merkle_hirose_fixed32_leaf_hash), which
- * is incompatible with the 1+1+1-byte IMT record payload this test
- * uses.  The variable-leaf Hirose vt has no such restriction.
+ * voleith_node_hash_hirose_fixed32_norm is intentionally NOT covered
+ * here: its leaf_hash consumes 32 input bytes regardless of the declared
+ * leaf_data_bytes, which is incompatible with the 1+1+1-byte IMT record
+ * payload this test uses.  The variable-leaf Hirose vt has no such
+ * restriction, and the fixed-input Grøstl vts zero-pad a short record.
  */
 static const voleith_node_hash_vt *const VTS[] = {
-    &voleith_node_hash_hirose,        &voleith_node_hash_aes_dm,
-    &voleith_node_hash_aes_cmac128,   &voleith_node_hash_grostl256,
-    &voleith_node_hash_grostl256_t27, &voleith_node_hash_grostl512,
-    &voleith_node_hash_grostl512_t59,
+    &voleith_node_hash_hirose_norm,
+    &voleith_node_hash_aes_dm_norm,
+    &voleith_node_hash_grostl256_fixed_norm,
+    &voleith_node_hash_grostl512_fixed_norm,
+    &voleith_node_hash_hirose_d7,
+    &voleith_node_hash_aes_dm_d7,
 };
 #define N_VTS (sizeof(VTS) / sizeof(VTS[0]))
 
@@ -143,7 +146,7 @@ reference_root(const voleith_node_hash_vt *vt,
 }
 
 /*
- * Drive merkle_vt_gf8_indexed_nonmember_circuit_secret_dir with the
+ * Drive voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir with the
  * lookup helper's output.  Returns 0 on success and writes the root
  * wire bytes into root_bytes_out.
  *
@@ -161,13 +164,14 @@ drive_circuit(const voleith_node_hash_vt *vt, uint8_t target_val,
     if (c == NULL)
         return -1;
 
-    gf8_wire_id tgt = voleith_gf8_add_witness(c);
-    gf8_wire_id lv = voleith_gf8_add_witness(c);
-    gf8_wire_id ln = voleith_gf8_add_witness(c);
-    gf8_wire_id ni = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id tgt = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id lv = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id ln = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id ni = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *path_wires = calloc(depth * W, sizeof(gf8_wire_id));
-    gf8_wire_id dir_wires[16];
+    voleith_gf8_wire_id *path_wires =
+        calloc(depth * W, sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id dir_wires[16];
     assert(depth <= sizeof(dir_wires) / sizeof(dir_wires[0]));
 
     for (size_t i = 0; i < depth * W; i++)
@@ -175,8 +179,8 @@ drive_circuit(const voleith_node_hash_vt *vt, uint8_t target_val,
     for (size_t k = 0; k < depth; k++)
         dir_wires[k] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_wires[MERKLE_VT_MAX_NODE_BYTES];
-    int rc = merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
+    voleith_gf8_wire_id root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    int rc = voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
         c, vt, &tgt, VALUE_BYTES, &lv, &ln, &ni, INDEX_BYTES, path_wires,
         dir_wires, depth, root_wires);
     if (rc != 0) {
@@ -206,7 +210,7 @@ drive_circuit(const voleith_node_hash_vt *vt, uint8_t target_val,
     wp += vt->leaf_invin_bytes(LEAF_DATA_BYTES);
 
     /* per-level inode inv_in */
-    uint8_t current[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t current[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     MUST_OK(vt->leaf_hash(leaf_data, LEAF_DATA_BYTES, current));
     for (size_t k = 0; k < depth; k++) {
         const uint8_t *sib = siblings + k * W;
@@ -217,7 +221,7 @@ drive_circuit(const voleith_node_hash_vt *vt, uint8_t target_val,
         MUST_OK(vt->inode_build_witness(L, R, wp));
         wp += vt->inode_invin_bytes();
 
-        uint8_t next[MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t next[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         MUST_OK(vt->inode_hash(L, R, next));
         memcpy(current, next, W);
     }
@@ -255,16 +259,16 @@ run_depth1(const voleith_node_hash_vt *vt)
      * root = inode_hash(leaf0, leaf1).  Independent of the helper's
      * internal walk. */
     size_t W = vt->node_bytes;
-    uint8_t leaf0[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t leaf1[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t expected_root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t leaf0[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t leaf1[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t expected_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     uint8_t ld0[LEAF_DATA_BYTES] = {v0, n0, ni0};
     uint8_t ld1[LEAF_DATA_BYTES] = {v1, n1, ni1};
     MUST_OK(vt->leaf_hash(ld0, LEAF_DATA_BYTES, leaf0));
     MUST_OK(vt->leaf_hash(ld1, LEAF_DATA_BYTES, leaf1));
     MUST_OK(vt->inode_hash(leaf0, leaf1, expected_root));
 
-    uint8_t helper_root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t helper_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     check("depth-1 build returns 0",
           voleith_imt_vt_build(vt, recs, D1_N_LEAVES, VALUE_BYTES, INDEX_BYTES,
                                helper_root) == 0);
@@ -283,10 +287,10 @@ run_depth3(const voleith_node_hash_vt *vt)
     voleith_imt_record_t records[D3_N_LEAVES];
     fill_d3_records(records);
 
-    uint8_t expected_root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t expected_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     reference_root(vt, records, D3_N_LEAVES, expected_root);
 
-    uint8_t helper_root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t helper_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     check("depth-3 build returns 0",
           voleith_imt_vt_build(vt, records, D3_N_LEAVES, VALUE_BYTES,
                                INDEX_BYTES, helper_root) == 0);
@@ -313,7 +317,7 @@ run_depth3(const voleith_node_hash_vt *vt)
     for (size_t p = 0; p < n_probes; p++) {
         uint8_t target = probes[p].target;
         size_t adj_index = (size_t)-1;
-        uint8_t path[D3_DEPTH * MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t path[D3_DEPTH * VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         int rc = voleith_imt_vt_lookup_nonmember(vt, records, D3_N_LEAVES,
                                                  VALUE_BYTES, INDEX_BYTES,
                                                  &target, &adj_index, path);
@@ -331,7 +335,7 @@ run_depth3(const voleith_node_hash_vt *vt)
         for (size_t k = 0; k < D3_DEPTH; k++)
             dirs[k] = (uint8_t)((adj_index >> k) & 1u);
 
-        uint8_t circ_root[MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t circ_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         int drc = drive_circuit(vt, target, &records[adj_index], path, dirs,
                                 D3_DEPTH, circ_root);
         snprintf(label, sizeof(label), "circuit eval ok (target=0x%02x)",
@@ -349,7 +353,7 @@ run_depth3(const voleith_node_hash_vt *vt)
     /* Member: target equal to an existing record's value -> -1. */
     uint8_t member_target = D3_VALUES[3];
     size_t adj = 0;
-    uint8_t path[D3_DEPTH * MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t path[D3_DEPTH * VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     int rc = voleith_imt_vt_lookup_nonmember(vt, records, D3_N_LEAVES,
                                              VALUE_BYTES, INDEX_BYTES,
                                              &member_target, &adj, path);
@@ -360,13 +364,13 @@ static void
 run_validation(void)
 {
     printf("  argument validation\n");
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
 
     voleith_imt_record_t records[D3_N_LEAVES];
     fill_d3_records(records);
 
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t path[D3_DEPTH * MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t path[D3_DEPTH * VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     uint8_t target = 0x08;
     size_t adj = 0;
 
@@ -542,15 +546,15 @@ run_record_validator(void)
      *    surface the malformed-record rejection without explicit
      *    pre-validation by the caller. */
     {
-        const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+        const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
         static const uint8_t v0 = 0x10, n0 = 0x30, ni0 = 0x01;
         static const uint8_t v1 = 0x20, n1 = 0x40, ni1 = 0x00;
         voleith_imt_record_t recs[2] = {
             {&v0, &n0, &ni0},
             {&v1, &n1, &ni1},
         };
-        uint8_t root[MERKLE_VT_MAX_NODE_BYTES];
-        uint8_t path[MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t path[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         uint8_t target = 0x15;
         size_t adj = 0;
 

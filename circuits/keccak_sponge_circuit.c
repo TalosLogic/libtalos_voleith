@@ -10,6 +10,9 @@
 
 #include "keccak_sponge_circuit.h"
 #include "../core/keccak_wiring.h"
+#include "../core/stack_scrub.h"
+#include "../core/util.h"
+#include "../proof/circuit_fail.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +105,19 @@ voleith_keccak_fn_fixed_out_bits(voleith_keccak_fn_t fn)
     }
 }
 
+/*
+ * FIPS 202 fixes the output of SHA3-224, -256, -384 and -512 at that many
+ * bits; only SHAKE128 and SHAKE256 take a length.  Returns 1 if `fn` (a known
+ * function) produces out_bits bits.
+ */
+static int
+sponge_out_bits_ok(voleith_keccak_fn_t fn, size_t out_bits)
+{
+    unsigned int fixed = voleith_keccak_fn_fixed_out_bits(fn);
+
+    return fixed == 0u || out_bits == (size_t)fixed;
+}
+
 size_t
 voleith_keccak_sponge_perms(voleith_keccak_fn_t fn, size_t msg_bits,
                             size_t out_bits)
@@ -110,6 +126,12 @@ voleith_keccak_sponge_perms(voleith_keccak_fn_t fn, size_t msg_bits,
     size_t msg_bytes, out_bytes, fill, padded_len, n_absorb, first, extra;
 
     if (voleith_keccak_fn_rate(fn, &r, NULL) != 0)
+        return 0;
+    if (!sponge_out_bits_ok(fn, out_bits))
+        return 0;
+    /* The other lengths the builders refuse: not whole bytes, no output.
+     * A count for them would size a witness of a call that fails. */
+    if ((msg_bits & 7u) != 0u || (out_bits & 7u) != 0u || out_bits == 0u)
         return 0;
     msg_bytes = msg_bits / 8u;
     out_bytes = out_bits / 8u;
@@ -128,37 +150,64 @@ voleith_keccak_sponge_witness_bytes(voleith_keccak_fn_t fn, size_t msg_bits,
 {
     size_t perms = voleith_keccak_sponge_perms(fn, msg_bits, out_bits);
 
-    return msg_bits / 8u + perms * (size_t)KECCAK_PERM_WITNESS_BYTES;
+    if (perms == 0u) /* arguments the builders refuse: no witness */
+        return 0;
+    return msg_bits / 8u + perms * (size_t)VOLEITH_KECCAK_PERM_WITNESS_BYTES;
+}
+
+/* Mark the circuit failed and set every output id to the invalid id. */
+static void
+sponge_fail(voleith_circuit_t *c, voleith_wire_id *out, size_t out_bits)
+{
+    if (out)
+        for (size_t i = 0; i < out_bits; i++)
+            out[i] = VOLEITH_WIRE_ID_INVALID;
+    voleith_circuit_fail(c);
 }
 
 void
 voleith_keccak_sponge_circuit(voleith_circuit_t *c, voleith_keccak_fn_t fn,
-                              const wire_id *msg, size_t msg_bits, wire_id *out,
-                              size_t out_bits)
+                              const voleith_wire_id *msg, size_t msg_bits,
+                              voleith_wire_id *out, size_t out_bits)
 {
     unsigned int r;
     uint8_t pad;
     size_t msg_bytes, out_bytes, fill, padded_len, n_absorb, produced, blk;
-    wire_id c0, c1;
-    wire_id *st0, *st24, *prev;
+    voleith_wire_id c0, c1;
+    voleith_wire_id *st0, *st24, *prev;
     int have_prev = 0;
 
-    if (!c || !msg || !out || (msg_bits & 7u) || (out_bits & 7u))
-        return;
-    if (voleith_keccak_fn_rate(fn, &r, &pad) != 0)
-        return;
-    msg_bytes = msg_bits / 8u;
-    out_bytes = out_bits / 8u;
-    if (out_bytes == 0u)
+    if (!c)
         return;
 
-    st0 = malloc((size_t)KECCAK_STATE_BITS * sizeof(wire_id));
-    st24 = malloc((size_t)KECCAK_STATE_BITS * sizeof(wire_id));
-    prev = malloc((size_t)KECCAK_STATE_BITS * sizeof(wire_id));
+    /*
+     * From here on a return that adds nothing clears the circuit's ok flag and
+     * gives out[] defined ids: a caller that goes on would otherwise hold a
+     * circuit that passes as ok without the hash relation.
+     */
+    if (!msg || !out || (msg_bits & 7u) || (out_bits & 7u)) {
+        sponge_fail(c, out, out_bits);
+        return;
+    }
+    if (voleith_keccak_fn_rate(fn, &r, &pad) != 0) {
+        sponge_fail(c, out, out_bits);
+        return;
+    }
+    msg_bytes = msg_bits / 8u;
+    out_bytes = out_bits / 8u;
+    if (out_bytes == 0u || !sponge_out_bits_ok(fn, out_bits)) {
+        sponge_fail(c, out, out_bits);
+        return;
+    }
+
+    st0 = malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(voleith_wire_id));
+    st24 = malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(voleith_wire_id));
+    prev = malloc((size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(voleith_wire_id));
     if (!st0 || !st24 || !prev) {
         free(st0);
         free(st24);
         free(prev);
+        sponge_fail(c, out, out_bits);
         return;
     }
 
@@ -172,12 +221,12 @@ voleith_keccak_sponge_circuit(voleith_circuit_t *c, voleith_keccak_fn_t fn,
 
     /* Absorb: st0 = prev_state XOR (block on the rate region, 0 on capacity). */
     for (blk = 0; blk < n_absorb; blk++) {
-        for (unsigned int byte = 0; byte < KECCAK_STATE_BYTES; byte++) {
+        for (unsigned int byte = 0; byte < VOLEITH_KECCAK_STATE_BYTES; byte++) {
             for (unsigned int k = 0; k < 8u; k++) {
                 unsigned int bi = sponge_state_bit(byte, k);
                 if (byte < r) {
                     size_t gbyte = blk * (size_t)r + byte;
-                    wire_id src;
+                    voleith_wire_id src;
                     if (gbyte < msg_bytes) {
                         src = msg[8u * gbyte + k];
                     } else {
@@ -194,7 +243,8 @@ voleith_keccak_sponge_circuit(voleith_circuit_t *c, voleith_keccak_fn_t fn,
             }
         }
         voleith_keccak_f1600_perm_circuit(c, st0, st24);
-        memcpy(prev, st24, (size_t)KECCAK_STATE_BITS * sizeof(wire_id));
+        memcpy(prev, st24,
+               (size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(voleith_wire_id));
         have_prev = 1;
 
         /* The last absorb permutation's output is the first squeeze block. */
@@ -208,7 +258,8 @@ voleith_keccak_sponge_circuit(voleith_circuit_t *c, voleith_keccak_fn_t fn,
     /* Squeeze the remaining output: re-permute the full state, emit the rate. */
     while (produced < out_bytes) {
         voleith_keccak_f1600_perm_circuit(c, prev, st24);
-        memcpy(prev, st24, (size_t)KECCAK_STATE_BITS * sizeof(wire_id));
+        memcpy(prev, st24,
+               (size_t)VOLEITH_KECCAK_STATE_BITS * sizeof(voleith_wire_id));
         for (unsigned int j = 0; j < r && produced < out_bytes; j++, produced++)
             for (unsigned int k = 0; k < 8u; k++)
                 out[8u * produced + k] = st24[sponge_state_bit(j, k)];
@@ -219,25 +270,26 @@ voleith_keccak_sponge_circuit(voleith_circuit_t *c, voleith_keccak_fn_t fn,
     free(prev);
 }
 
-void
-voleith_keccak_sponge_build_witness(voleith_keccak_fn_t fn, const uint8_t *msg,
-                                    size_t msg_bits, size_t out_bits,
-                                    uint8_t *witness)
+VOLEITH_SECRET_BODY static int
+voleith_keccak_sponge_build_witness_body(voleith_keccak_fn_t fn,
+                                         const uint8_t *msg, size_t msg_bits,
+                                         size_t out_bits, uint8_t *witness)
 {
+    voleith_builder_enter();
     unsigned int r;
     uint8_t pad;
     size_t msg_bytes, out_bytes, fill, padded_len, n_absorb, produced, blk, wi;
-    uint8_t state[KECCAK_STATE_BYTES];
-    uint8_t in_state[KECCAK_STATE_BYTES];
+    uint8_t state[VOLEITH_KECCAK_STATE_BYTES];
+    uint8_t in_state[VOLEITH_KECCAK_STATE_BYTES];
 
     if (!msg || !witness || (msg_bits & 7u) || (out_bits & 7u))
-        return;
+        return -1;
     if (voleith_keccak_fn_rate(fn, &r, &pad) != 0)
-        return;
+        return -1;
     msg_bytes = msg_bits / 8u;
     out_bytes = out_bits / 8u;
-    if (out_bytes == 0u)
-        return;
+    if (out_bytes == 0u || !sponge_out_bits_ok(fn, out_bits))
+        return -1;
 
     /* External message bytes precede the internal committed states. */
     memcpy(witness, msg, msg_bytes);
@@ -259,9 +311,9 @@ voleith_keccak_sponge_build_witness(voleith_keccak_fn_t fn, const uint8_t *msg,
             in_state[j] ^= mv;
         }
         voleith_keccak_f1600_perm_build_witness(in_state, witness + wi);
-        wi += KECCAK_PERM_WITNESS_BYTES;
+        wi += VOLEITH_KECCAK_PERM_WITNESS_BYTES;
         /* state <- st24 (the last of the four committed states). */
-        memcpy(state, witness + wi - KECCAK_STATE_BYTES, sizeof(state));
+        memcpy(state, witness + wi - VOLEITH_KECCAK_STATE_BYTES, sizeof(state));
         if (blk == n_absorb - 1u)
             produced += (out_bytes < (size_t)r) ? out_bytes : (size_t)r;
     }
@@ -269,9 +321,28 @@ voleith_keccak_sponge_build_witness(voleith_keccak_fn_t fn, const uint8_t *msg,
     while (produced < out_bytes) {
         memcpy(in_state, state, sizeof(state));
         voleith_keccak_f1600_perm_build_witness(in_state, witness + wi);
-        wi += KECCAK_PERM_WITNESS_BYTES;
-        memcpy(state, witness + wi - KECCAK_STATE_BYTES, sizeof(state));
+        wi += VOLEITH_KECCAK_PERM_WITNESS_BYTES;
+        memcpy(state, witness + wi - VOLEITH_KECCAK_STATE_BYTES, sizeof(state));
         produced += (out_bytes - produced < (size_t)r) ? (out_bytes - produced)
                                                        : (size_t)r;
     }
+    /* The sponge state of a secret message. */
+    voleith_secure_zero(state, sizeof(state));
+    voleith_secure_zero(in_state, sizeof(in_state));
+    return 0;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_keccak_sponge_build_witness(voleith_keccak_fn_t fn, const uint8_t *msg,
+                                    size_t msg_bits, size_t out_bits,
+                                    uint8_t *witness)
+{
+    int rc;
+
+    rc = voleith_keccak_sponge_build_witness_body(fn, msg, msg_bits, out_bits,
+                                                  witness);
+    voleith_builder_leave();
+    return rc;
 }

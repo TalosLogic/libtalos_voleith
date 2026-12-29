@@ -44,7 +44,12 @@ target_link_libraries(voleith_core_dudect PUBLIC ichor_soft)
 # crt_combine / crt_lift_row) with external linkage so the T3.2 constant-time
 # targets in targets_vole_crt_ct.c can measure them (see vole/vole_crt_probe.h).
 # Production builds never define this, so those helpers stay static there.
-target_compile_definitions(voleith_core_dudect PRIVATE VOLEITH_CRT_PROBE)
+# VOLEITH_PROVER_PROBE does the same for the static prover loops that
+# targets_prover_ct.c measures (see proof/prover_ct_probe.h).
+target_compile_definitions(voleith_core_dudect PRIVATE
+    VOLEITH_CRT_PROBE
+    VOLEITH_PROVER_PROBE
+)
 unset(_DUDECT_CORE_SOURCES)
 
 # Harness executable.
@@ -57,9 +62,11 @@ set(DUDECT_SOURCES
     targets_field.c
     targets_byte_combine.c
     targets_grostl.c
+    targets_aes_witness.c
     targets_erasure_ct.c
     targets_rs_epoch_ct.c
     targets_vole_crt_ct.c
+    targets_prover_ct.c
 )
 
 add_executable(dudect ${DUDECT_SOURCES})

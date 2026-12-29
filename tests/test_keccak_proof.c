@@ -8,13 +8,17 @@
  * round-match constraints), witnesses it from a random input state, and runs
  * the FAEST v3 CRT prove/verify (synthesizing the VOLE directly, as in
  * test_qs_crt.c).  A valid Keccak execution recovers the same a_0 on both
- * sides; tampering a sent coefficient breaks it.
+ * sides; tampering a sent coefficient breaks it.  A state that is not the
+ * permutation of the one before it is refused by the prover, and the proof
+ * the unchecked prover (prover_internal.h) makes from it is rejected by the
+ * verifier.
  */
 
 #include "circuit.h"
 #include "keccak_circuit.h"
 #include "qs_degree.h" /* VOLEITH_QS_COEFFS_MAX */
 #include "prover.h"
+#include "prover_internal.h" /* voleith_qs_prove_crt_unchecked */
 #include "verifier.h"
 #include "gf2x.h"
 
@@ -54,15 +58,15 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     uint64_t red = (lambda == 256) ? 0x425u : 0x87u;
     gf2x_t ga, gb, gm, gr;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
-    gf2x_zero(&gm);
-    gf2x_setbit(&gm, lambda);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_zero(&gm);
+    voleith_gf2x_setbit(&gm, lambda);
     for (unsigned int k = 0; k < 12u; k++)
         if ((red >> k) & 1u)
-            gf2x_setbit(&gm, k);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+            voleith_gf2x_setbit(&gm, k);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 static void
@@ -162,16 +166,44 @@ run(unsigned int lambda)
     a_buf[1][0] ^= 0x01u;
 
     /* Tampered state: flip a bit of committed state st6 (an invalid Keccak
-     * execution) and re-prove; the round-match no longer holds, so the
-     * recovered a0 must diverge. */
-    witness[KECCAK_STATE_BYTES] ^= 0x01u;
+     * execution) and re-prove.  The prover evaluates the round match and
+     * refuses the witness, so this half shows the prover's refusal only. */
+    witness[VOLEITH_KECCAK_STATE_BYTES] ^= 0x01u;
     pr = voleith_qs_prove_crt(c, witness, instance, lambda, u, Vc, ubar, vbar,
                               chall_2, d_out, a_out);
+    snprintf(name, sizeof(name), "lambda=%u: prove refuses a tampered state",
+             lambda);
+    check(name, pr != 0);
+    witness[VOLEITH_KECCAK_STATE_BYTES] ^= 0x01u;
+
+    /*
+     * The verifier's half, with a proof no honest prover makes: the
+     * unchecked prover (prover_internal.h) proves the tampered state and
+     * the verifier must reject that proof.  A bit changed in the d of the
+     * honest proof would not show this: such a proof is rejected whatever
+     * the circuit is, because a_1 .. a_{d-1} were made from the other
+     * witness.  First the control, that the unchecked prover's proof of
+     * the honest witness verifies.
+     */
+    pr = voleith_qs_prove_crt_unchecked(c, witness, instance, lambda, u, Vc,
+                                        ubar, vbar, chall_2, d_out, a_out);
     vr = voleith_qs_verify_crt(c, instance, lambda, Qc, d_out, qbar, delta,
                                chall_2, a_in, a0_v);
-    snprintf(name, sizeof(name), "lambda=%u: tampered state rejected", lambda);
-    check(name, pr != 0 || vr != 0 || memcmp(a_buf[0], a0_v, nb) != 0);
-    witness[KECCAK_STATE_BYTES] ^= 0x01u;
+    snprintf(name, sizeof(name),
+             "lambda=%u: the unchecked prover's honest proof verifies", lambda);
+    check(name, pr == 0 && vr == 0 && memcmp(a_buf[0], a0_v, nb) == 0);
+    witness[VOLEITH_KECCAK_STATE_BYTES] ^= 0x01u;
+    pr = voleith_qs_prove_crt_unchecked(c, witness, instance, lambda, u, Vc,
+                                        ubar, vbar, chall_2, d_out, a_out);
+    vr = voleith_qs_verify_crt(c, instance, lambda, Qc, d_out, qbar, delta,
+                               chall_2, a_in, a0_v);
+    witness[VOLEITH_KECCAK_STATE_BYTES] ^= 0x01u;
+    snprintf(name, sizeof(name),
+             "lambda=%u: the unchecked prover proves a tampered state", lambda);
+    check(name, pr == 0);
+    snprintf(name, sizeof(name),
+             "lambda=%u: verify rejects the proof of a tampered state", lambda);
+    check(name, pr == 0 && (vr != 0 || memcmp(a_buf[0], a0_v, nb) != 0));
 
 out:
     voleith_circuit_free(c);

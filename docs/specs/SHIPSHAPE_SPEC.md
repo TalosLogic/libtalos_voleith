@@ -1,50 +1,54 @@
-# Shipshape v1 Specification: GF(2^8) Circuit ISA and Text Format
+# Shipshape 2 Specification: GF(2^8) Circuit ISA and Text Format
 
 **Format name:** Shipshape. **File extension:** `.ship`
-(RECOMMENDED; §1.1). **Format version:** `.shipshape 1.1`
-(semver; §1.4). **Stdlib version:** `crypto-v1` / `crypto-v2` / `crypto-v3` /
-`crypto-v4`.
-**Spec revision:** 2026-11-27 (r6).
+(RECOMMENDED; §1.1). **Format version:** `.shipshape 2`
+(semver; §1.4). **Stdlib version:** `crypto-v1`.
+**Spec revision:** 2026-12-22 (r11).
 
-**Status: normative; draft until the first conformant parser
-ships.** Draft revisions MAY change the language itself: r3 named
-the format Shipshape and renamed the header magic from `.circ` (the
-design-time working name) to `.shipshape`. r4 adopted semver on the
-format axis and added the `SCALE_INSTANCE` opcode as the first
-additive MINOR bump (`.shipshape 1.1`; §1.4, §4.2.5). r5 added the
-`crypto-v3` stdlib version (norm S-box entries and node-hash types,
-§7.8), an additive Tier 2a registry version that leaves the format
-axis unchanged. r6 added the `crypto-v4` stdlib version (degree-7
-S-box standalone entries, §7.9), likewise additive over v3. After the first
-parser release, a spec revision MUST NOT change which files parse (§1.4).
+**Status: normative.** This document specifies Shipshape format
+major 2, the format of libvoleith 2.0.0. Format major 1 (the language
+of the releases before 2.0.0, through `.shipshape 1.1` and
+`crypto-v4`) is superseded: a major 2 parser rejects a major 1 file at
+the header (§3.4). The major 1 text is kept unchanged as a record in
+`docs/specs/SHIPSHAPE_SPEC_MAJOR1.md`; nothing in it is normative for
+major 2.
+
 This is the single, self-contained normative specification of the
 Shipshape circuit description language and the single source of truth
 for it: the surface syntax and formal grammar (Appendix A, Appendix
 B), the IR semantics, opcodes, costs, lowering, and fingerprint (§§2,
-4, 5, 6, 8), the crypto-v1/v2/v3/v4 registry tables and their freeze/CI
+4, 5, 6, 8), the `crypto-v1` registry tables and their freeze/CI
 process (§7), and the parser implementation-security invariants (§8.5) are
 all consolidated here. Where any other document disagrees with this
 one, this one wins.
 
-The format's design-time working name was `.circ`; that name and
-Shipshape denote the same format.
+**What changed from major 1.** Every major 1 opcode, `SCALE_INSTANCE`
+included, is in major 2 at minor 0, and major 2 adds fourteen: seven
+general ones (`ASSERT_PRODUCT3`, `ASSERT_LT`, `MUX_INSTANCE`, `NIBBLE`, `BIT`,
+`ASSERT_LT_BYTES`, `ASSERT_IN_RANGE`), seven that write the tables of a
+raw circuit (`NORM_EMBED`, `ASSERT_D7_SBOX`, the four round-pair
+assertions and `ASSERT_SYNDROME`), and a vector operand on `ADD`,
+`ASSERT_ZERO` and `ASSERT_EQUAL`; §4.6 is the list. The registry
+changes: the stdlib line restarts at `crypto-v1`, the
+entries built on the pre-2.0.0 ("frozen") S-box arithmetization are
+removed, and every remaining cipher or hash entry exists in a norm and
+a degree-7 form (§7.2). The node-hash type set is renumbered and
+holds 16 types (§7.4). Three hash-parametric entries are added
+(§7.5). A registry call may carry a list of selectors in the bracket
+after its name (§6.5); the four KDF entries use it (§7.2). The removed
+names and
+their replacements are listed in §7.8.
 
-**Implementation status.** The Tier 1 parser is implemented: the
-surface syntax, lexical rules, gate set with sugar, `user/*`
-subcircuit inlining, the resource bounds (§3.7), and the canonical
-fingerprint serialization (§8) all parse and lower to a
-`voleith_gf8_circuit_t`, with the generic Tier 1 witness generator
-completing the full witness array from the external input (including
-the norm-gadget commitments of the `crypto-v3` entries, and the
-meet-in-the-middle committed states of the `crypto-v4` entries). The
-`crypto-v2` (§7.7), `crypto-v3` (§7.8), and `crypto-v4` (§7.9)
-registries are implemented and frozen. The worked
-examples in §9 are hand-checked against the Appendix A grammar and
-MUST be promoted to parser conformance fixtures. The open issue
-recorded in r1 (KDF output-length parameter)
-was resolved on 2026-06-11 by deferring the `kdf/*` entries to
-crypto-v2; §7.5 records the decision and the v1 hand-composition
-pattern.
+**Implementation status.** The parser (`parsers/shipshape.c`)
+implements this document: the surface syntax, lexical rules, gate set
+with sugar, `user/*` subcircuit inlining, the resource bounds (§3.7),
+the `crypto-v1` registry (§7) and the canonical fingerprint (§8). It
+lowers a file to a `voleith_gf8_circuit_t`. The generic witness
+generator (`parsers/shipshape_witness.h`) completes the full witness
+array from the external input, including the commitments of the norm
+and degree-7 registry bodies. A file that writes a round pair itself
+(§5.11 - §5.14) declares those commitments as `WITNESS` wires; they
+are then external input (§2.4).
 
 ---
 
@@ -62,7 +66,7 @@ canonically-fingerprinted successor format.
 
 **File naming.** Shipshape files conventionally use the `.ship`
 extension. The convention is RECOMMENDED but non-normative: format
-identification is the `.shipshape 1` header line (§3.4), which a
+identification is the `.shipshape` header line (§3.4), which a
 parser MUST validate in all cases. A parser MUST NOT condition any
 behavior on the file name.
 
@@ -119,10 +123,10 @@ Three version identifiers move independently:
 
 - The **format version** (`.shipshape MAJOR[.MINOR]` header line) names
   the language this document defines. It is semver on `(MAJOR, MINOR)`.
-  A bare `MAJOR` means `MAJOR.0`, so `.shipshape 1` == `.shipshape 1.0`.
-  A new Tier 1 opcode (§§4-5) that leaves every prior-minor file valid
-  and fingerprint-identical is an additive MINOR bump (for example
-  `SCALE_INSTANCE`, introduced in `1.1`, §4.2.5); such a change is a
+  A bare `MAJOR` means `MAJOR.0`, so `.shipshape 2` == `.shipshape 2.0`.
+  This document defines major 2 at minor 0. A new Tier 1 opcode
+  (§§4-5) that leaves every prior-minor file valid and
+  fingerprint-identical is an additive MINOR bump; such a change is a
   delta section in this same document. Removing or renaming an opcode,
   changing any lowering, cost, or semantics, or tightening a rule is a
   MAJOR bump, which gets a successor specification. A parser advertises,
@@ -133,26 +137,43 @@ Three version identifiers move independently:
   whose introduced-minor exceeds the file's declared MINOR is rejected
   (`ERR_OPCODE_VERSION`), distinct from an unknown opcode (`ERR_GATE`).
   The declared version is the minimum required; under-declaring a
-  newer opcode is an error, over-declaring is legal.
-- The **stdlib version** (`stdlib crypto-v1`, `crypto-v2`,
-  `crypto-v3`, or `crypto-v4` header line) names the Tier 2a registry
-  the file calls into (§7).  Registry changes are always a new version,
-  never an in-place edit.  Each version is ADDITIVE over the previous
-  one: every entry of an earlier version remains callable under a later
-  one.  `crypto-v2` adds the hash-parametric crypto extension entries
-  (§7.7); `crypto-v3` adds the norm S-box entries and node-hash types
-  (§7.8); `crypto-v4` adds the degree-7 S-box standalone entries
-  (§7.9).  A parser that supports a given version MUST also bundle the
-  complete tables of every earlier version.  There is no cross-version
-  substitution in either direction: a file is parsed solely against the
-  table of the version it declares, so a `crypto-v1` file parsed by a
-  `crypto-v2`-only parser is rejected outright, and an entry whose
-  introduced version exceeds the file's declared stdlib version is
-  rejected (§3.4).
+  newer opcode is an error, over-declaring is legal. Every opcode of
+  this document has introduced-minor 0.
+- The **stdlib version** (`stdlib crypto-v1` header line) names the
+  Tier 2a registry the file calls into (§7). The numbering is per
+  format major: `crypto-v1` of major 2 is the registry of §7 and
+  shares no entry table with the `crypto-v1` of major 1. Registry
+  changes are always a new version, never an in-place edit. Each
+  version is ADDITIVE over the previous one: every entry of an earlier
+  version remains callable under a later one, with the same body. A
+  parser that supports a given version MUST also bundle the complete
+  tables of every earlier version of the same major. There is no
+  cross-version substitution in either direction: a file is parsed
+  solely against the table of the version it declares, and an entry or
+  node-hash type whose introduced version exceeds the file's declared
+  stdlib version is rejected (§3.4).
 - The **spec revision** (top of this document) tracks editorial
   changes to this text. A spec revision MUST NOT change which files
   parse or what they parse to; any such change is a new format or
   stdlib version.
+
+### 1.5 Compatibility within libvoleith 2.x
+
+A file that is valid under libvoleith release 2.a parses to the same
+circuit and the same fingerprint (§8) under release 2.b for every
+b > a.
+
+A 2.x release MAY:
+
+- add opcodes (a format MINOR bump, §1.4);
+- add registry entries and node-hash types (a new stdlib version,
+  §1.4);
+- add a new format major beside major 2;
+- loosen a rule, so that a file rejected before is accepted.
+
+One exception: a security fix MAY refuse an unsound entry or node-hash
+type in any release. A file that calls it then fails to parse
+(`ERR_REGISTRY`); it does not parse to a different circuit.
 
 ---
 
@@ -175,7 +196,12 @@ reference. Every statement falls into exactly one of five classes:
    witness slots and assertions without consuming a nonlinear-mul.
    `INV` is the only member (§4.5).
 5. **ASSERT.** Predicate over already-defined wires. Verifier-side
-   only; zero prover cost.
+   only; zero prover cost. Three assertions are the
+   exceptions, and each states its cost in its entry: `ASSERT_LT_BYTES`
+   and `ASSERT_IN_RANGE` (§5.8, §5.9) are sugar whose expansion
+   contains LINEAR and NONLINEAR gates, and `ASSERT_LT` (§5.7) adds no
+   gate but raises the circuit's QuickSilver degree, as do four of the
+   six raw-circuit assertions (§5.10 - §5.15).
 
 Nothing else is admissible. The following are rejected at parse, by
 grammar or by static semantics: lookup tables indexed by witness
@@ -195,9 +221,13 @@ A small refinement-type system over one base type:
 | `bit[N]` | Vector of `N` bit wires. |
 
 A wire is `bit`-typed iff it is (a) a `CONST_BIT` constant, (b) the
-output of an explicit `ASSERT_BIT` narrowing, or (c) declared
+output of an explicit `ASSERT_BIT` narrowing, (c) declared
 `WITNESS ... : bit` (which emits the booleanity constraint at parse;
-§4.1).
+§4.1), or (d) the output of a `BIT` extraction (§4.3.4),
+which is 0 or 1 for every input. Across a `user/*` call the type is
+carried, never created: a `bit` or `bit[N]` parameter is bound to
+`bit`-typed argument wires only (§6.2), and a `bit` output is bound to
+a `bit`-typed wire of the body.
 
 Two rules complete the system:
 
@@ -218,13 +248,21 @@ is a parse error, not a documented invariant. This makes the silent
 soundness break (an unbooleanized secret-direction selector erasing
 the carried chain value in a Merkle path) statically impossible.
 
+There is a second case: every operand wire of `ASSERT_LT`
+MUST be typed `bit` (§5.7). The less-than constraint is a statement
+about integers only when each of its wires holds 0 or 1, and the
+constraint itself does not check that. The index wires of
+`ASSERT_SYNDROME` (§5.15) are under the same rule for the same
+reason.
+
 ### 2.3 Cost model
 
 Costs are circuit-intrinsic and additive:
 
 - **nonlinear-muls:** count of `MUL` plus `MUX` operations after
   sugar expansion. Every binding's proof-size formula is monotone in
-  this count.
+  this count. The expansions of `ASSERT_LT_BYTES` and `ASSERT_IN_RANGE`
+  contain `MUL` operations (24 and 48 per byte; §5.8, §5.9).
 - **witness slots:** one per `WITNESS` wire, one per `MUL`/`MUX`
   output, one per `INV` output.
 - **assertions:** one per `ASSERT_*` statement (two per `INV`).
@@ -235,7 +273,16 @@ wire-table entry and is still walked by the verifier.
 
 `INV` is accounted separately (as `invs`) because it consumes a
 witness slot and two assertions but no nonlinear-mul. Stdlib costs
-in §7 are quoted in `invs`.
+in §7 are quoted in witness slots, measured on the C builders.
+
+A circuit also has a **QuickSilver degree**, which is not a count: it
+is the maximum over the circuit's statements, and it decides which
+parameter sets prove the circuit (§7.3). Every Tier 1 statement has
+degree 2 except `ASSERT_LT`, whose degree is its width plus one
+(§5.7), the three degree-7 assertions (§5.10, §5.12, §5.14) and
+`ASSERT_SYNDROME`, whose degree is its index width (§5.15). A d7
+registry body has degree 7. The degree is part of the
+lowered circuit and of its fingerprint (§8.4).
 
 ### 2.4 Witness and instance layout
 
@@ -276,6 +323,14 @@ Two views of the same array, at two trust levels:
   the external input. Which wires are external is parse-level
   side-table metadata, not part of the circuit identity.
 
+The commitments of a round pair (the packed norm bytes and the reset
+state) are internal wires in a registry body, and the reference
+generator computes them. In a file that writes the round pair with the
+assertions of §5.11 - §5.14 they are `WITNESS` declarations of the
+file, hence external input: the caller computes them. The reference
+generator's self-check evaluates every constraint table against the
+completed array, so a wrong value is reported there.
+
 ### 2.5 Namespaces and tiers
 
 Subcircuit names are fully-qualified `/`-separated paths in three
@@ -284,7 +339,7 @@ namespaces, tracking the security boundary:
 | Namespace | Tier | Bodies | Hash-pinned | Witness-backend dispatch |
 | --- | --- | --- | --- | --- |
 | `stdlib/crypto/*` | 2a | Bundled with the parser; MUST NOT be defined in a file | Yes | Safe-by-default on `(name, body-hash)` |
-| `stdlib/structural/*` | 2b | Bundled; **empty set in v1**, so every use is a parse error | No | Advisory only |
+| `stdlib/structural/*` | 2b | Bundled; **empty set**, so every use is a parse error | No | Advisory only |
 | `user/*` | 2b | Defined in the file | No | Advisory only |
 
 Tier 1 is the primitive opcode set of §§4-5. It is closed within a
@@ -301,20 +356,17 @@ body is not-AES, and a counterparty's application would silently
 accept proofs of the wrong statement; hash-pinning closes that
 channel.
 
-crypto-v2 reclassification (decided 2026-06-13, implemented). The same
-threat-model argument applies to the crypto CONSTRUCTIONS, not just the
-kernels: a wrong Merkle node hash, a missing leaf/inode domain separation,
-or a botched indexed-Merkle comparator is a silent soundness compromise,
-not a parameter choice. crypto-v2 therefore makes the structural crypto
-constructions (Merkle path, indexed-Merkle non-membership, ring-sig
-membership) Tier 2a hash-pinned "crypto extensions", inlined by reference
-from the proven C builders exactly like `aes`/`cmac`/`grostl`. They are
-hash-parametric: the node-hash TYPE is a parameter (never pinned to a
-specific hash), supplied by the bracketed selector described in §7.7.
-Tier 1 (the §§4-5 opcode set) stays closed; nothing here adds an opcode.
-The secret-direction variants of these three constructions are implemented
-in crypto-v2 phase 1 and fully normative; see §7.7 for the complete entry
-table, type set, bracket-selector rules, cost model, and grammar delta.
+The same threat-model argument applies to the crypto CONSTRUCTIONS,
+not just the kernels: a wrong Merkle node hash, a missing leaf/inode
+domain separation, or a botched indexed-Merkle comparator is a silent
+soundness compromise, not a parameter choice. The structural crypto
+constructions (node hash, Merkle path, indexed-Merkle non-membership,
+ring-signature membership) are therefore Tier 2a hash-pinned entries,
+inlined by reference from the C builders exactly like
+`aes`/`cmac`/`grostl`. They are hash-parametric: the node-hash TYPE is
+a parameter, supplied by the bracketed selector described in §7.5.
+Tier 1 (the §§4-5 opcode set) stays closed; nothing here adds an
+opcode.
 
 ### 2.6 Regions
 
@@ -327,7 +379,9 @@ Their only consumers are witness-backend dispatch (Tier 2a, keyed on
 `(canonical-name, canonical-body-hash)` and authenticated against the
 backend's own bundled registry) and the certified-primitive
 attestation digest, which is bound to the fingerprint but never
-folded into it.
+folded into it. The region of a call written with a bracket is named
+with the bracket: the node-hash type (§7.5.4) or the selector values
+(§6.5). The number of regions is bounded (`MAX_REGIONS`, §3.7).
 
 Tier 2a dispatch is fail-closed by construction: it is prover-side
 only, so a wrong or malicious backend can at worst produce a wrong
@@ -375,7 +429,7 @@ discipline, fuzzing requirements) are specified in §8.5.
   from opcode mnemonics and subcircuit paths, so there are no
   reserved-word conflicts.
 - Subcircuit paths: `[A-Za-z_][A-Za-z0-9_]*` segments joined by `/`,
-  at least two segments (e.g. `stdlib/crypto/aes/encrypt_128`,
+  at least two segments (e.g. `stdlib/crypto/aes/encrypt_128_norm`,
   `user/myapp/foo`). `user/*` permits sub-namespacing to any depth
   within `MAX_IDENT_LEN`.
 - Everything is case-sensitive. Identifier length, including the
@@ -388,7 +442,22 @@ discipline, fuzzing requirements) are specified in §8.5.
   and lower case digits both accepted. No decimal, octal, or binary
   byte forms: banning alternate bases removes the literal-encoding
   aliasing channel at the source level outright.
-- **Integer literal** (vector lengths, `FROBENIUS_K` k): decimal
+- **Byte string:** `0x` followed by four or more hex digits, an even
+  number: two or more bytes, the first two digits being byte 0. Upper
+  and lower case digits both accepted. It is written in two places: as
+  a selector of a registry call (§6.5) and as the matrix of
+  `ASSERT_SYNDROME` (§5.15). In both, a byte literal is the byte
+  string of one byte. Everywhere else a byte string is a malformed
+  literal (`ERR_LITERAL`), in particular where a byte literal is
+  required. An odd number of digits is `ERR_LITERAL`. A byte string
+  has no length bound of its own; it is inside one line
+  (`MAX_LINE_BYTES`, §3.7), and each of the two places states the
+  lengths it accepts. No `crypto-v1` entry declares a byte-string
+  selector, so a byte string in the bracket of a `crypto-v1` call is
+  `ERR_REGISTRY`.
+- **Integer literal** (vector lengths and indexes, `FROBENIUS_K` k,
+  the `NIBBLE` and `BIT` selectors, registry selectors, the
+  parameters of the raw-circuit assertions): decimal
   only, no sign, no leading zeros (zero itself is `0`). The value
   MUST fit the relevant §3.7 bound, checked while lexing.
 
@@ -397,50 +466,35 @@ discipline, fuzzing requirements) are specified in §8.5.
 Three mandatory lines, in this order, before any other statement:
 
 ```
-.shipshape 1
+.shipshape 2
 field GF(2^8) irreducible 0x11B
 stdlib crypto-v1
 ```
 
-or, for files that use the hash-parametric crypto extensions (§7.7):
-
-```
-.shipshape 1
-field GF(2^8) irreducible 0x11B
-stdlib crypto-v2
-```
-
 Token spellings are exact and case-sensitive: `GF(2^8)`,
-`irreducible`, `0x11B`, `crypto-v1`, `crypto-v2`, `crypto-v3`. Each
-supported field and stdlib version has exactly one accepted token sequence. A
-duplicated header keyword is a parse error (enforced structurally by
-the grammar).
+`irreducible`, `0x11B`, `crypto-v1`. Each supported field and stdlib
+version has exactly one accepted token sequence. A duplicated header
+keyword is a parse error (enforced structurally by the grammar).
 
 - `.shipshape <version>` declares the format version (§1.4). The
   `<version>` token is `MAJOR` or `MAJOR.MINOR`: non-negative decimal
   components with no leading zeros (bare `0` excepted). A bare `MAJOR`
-  is `MAJOR.0`. This parser accepts major 1 with minor up to 1; a
-  higher major or minor is `ERR_HEADER`.
+  is `MAJOR.0`. This parser accepts major 2 with minor 0 (`2` and
+  `2.0`). Any other major, and any higher minor, is `ERR_HEADER`: a
+  `.shipshape 1`, `1.0` or `1.1` file is rejected here, before any
+  statement is read.
 - `field <F> irreducible <poly>` declares the working field. The
   parser rejects any opcode whose semantics are not defined over the
   declared field, and the proof-system binding refuses to verify a
   proof whose committed field does not match. This document
   specifies only the GF(2^8) instance; the IR is field-parametric.
-- `stdlib <id>` declares the Tier 2a registry version (§7). Four
-  values are defined: `crypto-v1` (the original 13-entry table, §7.2),
-  `crypto-v2` (additive superset that adds the hash-parametric crypto
-  extensions of §7.7), `crypto-v3` (additive superset that adds the
-  norm S-box standalone entries and node-hash types of §7.8), and
-  `crypto-v4` (additive superset that adds the degree-7 S-box standalone
-  entries of §7.9). The
+- `stdlib <id>` declares the Tier 2a registry version (§7). One value
+  is defined: `crypto-v1`. Any other value, including the major 1
+  names `crypto-v2`, `crypto-v3` and `crypto-v4`, is `ERR_HEADER`. The
   parser MUST have the declared registry bundled or reject the file.
-  There is no cross-version substitution: a `crypto-v1` file is always
-  parsed against the v1 table even when the parser also bundles a later
-  version; a file is rejected by a parser that bundles only an earlier
-  version, and a call to an entry (or a bracket selecting a node-hash
-  type) whose introduced version exceeds the declared stdlib version is
-  a parse error. Bracketed type selectors (§7.7) are a parse error under
-  `crypto-v1`.
+  There is no cross-version substitution (§1.4): a call to an entry, or
+  a bracket selecting a node-hash type, whose introduced version
+  exceeds the declared stdlib version is a parse error.
 
 ### 3.5 Statements
 
@@ -459,10 +513,16 @@ subcircuit definitions. The statement kinds and where each is legal:
 sites would mint duplicate public inputs; public values reach bodies
 via parameters.
 
-**Scalarity.** Gate and assertion operands are scalar: an unindexed
-vector name in a gate or assertion operand position is a type error.
-There is no element-wise vector form of any Tier 1 opcode in v1;
-element-wise patterns are written as subcircuits or unrolled.
+**Scalarity.** A gate or assertion operand is scalar unless its entry
+in §§4-5 gives it as a vector operand: an unindexed vector name in a
+scalar operand position is a type error. Twelve statements take vector
+operands: `ADD`, `ASSERT_ZERO`, `ASSERT_EQUAL`, `ASSERT_LT`,
+`ASSERT_LT_BYTES`, `ASSERT_IN_RANGE` and the six raw-circuit
+assertions of §5.10 - §5.15. A **vector operand** is written like a call
+argument: a scalar operand, a whole vector, or a `++` chain (below).
+Its length is the number of wires it names, a scalar counting as 1.
+Every other element-wise pattern is written as a subcircuit or
+unrolled.
 
 **Vector access.** A vector element is `%name[i]` with `i` a decimal
 integer literal in `0..N-1`. Anything that is not a literal in the
@@ -473,10 +533,13 @@ syntactically, not just semantically.
 **Whole vectors and concatenation.** A vector name may be passed
 whole where a `byte[N]` parameter of matching length is expected;
 length mismatch is a type error. `++` is infix concatenation,
-allowed in subcircuit-call arguments only: `f(%H ++ %M)` passes a
+allowed in subcircuit-call arguments and in the
+vector operands named above: `f(%H ++ %M)` passes a
 `byte[a+b]`. A scalar wire is usable as a `byte[1]` operand of `++`
 (e.g. a domain-separation constant: `%dom ++ %L ++ %R`). No other
-expression context accepts `++`. There is no slicing in v1.
+expression context accepts `++`. There is no slicing. A `++` result
+is a vector and is bounded by `MAX_VECTOR_LEN` like one (§3.7). It is
+`bit`-typed iff every one of its operands is.
 
 ### 3.6 Error policy
 
@@ -499,10 +562,19 @@ non-conformant.
 | --- | --- | --- |
 | Maximum wire count | `MAX_WIRES` | `2^28` |
 | Maximum gate count (post-inline) | `MAX_GATES` | `2^28` |
+| Maximum constraint count (post-inline) | `MAX_CONSTRAINTS` | `2^28` |
+| Maximum region count (call sites, post-inline) | `MAX_REGIONS` | `2^20` |
+| Maximum wires in the arguments of one call | `MAX_CALL_WIRES` | `2^21` |
+| Maximum call cost (post-inline) | `MAX_CALL_COST` | `2^32` |
 | Maximum subcircuit inlining depth | `MAX_INLINE_DEPTH` | `64` |
 | Maximum identifier length (bytes) | `MAX_IDENT_LEN` | `256` |
 | Maximum `LINEAR_MAP` matrix size (bytes) | `MAX_MATRIX_BYTES` | `8` |
 | Maximum vector length | `MAX_VECTOR_LEN` | `2^20` |
+| Maximum `ASSERT_LT` width (bits) | `MAX_LT_WIDTH` | `31` |
+| Maximum `ASSERT_SYNDROME` index width (bits) | `MAX_SYNDROME_INDEX_BITS` | `31` |
+| Maximum `ASSERT_SYNDROME` matrix columns (`n0 . p`) | `MAX_SYNDROME_COLUMNS` | `2^21` |
+| Maximum syndrome work (post-inline) | `MAX_SYNDROME_WORK` | `2^32` |
+| Maximum selectors declared by one registry entry | `MAX_SELECTORS` | `2` |
 | Maximum block count per variable-block stdlib entry | `MAX_BLOCKS_PER_OPCODE` | `2^20` |
 | Maximum file size (bytes) | `MAX_FILE_BYTES` | `2^26` (64 MiB) |
 | Maximum line length (bytes) | `MAX_LINE_BYTES` | `2^16` |
@@ -519,14 +591,79 @@ accept/reject decision, is identical too: a file whose post-inline gate
 count exceeds `MAX_GATES` is rejected by every conformant parser, and one
 within it is accepted by every parser configured with default limits.
 
+The **constraint count** is taken on the same canonical tables. It is
+the number of entries of the constraint table plus, for every entry of
+a constraint side table (§8.4, sections 0x01 - 0x07), the number of
+wire ids the entry holds, plus, for a syndrome entry, the number of
+bytes of its matrix. It measures what the constraints cost to hold: a
+ZERO, EQUAL, PRODUCT or PRODUCT3 constraint counts 1 (so a vector
+`ASSERT_EQUAL` of `n` counts `n`, an `INV` 2 and a `bit` WITNESS 1), an
+`ASSERT_LT` of width `w` counts `2w`, an `ASSERT_D7_SBOX` of `n`
+counts `2n`, an AES round pair 64 (norm) or 48 (degree-7), a Grostl
+round pair three (norm) or two (degree-7) times its state length, and
+an `ASSERT_SYNDROME` `t . idx_bits + p` plus its matrix bytes. The
+constraints of a registry body count like any others.
+
+The **region count** is the number of call sites after inlining
+(§2.6): every call to a `user/*` subcircuit or a registry entry, a call
+written in a body counted once per inlining of that body. A call adds
+a region whether or not its body adds a wire, a gate or a constraint,
+so this is the bound on a file whose bodies only call each other:
+without it, 64 nested bodies that each call the next one twice are
+2^64 calls and no wire. Both counts are the same for every conformant
+parser, for the reason given for the gate count.
+
+A call costs a parser work that none of these counts sees: its
+arguments are bound to the body's parameters, and the text of a
+`user/*` body is read again at every inlining, whatever the body then
+adds. Two bounds cover it. `MAX_CALL_WIRES` bounds the wires in the
+arguments of one call, all arguments together, a scalar counting 1
+and the same wire counting once per appearance; the widest registry
+signature takes `2^20 + 32`. The **call cost** of a file is the sum,
+over every call after inlining, of the wires in its arguments plus,
+for a call to a `user/*` subcircuit, the number of bytes of the
+body's text. The body's text is every byte after the line that opens
+the definition and before the line that holds the closing `}`:
+comments, blank lines and line terminators included. Unlike the
+other counts the call cost depends on how the file is written, as
+`MAX_FILE_BYTES` and `MAX_LINE_BYTES` do; it is still the same for
+every conformant parser given the same bytes.
+
+An `ASSERT_SYNDROME` costs the prover and the verifier work that the
+constraint count does not see. The check of one entry visits every
+leaf of the index tree, `2^idx_bits` of them, for each of its `t`
+indexes, whatever `n0 . p` is, and makes one pass over `p` field
+elements for each bit set in its matrix. The **syndrome work** of one
+`ASSERT_SYNDROME` is
+
+```
+t . 2^idx_bits + ones . p
+```
+
+where `ones` is the number of bits equal to 1 among the
+`(n0 - 1) . p` matrix bits `m_0 .. m_(n0-2)` (§5.15); the unused high
+bits of each block's last byte are not counted. The syndrome work of
+a file is the sum over every `ASSERT_SYNDROME` after inlining, one
+written in a body counted once per inlining of that body, and it MUST
+NOT exceed `MAX_SYNDROME_WORK`. It is taken on the canonical syndrome
+table and is the same for every conformant parser.
+
 These are hard ceilings, not working sizes. The parse API takes
-caller-supplied limits for gate count, wire count, and input size,
-clamped to the ceilings; applications that know their circuits are
+caller-supplied limits for gate count, wire count, constraint count,
+region count, call cost, syndrome work and input size, clamped to the ceilings; applications that know their circuits are
 small SHOULD pass small limits. Enforcement is incremental:
 header-declared sizes are checked on sight, running counts are
 checked during parsing and inlining before each allocation growth
 step, and no allocation is ever sized by an attacker-declared count
-that has not been validated against the active limit.
+that has not been validated against the active limit. The region
+count and the call cost are checked before each call, and
+`MAX_CALL_WIRES` as each argument of a call is read. The syndrome
+work is checked at each `ASSERT_SYNDROME`, before its entry is added. The constraint count is checked
+after each statement, top-level or inlined; one statement adds a
+bounded number (a vector operand is at most `MAX_VECTOR_LEN` wires, a
+syndrome matrix is inside one line, a registry body is under the wire
+budget), so the tables pass the limit by at most that before the file
+is rejected.
 `MAX_FILE_BYTES` is checked at the entry point before any of the
 file is buffered; `MAX_LINE_BYTES` is enforced during lexing against
 a single fixed-size line buffer. The file bound is sized for
@@ -622,6 +759,14 @@ ADD %a %b -> %c
 - **Semantics.** `c = a + b` in GF(2^8) (bytewise XOR).
 - **Cost.** (0, 0, 0).
 - **Lowered form.** `voleith_gf8_add_xor` (XOR wire kind).
+- **Vector form.** `ADD %a %b -> %c` with vector
+  operands (§3.5). When either operand is a whole vector or a `++`
+  chain, both MUST have the same length `N`, and the output binds a
+  `byte[N]` vector with `c[i] = a[i] + b[i]`. `N = 0` is legal. It
+  lowers to `N` XOR wires in element order: the wires of `N` scalar
+  `ADD` statements over the elements. Two scalar operands give a
+  scalar output.
+- **Errors.** A length mismatch in the vector form is a type error.
 
 #### 4.2.2 ADD_CONST
 
@@ -672,9 +817,8 @@ SQUARE %a -> %c
 SCALE_INSTANCE %a %b -> %c
 ```
 
-- **Since.** Format `1.1` (introduced-minor 1). A file using this
-  opcode MUST declare `.shipshape 1.1` or higher; declaring `1.0` (or a
-  bare `1`) is `ERR_OPCODE_VERSION`.
+- **Since.** Format `2.0` (introduced-minor 0); available to every
+  major 2 file. (In major 1 it was the `1.1` addition.)
 - **Semantics.** `c = a . b` in GF(2^8), where `%b` MUST be an INSTANCE
   (public) wire. Because the multiplier is public, `x -> b . x` is a
   per-proof GF(2)-linear map on `a`, so the gate is free (no VOLE slot),
@@ -714,10 +858,91 @@ FROBENIUS_K 3 %a -> %c
 - **Errors.** `k >= 1` REQUIRED: `k = 0` would make the output an
   alias of its input wire, which SSA cannot express.
 
+#### 4.3.3 NIBBLE
+
+```
+NIBBLE 0 %a -> %lo
+NIBBLE 1 %a -> %hi
+```
+
+- **Semantics.** The low (`0`) or high (`1`) four bits of `a`, as a
+  byte whose top four bits are zero: `lo = a & 0x0F`, `hi = a >> 4`.
+  The output is typed `byte`.
+- **Cost.** (0, 0, 0).
+- **Lowered form.** `voleith_gf8_add_nibble`: one LINEAR_MAP wire with
+  matrix `{0x01, 0x02, 0x04, 0x08, 0, 0, 0, 0}` (low) or
+  `{0x10, 0x20, 0x40, 0x80, 0, 0, 0, 0}` (high). A `LINEAR_MAP`
+  statement carrying the same matrix is the same wire.
+- **Errors.** The selector MUST be the integer literal `0` or `1`.
+
+#### 4.3.4 BIT
+
+```
+BIT 3 %a -> %b
+```
+
+- **Semantics.** Bit `i` of `a`, with `i = 0` the least significant
+  bit and `i = 7` the most, as a byte equal to 0x00 or 0x01. The
+  output is typed `bit` (§2.2): it is 0 or 1 for every value of `a`,
+  so no booleanity constraint is emitted and none is needed.
+- **Cost.** (0, 0, 0).
+- **Lowered form.** One LINEAR_MAP wire
+  (`voleith_gf8_add_linear_map`) whose matrix has row 0 equal to
+  `1 << i` and rows 1 to 7 zero. A `LINEAR_MAP` statement carrying the
+  same matrix is the same wire, but its output is typed `byte`.
+- **Errors.** `i` MUST be an integer literal in `0..7`. The output
+  takes no type annotation.
+
+#### 4.3.5 MUX_INSTANCE
+
+```
+MUX_INSTANCE %sel %a %b -> %c
+```
+
+- **Semantics.** `c = a + sel . (b + a)`, where `%sel` MUST be an
+  INSTANCE (public) wire: `c = a` when `sel` is 0x00 and `c = b` when
+  `sel` is 0x01. The operand order is that of `MUX`.
+- **Cost.** (0, 0, 0). The multiplier is public, so the gate is free,
+  unlike `MUX`.
+- **Lowered form.** The three-wire sequence emitted by
+  `voleith_gf8_add_mux_instance`: `diff = ADD(b, a)`,
+  `prod = SCALE_INSTANCE(diff, sel)`, `c = ADD(a, prod)`. The same
+  three statements written out give the same wires.
+- **Selector type.** The selector is not required to be `bit`, and it
+  cannot be: an INSTANCE wire has no `bit` type (§4.1.2). The `MUX`
+  rule guards against a secret selector outside {0, 1}, which the
+  verifier cannot see. A public selector is a value the verifier
+  supplies itself. For a selector outside {0, 1} the statement proved
+  is the algebraic one above; an application that needs a strict
+  selection checks the public input before it verifies.
+- **Errors.** `%sel` not an INSTANCE wire is `ERR_TYPE`. The data
+  operands are scalar.
+
+#### 4.3.6 NORM_EMBED
+
+```
+NORM_EMBED %n -> %c
+```
+
+- **Semantics.** `c = n_0 . 0x01 + n_1 . 0x50 + n_2 . 0xb0 + n_3 . 0x0c`,
+  where `n_0 .. n_3` are the low four bits of `n`; the top four bits
+  are ignored. The four constants are a basis of the subfield GF(2^4)
+  of the field, so `c` is the subfield element whose coordinates are
+  the low nibble of `n`. It is the wire the norm round pairs take as
+  their `norm` operand (§5.11, §5.13), fed by `NIBBLE`. The output is
+  typed `byte`.
+- **Cost.** (0, 0, 0).
+- **Lowered form.** `voleith_gf8_add_norm_embed`: one LINEAR_MAP wire
+  with matrix `{0x01, 0x00, 0x08, 0x08, 0x06, 0x04, 0x02, 0x04}`. A
+  `LINEAR_MAP` statement carrying the same matrix is the same wire.
+- **Errors.** The operand is scalar.
+
 ### 4.4 Nonlinear opcodes (class: NONLINEAR)
 
 There are exactly two. A circuit's nonlinear-mul count is the count
-of `MUL` and `MUX` operations after sugar expansion.
+of `MUL` and `MUX` operations after sugar expansion, which includes
+the `MUL` operations inside `ASSERT_LT_BYTES` and `ASSERT_IN_RANGE`
+(§5.8, §5.9).
 
 #### 4.4.1 MUL
 
@@ -786,13 +1011,51 @@ which is correct: it is the same circuit. Bindings MUST either lower
 `INV` to a gadget proven equivalent to the canonical expansion or
 reject circuits containing `INV`.
 
+### 4.6 Statements added in major 2
+
+Format major 1 has none of the statements below. All are in major 2
+at minor 0. The two right-hand columns say which parameter sets prove
+a circuit that holds the statement (the v2 sets prove QuickSilver
+degree 2 only, §7.3).
+
+| Statement | Section | QuickSilver degree | v2 sets | v3 sets |
+| --- | --- | --- | --- | --- |
+| `ADD`, `ASSERT_ZERO`, `ASSERT_EQUAL` with a vector operand | §4.2.1, §5.1, §5.2 | 2 | yes | yes |
+| `NIBBLE` | §4.3.3 | 2 | yes | yes |
+| `BIT` | §4.3.4 | 2 | yes | yes |
+| `MUX_INSTANCE` | §4.3.5 | 2 | yes | yes |
+| `ASSERT_PRODUCT3` | §5.6 | 2 | yes | no |
+| `ASSERT_LT`, width `w` | §5.7 | `w + 1` | `w = 1` only | yes |
+| `ASSERT_LT_BYTES` | §5.8 | 2 | yes | yes |
+| `ASSERT_IN_RANGE` | §5.9 | 2 | yes | yes |
+| `NORM_EMBED` | §4.3.6 | 2 | yes | yes |
+| `ASSERT_D7_SBOX` | §5.10 | 7 | no | yes |
+| `ASSERT_AES_NORM_ROUNDPAIR` | §5.11 | 2 | yes | no |
+| `ASSERT_AES_D7_ROUNDPAIR` | §5.12 | 7 | no | yes |
+| `ASSERT_GROSTL_NORM_ROUNDPAIR` | §5.13 | 2 | yes | no |
+| `ASSERT_GROSTL_D7_ROUNDPAIR` | §5.14 | 7 | no | yes |
+| `ASSERT_SYNDROME`, index width `w` | §5.15 | `w`, at least 2 | `w <= 2` only | yes |
+
+The two right-hand columns are measured on the reference binding with
+`em_128f` and `em_128f_v3`; the `ASSERT_SYNDROME` row at `w` = 1, 2
+and 3. A file that holds one statement with a "no" in each column (an
+`ASSERT_PRODUCT3` and an `ASSERT_LT` of width 2 or more, or a norm
+round pair and a degree-7 statement) parses, and no parameter set
+proves it.
+
 ---
 
 ## 5. Assertions (class: ASSERT)
 
 Assertions are verifier-side predicates over already-defined wires.
-All have zero prover cost in the §2.3 accounting (`ASSERT_CONST`
-adds one linear wire).
+Those of §5.1 - §5.7 have zero prover cost in the §2.3 accounting
+(`ASSERT_CONST` adds one linear wire). Two expand to gates (§5.8,
+§5.9). The six of §5.10 - §5.15 are the raw-circuit assertions: each
+writes one entry to a constraint side table of the lowered circuit
+(§8.4) and adds no wire. They are the constraints the registry's norm
+and degree-7 bodies and the C opener circuit are built from; with
+them and `NORM_EMBED` every builder of `proof/gf8_circuit.h` has a
+statement.
 
 ### 5.1 ASSERT_ZERO
 
@@ -802,6 +1065,9 @@ ASSERT_ZERO %a
 
 - **Semantics.** Verifier checks `a = 0`.
 - **Lowered form.** `voleith_gf8_assert_zero` (ZERO constraint).
+- **Vector form.** `ASSERT_ZERO %v` with a vector
+  operand (§3.5) checks every element: one ZERO constraint per
+  element, in element order. A zero-length operand adds nothing.
 
 ### 5.2 ASSERT_EQUAL
 
@@ -811,6 +1077,11 @@ ASSERT_EQUAL %a %b
 
 - **Semantics.** Verifier checks `a = b`.
 - **Lowered form.** `voleith_gf8_assert_equal` (EQUAL constraint).
+- **Vector form.** `ASSERT_EQUAL %x %y` with
+  vector operands (§3.5). When either operand is a whole vector or a
+  `++` chain, both MUST have the same length (type error otherwise),
+  and the statement lowers to one EQUAL constraint per element pair,
+  in element order.
 
 ### 5.3 ASSERT_PRODUCT
 
@@ -848,6 +1119,322 @@ ASSERT_CONST %a 0x63
 - **Lowered form.** `ASSERT_ZERO(ADD_CONST(%a, k))`: one fresh
   XOR_CONST wire plus one ZERO constraint.
 
+### 5.6 ASSERT_PRODUCT3
+
+```
+ASSERT_PRODUCT3 %a %b %c %d
+```
+
+- **Semantics.** Verifier checks `a . b . c = d` on four already-
+  defined scalar wires.
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree 2.
+- **Lowered form.** `voleith_gf8_assert_product3` (PRODUCT3
+  constraint; operands `a`, `b`, `c`, `d` in that order).
+- **Parameter sets.** v2 sets only. This is the constraint the norm
+  bodies use, and the reference binding does not carry it on a v3
+  set: prove and verify return an error there for a circuit that
+  holds one (`proof/gf8_proof.c`), as they do for a norm body (§7.3).
+  On a v3 set write the product with two `MUL` gates and an
+  `ASSERT_EQUAL`.
+
+### 5.7 ASSERT_LT
+
+```
+ASSERT_LT %a %b
+ASSERT_LT %a2 ++ %a1 ++ %a0 %b2 ++ %b1 ++ %b0
+```
+
+- **Semantics.** Verifier checks `value(a) < value(b)`. Each operand
+  is a vector of `w` bits read as an unsigned integer, **most
+  significant bit first**: `value(a) = sum over i of a[i] . 2^(w-1-i)`.
+- **Operands.** Two vector operands (§3.5) of the same length `w`,
+  `1 <= w <= MAX_LT_WIDTH`. Every wire of both MUST be typed `bit`
+  (§2.2). The underlying constraint does not force its wires into
+  {0, 1}; this rule is what does. `BIT` (§4.3.4) gives the bits of a
+  byte with the type attached.
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree `w + 1`: a circuit that holds an `ASSERT_LT` of
+  width 2 or more has degree above 2 and is proven with a v3 parameter
+  set (§7.3). `ASSERT_LT_BYTES` (§5.8) is the comparison at degree 2.
+- **Lowered form.** `voleith_gf8_assert_lt(a, b, w)`: one entry of the
+  less-than table (§8.4, section 0x03) holding the `2w` wire ids, `a`
+  then `b`.
+- **Errors.** An operand wire not typed `bit`, a length mismatch and
+  `w = 0` are type errors. `w > MAX_LT_WIDTH` is `ERR_LIMIT`.
+
+### 5.8 ASSERT_LT_BYTES
+
+```
+ASSERT_LT_BYTES %a %b
+```
+
+- **Semantics.** Verifier checks `value(a) < value(b)`. Each operand
+  is a vector of `n` bytes read as an unsigned integer, **byte 0 least
+  significant**: `value(a) = sum over j of a[j] . 256^j`. The byte
+  order is that of the C builder; it is not the bit order of
+  `ASSERT_LT`.
+- **Operands.** Two vector operands (§3.5) of the same length
+  `n >= 1`. Any byte wires.
+- **Cost.** (24n, 24n, 1). QuickSilver degree 2, so it proves on v2
+  and v3 sets.
+- **Lowered form.** Sugar. The gate sequence of
+  `voleith_indexed_merkle_gf8_assert_lt(a, b, n)`
+  (`circuits/indexed_merkle_vt_gf8_circuit.h`):
+
+  ```
+  lt = CONST 0x00
+  eq = CONST 0x01
+  for j = n-1 down to 0, for k = 7 down to 0:
+      x  = LINEAR_MAP [1<<k 0 0 0 0 0 0 0] a[j]     # bit k, as BIT
+      y  = LINEAR_MAP [1<<k 0 0 0 0 0 0 0] b[j]
+      nx = ADD_CONST x 0x01
+      h  = MUL nx y
+      u  = MUL eq h
+      lt = ADD lt u
+      d  = ADD x y
+      e  = ADD_CONST d 0x01
+      eq = MUL eq e
+  t = ADD_CONST lt 0x01
+  ASSERT_ZERO t
+  ```
+
+  That is 2 CONST wires, `72n` gate wires of which `24n` are MUL, one
+  closing XOR_CONST wire and one ZERO constraint: `75 + 72(n-1)` wires
+  and `73 + 72(n-1)` gates.
+- **Errors.** A length mismatch and `n = 0` are type errors.
+
+### 5.9 ASSERT_IN_RANGE
+
+```
+ASSERT_IN_RANGE %value %low %high
+```
+
+- **Semantics.** Verifier checks `low <= value <= high`, both ends
+  included. The three operands are `n`-byte unsigned integers, byte 0
+  least significant, as in §5.8.
+- **Operands.** Three vector operands (§3.5) of the same length
+  `n >= 1`, in the order value, low, high. A bound may be a WITNESS,
+  an INSTANCE or a constant.
+- **Cost.** (48n, 48n, 2). QuickSilver degree 2.
+- **Lowered form.** Sugar. The gate sequence of
+  `voleith_assert_in_range_gf8(value, low, high, n)`
+  (`circuits/range_gf8_circuit.h`). With `LT(x, y)` the §5.8 sequence
+  without its last two lines (the two CONST wires and the `72n` gate
+  wires, ending at `lt`):
+
+  ```
+  r1 = LT(value, low)
+  ASSERT_ZERO r1
+  r2 = LT(high, value)
+  ASSERT_ZERO r2
+  ```
+
+  That is `2 . (2 + 72n)` wires, `144n` gates of which `48n` are MUL,
+  and two ZERO constraints.
+- **Errors.** A length mismatch and `n = 0` are type errors.
+
+### 5.10 ASSERT_D7_SBOX
+
+```
+ASSERT_D7_SBOX %in %out
+```
+
+- **Semantics.** Verifier checks `out[i] = S(in[i])` for every `i`,
+  where `S` is the AES S-box (FIPS 197): the field inverse, with 0
+  mapped to 0, then the affine map.
+- **Operands.** Two vector operands (§3.5) of the same length
+  `n >= 1`. Any byte wires; two scalars are a batch of one.
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree 7, so v3 sets only.
+- **Lowered form.** `voleith_gf8_assert_d7_sbox(in, out, n)`: one
+  entry of the degree-7 S-box table (§8.4, section 0x04).
+- **Errors.** A length mismatch and `n = 0` are type errors.
+
+### 5.11 ASSERT_AES_NORM_ROUNDPAIR
+
+```
+ASSERT_AES_NORM_ROUNDPAIR 0 %state %norm %s_tilde %k0
+```
+
+- **Semantics.** Two AES rounds in the paired-round norm form. With
+  `a = state` the S-box inputs of the first round and `c = norm`, let
+  `u[i] = A(a[i]^16 . c[i])`, `A` being the affine map of the S-box.
+  Verifier checks
+
+  ```
+  s_tilde = ShiftRows(SubBytes(MixColumns(ShiftRows(u)) + k0))
+  ```
+
+  `u[i]` is `S(a[i])` when `c[i] = a[i]^-17`. The entry does not
+  assert that: write `ASSERT_PRODUCT3 %c %a2 %a16 %a` per byte, with
+  `a2` and `a16` the `SQUARE` and fourth `SQUARE` of `a` (§5.6), as
+  the C builder does. `s_tilde` is the state after the second round's
+  SubBytes and ShiftRows; that round's MixColumns and key addition are
+  ordinary gates on `s_tilde`.
+- **Parameters.** One integer literal, `0` or `1`: `1` when the
+  pair's second round is the cipher's final round. It is stored in
+  the table entry and is part of the fingerprint. The relation checked
+  is the same for both values.
+- **Operands.** Four vector operands (§3.5) of 16 bytes each: the
+  state is in the AES byte order (column-major).
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree 2. v2 sets only (§4.6).
+- **Lowered form.**
+  `voleith_gf8_assert_aes_norm_roundpair(state, norm, s_tilde, k0, 16, last)`:
+  one entry of the AES norm table (§8.4, section 0x01).
+- **Errors.** A flag other than `0` or `1` is `ERR_GATE`. An operand
+  whose length is not 16 is a type error.
+
+### 5.12 ASSERT_AES_D7_ROUNDPAIR
+
+```
+ASSERT_AES_D7_ROUNDPAIR %state %s_tilde %k_odd
+```
+
+- **Semantics.** Two AES rounds in the degree-7 form. With `state`
+  the S-box inputs of the first round, verifier checks
+
+  ```
+  s_tilde = ShiftRows(SubBytes(MixColumns(ShiftRows(SubBytes(state))) + k_odd))
+  ```
+
+  as a match between the first round computed forward from `state`
+  and the second computed backward from `s_tilde`. No norm wires are
+  involved.
+- **Operands.** Three vector operands (§3.5) of 16 bytes each.
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree 7, so v3 sets only.
+- **Lowered form.**
+  `voleith_gf8_assert_aes_d7_roundpair(state, s_tilde, k_odd, 16)`:
+  one entry of the AES degree-7 table (§8.4, section 0x05).
+- **Errors.** An operand whose length is not 16 is a type error.
+
+### 5.13 ASSERT_GROSTL_NORM_ROUNDPAIR
+
+```
+ASSERT_GROSTL_NORM_ROUNDPAIR 0 1 [0 1 2 3 4 5 6 7] %state %norm %s_tilde
+```
+
+- **Semantics.** Two rounds of a Grostl permutation in the
+  paired-round norm form: §5.11 with Grostl's linear layer and a
+  public round constant in place of the round key. With `u` as in
+  §5.11, verifier checks
+
+  ```
+  s_tilde = ShiftBytes(SubBytes(MixBytes(ShiftBytes(u)) + RC))
+  ```
+
+  where `RC` is the AddRoundConstant of the permutation `q` at round
+  `round`. `state` is the first round's S-box input, that is, the
+  state with the first round's constant already added (a free
+  `ADD_CONST` per byte). As in §5.11 the per-byte norm relation is
+  written separately with `ASSERT_PRODUCT3`.
+- **Parameters.** In order: `q`, `0` for the P permutation and `1` for
+  Q; `round`, the number of the pair's second round, `0..255`; and the
+  eight ShiftBytes row shifts in square brackets, each `0..255`, taken
+  modulo the column count. Grostl's shifts are `[0 1 2 3 4 5 6 7]` (P)
+  and `[1 3 5 7 0 2 4 6]` (Q) for the 64-byte state, and
+  `[0 1 2 3 4 5 6 11]` (P) and `[1 3 5 11 0 2 4 6]` (Q) for the
+  128-byte state. All ten values are part of the fingerprint.
+- **Operands.** Three vector operands (§3.5) of the same length, 64
+  bytes (8 columns, Grostl-256) or 128 bytes (16 columns,
+  Grostl-512). Byte `r + 8 c` is row `r` of column `c`.
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree 2. v2 sets only (§4.6).
+- **Lowered form.**
+  `voleith_gf8_assert_grostl_norm_roundpair(state, norm, s_tilde, len, len / 8, shift, q, round)`:
+  one entry of the Grostl norm table (§8.4, section 0x02).
+- **Errors.** A `q` other than `0` or `1`, a `round` or a shift above
+  255, and a bracket that does not hold exactly eight integer literals
+  are `ERR_GATE`. A length other than 64 or 128, and operands of
+  unequal length, are type errors. The C builder accepts every
+  multiple of 8 up to 128; the statement accepts Grostl's two states.
+
+### 5.14 ASSERT_GROSTL_D7_ROUNDPAIR
+
+```
+ASSERT_GROSTL_D7_ROUNDPAIR 1 3 [1 3 5 7 0 2 4 6] %state %s_tilde
+```
+
+- **Semantics.** Two rounds of a Grostl permutation in the degree-7
+  form. Verifier checks
+
+  ```
+  s_tilde = ShiftBytes(SubBytes(MixBytes(ShiftBytes(SubBytes(state))) + RC))
+  ```
+
+  with `RC` and `state` as in §5.13.
+- **Parameters.** As §5.13.
+- **Operands.** Two vector operands (§3.5) of the same length, 64 or
+  128 bytes.
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree 7, so v3 sets only.
+- **Lowered form.**
+  `voleith_gf8_assert_grostl_d7_roundpair(state, s_tilde, len, len / 8, shift, q, round)`:
+  one entry of the Grostl degree-7 table (§8.4, section 0x06).
+- **Errors.** As §5.13.
+
+### 5.15 ASSERT_SYNDROME
+
+```
+ASSERT_SYNDROME 3 2 0x0B %i0 ++ %i1 %s
+ASSERT_SYNDROME 3 1 %i0 ++ %i1 %s
+```
+
+- **Semantics.** The syndrome relation `s = H . e^T` of a quasi-cyclic
+  code over GF(2), with the error vector `e` given by the positions of
+  its ones. `H` has `p` rows and `n0 . p` columns: `n0 - 1` circulant
+  `p x p` blocks followed by the identity. Block `b` is given by `p`
+  bits `m_b`, and its entry at row `j`, column `l` is bit
+  `(j - l) mod p` of `m_b`. Each index names one column, `g = b . p + l`.
+  Verifier checks, for every `j` in `0..p-1`,
+
+  ```
+  s[j] = sum over the t indexes g of H[j, g]        (in GF(2))
+  ```
+
+  An index at or above `n0 . p` names no column and adds nothing. The
+  relation does not bound an index and does not make two indexes
+  differ; a circuit that needs either adds `ASSERT_LT` statements, as
+  the C opener circuit does (`circuits/rs_opener_gf8_circuit.c`).
+- **Parameters.** In order: `idx_bits`, the width of one index,
+  `1..MAX_SYNDROME_INDEX_BITS`; `n0 >= 1`; and the matrix, a byte
+  string (§3.3) holding `m_0 .. m_(n0-2)`, each `ceil(p / 8)` bytes,
+  bit `a` of `m_b` being bit `a mod 8` of its byte `a / 8`. The matrix
+  is present iff `n0 >= 2` and its length MUST be
+  `(n0 - 1) . ceil(p / 8)`. Every byte of it is part of the
+  fingerprint as written, the unused high bits of each block's last
+  byte included.
+- **Operands.** Two vector operands (§3.5). The first holds the
+  indexes: `t . idx_bits` wires, index `k` at positions
+  `k . idx_bits ..`, **most significant bit first**; `t >= 1` is its
+  length over `idx_bits`. Every wire of it MUST be typed `bit` (§2.2):
+  the constraint does not force its wires into {0, 1}. The second is
+  `s`, of length `p >= 1`; it needs no `bit` type, since the relation
+  fixes each `s[j]` to 0 or 1. Every wire of `s` MUST be **public**:
+  an INSTANCE wire, a constant, or the output of a gate that costs no
+  witness slot all of whose operands are public. The prover and the
+  verifier take `s` as known values; over a WITNESS wire, or the
+  output of a `MUL`, the relation has no valid proof, so the statement
+  is refused.
+- **Cost.** One assertion. No wire, no nonlinear-mul, no witness slot.
+  QuickSilver degree `idx_bits`: above 2 the circuit is proven with a
+  v3 set (§4.6). Syndrome work `t . 2^idx_bits + ones . p` (§3.7),
+  counted against `MAX_SYNDROME_WORK`: an index wider than the
+  columns need doubles the work with each bit.
+- **Lowered form.**
+  `voleith_gf8_assert_syndrome(idx, s, t, idx_bits, p, n0, M)`: one
+  entry of the syndrome table (§8.4, section 0x07).
+- **Errors.** `idx_bits = 0`, `n0 = 0` and a matrix of the wrong
+  length (one present with `n0 = 1`, or absent with `n0 >= 2`,
+  included) are `ERR_GATE`. `idx_bits > MAX_SYNDROME_INDEX_BITS`,
+  `n0 . p > MAX_SYNDROME_COLUMNS` and a syndrome work of the file
+  above `MAX_SYNDROME_WORK` are `ERR_LIMIT`. An index wire not
+  typed `bit`, an index operand whose length is zero or not a multiple
+  of `idx_bits`, `p = 0`, and a wire of `s` that is not public are
+  type errors.
+
 ---
 
 ## 6. Subcircuits
@@ -872,15 +1459,19 @@ subcircuit user/aes_keystream (%key : byte[16], %nonce : byte[16]) -> (%ks : byt
 - Signature parameter types are wire types only: `byte`, `bit`,
   `byte[N]`, `bit[N]`. Type parameters (the node-hash type a
   Merkle/indexed-Merkle/ring-sig construction is built over) do NOT
-  appear in subcircuit signatures. Under `crypto-v1`, a bracketed
-  type selector anywhere in a call is a parse error. Under
-  `crypto-v2`, a bracketed selector MAY appear between the path and
-  the argument list on the three hash-parametric entries only (§7.7):
-  `stdlib/crypto/merkle/path_secret[grostl_256](...)`. A bracket on
-  any other call (a crypto-v1 kernel, a `user/*` call, or a call
-  under `crypto-v1`) is a parse error. A hash-parametric entry called
-  WITHOUT a bracket is also a parse error. The closed node-hash-type
-  set and the full static rules for the selector are in §7.7.
+  appear in subcircuit signatures. A bracketed selector appears
+  between the path and the argument list on the six hash-parametric
+  entries only (§7.5):
+  `stdlib/crypto/merkle/path_secret[grostl_256_fixed_norm](...)`. A
+  bracket on any other call (a standalone entry of §7.2 or a `user/*`
+  call) is a parse error. A hash-parametric entry called WITHOUT a
+  bracket is also a parse error. The closed node-hash-type set is in
+  §7.4 and the static rules for the selector are in §7.5.
+- A name appears at most once in the parameter list and at most once
+  in the output list; a second appearance is a redefinition (S1). The
+  two lists are checked separately: an output MAY carry the name of a
+  parameter. The body cannot define that name again, so such an
+  output is the argument.
 - Body statements are wire declarations except `INSTANCE` (§3.5),
   gates, assertions, and calls.
 - A subcircuit MAY have zero outputs (assertion-only bodies, e.g.
@@ -892,16 +1483,29 @@ subcircuit user/aes_keystream (%key : byte[16], %nonce : byte[16]) -> (%ks : byt
 ### 6.2 Calls
 
 ```
-stdlib/crypto/aes/encrypt_128(%key, %pt) -> %ct
+stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct
+stdlib/crypto/kdf/ctr_cmac_aes_128_norm[32](%key, %fixed) -> %okm
 user/split_state(%s) -> %lo, %hi
 user/range_check(%x)
 ```
 
+- A registry call may carry a bracket between the path and the
+  argument list. It holds the call's build-time values: a node-hash
+  type (§7.5.1) or a selector list (§6.5). A `user/*` call takes no
+  bracket.
 - Arguments are parenthesized and comma-separated; each argument is
   a scalar operand, a whole vector, or a `++` concatenation chain
   (§3.5). Arguments match the signature positionally; a `++` chain's
   length is the sum of its operands' lengths, a scalar counting as
   `byte[1]`. Length mismatch is a type error.
+- An argument bound to a `bit` or `bit[N]` parameter MUST be
+  `bit`-typed: every operand of the argument is a `bit` wire or a
+  `bit` vector (§2.2). A `byte` argument there is a type error. The
+  body may use the parameter as a `MUX` selector or an `ASSERT_LT`
+  operand, and a `byte` wire bound to it would carry no booleanity
+  constraint. `bit <: byte`, so a `bit` argument is accepted by a
+  `byte` parameter. The registry entries of §7 take `byte` inputs
+  only.
 - The output `wire-list` length MUST equal the definition's output
   count; each output binds one fresh name of the declared output
   type (vector outputs bind one vector name). The output clause is
@@ -916,8 +1520,8 @@ user/range_check(%x)
   registry for the declared `stdlib` version is a parse error. There
   is no fallback to "treat as `user/`", no partial-support handling,
   and no cross-version substitution.
-- Every `stdlib/structural/*` call or definition is a parse error in
-  v1 (the bundled structural set is empty; §7.4).
+- Every `stdlib/structural/*` call or definition is a parse error
+  (the bundled structural set is empty; §7.7).
 - Definitions MUST be in `user/*`.
 
 The first two rules are the hash-pinning enforcement (§2.5): no
@@ -935,159 +1539,470 @@ an implicit region marker in the parser's side-table output (§2.6);
 regions never enter the lowered circuit and never affect the
 fingerprint.
 
+### 6.5 Selectors
+
+A selector is a build-time value of a registry call. It is written in
+the bracket after the entry's name and is not a wire: it carries no
+witness and no instance bytes, and the body the call lowers to is
+built at it. The output length of a key derivation is a selector.
+
+```
+stdlib/crypto/kdf/ctr_cmac_aes_128_norm[32](%key, %fixed) -> %okm
+```
+
+The bracket holds a comma-separated list (Appendix A `sel-list`). A
+selector is one of:
+
+| Form | Written as | Declared with |
+| --- | --- | --- |
+| Integer | an integer literal (§3.3) | the least and the greatest value |
+| Byte string | a byte string, or a byte literal for one byte (§3.3) | the least and the greatest length in bytes |
+| Identifier | a bare identifier | a closed set of names |
+
+The entries of `crypto-v1` declare integers (§7.2) and node-hash
+types (§7.5); none declares a byte string.
+
+Each registry entry declares its selectors: how many, and the form
+and range of each, in order (§7.2, §7.5). At most
+`MAX_SELECTORS` = 2 are declared by one entry. Normative rules:
+
+- A call to an entry that declares selectors MUST carry the bracket,
+  with exactly the declared number of selectors, each of the declared
+  form. A missing bracket, a wrong number, a wrong form, or an
+  identifier that is not in the declared set is `ERR_REGISTRY`.
+- An integer outside the declared range, or a byte string whose
+  length is outside the declared range, is `ERR_LIMIT`.
+- A call to an entry that declares no selector MUST NOT carry a
+  bracket (`ERR_REGISTRY`). A `user/*` call MUST NOT carry one.
+- A token in the bracket that is none of the three forms, an empty
+  bracket, and a trailing comma are syntax errors.
+- Whitespace inside the bracket is permitted around a selector and
+  around a comma.
+
+The selector values are checked before the argument count and the
+argument lengths. Those, the inferred length parameter and the
+instantiation bounds are then checked as for any registry call
+(§7.1); a length in a signature may
+be the value of an integer selector (`out : byte[len]`).
+
+**Identity.** The selector values are part of what the call lowers
+to, so they are in the circuit and in its fingerprint (§8): two calls
+of one entry with different selector values lower to different
+circuits. The body hash of an entry is the fingerprint of its
+standalone body at given selector values and length parameter (§7.1).
+
+**Region name.** The region (§2.6) of a call with a selector list is
+named EXACTLY `<fqn>[<sel>,<sel>]`: the selectors in order, separated
+by one comma, no spaces; an integer in decimal without leading zeros,
+a byte string as `0x` and lowercase hex digits. Two spellings of one
+byte string (upper or lower case digits) are one call: the same
+circuit and the same region name. The parser also records the
+selector values on the region (`parsers/shipshape.h`).
+
+The six hash-parametric entries (§7.5) declare one selector, an
+identifier, which is the node-hash type; §7.5.1 has their rules.
+
 ---
 
 ## 7. Standard library: the crypto-v1 registry
 
+This section defines the `crypto-v1` registry of format major 2: 19
+standalone entries (§7.2), 16 node-hash types (§7.4) and 6
+hash-parametric entries (§7.5). Everything here has introduced
+version 1.
+
 ### 7.1 Registry model
 
-Tier 2a entries come in two kinds:
+Tier 2a entries come in three kinds:
 
 - **FIXED.** Constant signature, single frozen body hash.
-- **PARAMETRIC.** Takes one or more compile-time integer parameters
-  (message length, output length). The body is the deterministic
-  output of the bundled generator for the given parameter values;
-  the body hash is a function of `(name, params)`, computed
-  identically by any conformant implementation.
+- **PARAMETRIC.** Takes one compile-time integer parameter (a message
+  length). The body is the deterministic output of the bundled
+  generator for the given parameter value; the body hash is a function
+  of `(name, param)`, computed identically by any conformant
+  implementation.
+- **HASH-PARAMETRIC.** Takes a node-hash TYPE, supplied by a bracket
+  selector at the call site, and up to three integer parameters
+  (§7.5). The body hash is a function of `(name, type, params)`.
 
-In v1, integer parameters are supplied only by inference from the
-lengths of vector arguments at the call site (a `msg : byte[n]`
-parameter takes `n` from the actual argument's length). Every
-crypto-v1 integer parameter is inferable this way; the designed
-`kdf/*` entries, whose output-length parameter is not, are deferred
-to crypto-v2 (§7.5). Parameter values are bounded by
-`MAX_VECTOR_LEN` and derived block counts by
+A FIXED or PARAMETRIC entry may also declare selectors (§6.5). Its
+body is then built at the selector values too, and its body hash is a
+function of `(name, selectors, param)`.
+
+A length parameter is supplied only by inference from the lengths of
+vector arguments at the call site (a `msg : byte[n]` parameter takes
+`n` from the actual argument's length); a value that no argument
+length gives is a selector. Parameter values are bounded
+by `MAX_VECTOR_LEN` and derived block counts by
 `MAX_BLOCKS_PER_OPCODE`, checked during instantiation before any
 gates are emitted.
 
-The normative body of every entry is the gate sequence emitted by
-the corresponding hand-written `circuits/*_gf8_circuit.c` builder.
+**Bodies and interoperability.** The normative body of every entry is
+the gate sequence emitted by the C builder named in §7.2 and §7.5. A
+file that consists of one call to an entry, with the entry's inputs
+declared as `WITNESS` vectors in signature order, lowers to the
+circuit that builder produces on the same inputs, with the same
+fingerprint (§8.5). Nothing beyond that is
+promised for a circuit a file composes itself: a file that builds a
+construction out of several calls (for example a Merkle path out of
+`node_hash/leaf` and `node_hash/inode`, §9.3) defines its own circuit,
+and its fingerprint is not that of any C builder.
+
 The freeze and CI process is:
 
 1. The registry freeze tool (`tools/shipshape_registry_freeze`)
-   builds every FIXED body and a parameter grid of every PARAMETRIC
-   body via the C builders, serializes each under the §8.4 rules, and
-   emits the frozen table (FQN, kind, signature, parameter bounds,
-   body hash(es)) as generated C source, checked in and human-reviewed
-   at each version cut.
-2. CI re-derives the table on every commit touching `circuits/` or
-   the parser and compares it byte-for-byte; divergence is a
-   release-blocker (§6.3, Tier 2a non-malleability).
-3. Any change to a registered body is a new entry in `crypto-v(N+1)`,
-   never an in-place edit. Files pinned to `crypto-v1` parse against
-   the v1 table forever.
+   builds every FIXED body, a parameter grid of every PARAMETRIC
+   body, a `(selectors, param)` grid of every body with selectors,
+   and a `(type, params)` grid over all 16 node-hash types for
+   every HASH-PARAMETRIC body via the C builders, fingerprints each
+   (§8), and emits the frozen table (FQN, kind, signature, parameter
+   bounds, selector declarations and the selector values of each
+   row, leaf rule, body hashes) as generated C source
+   (`parsers/shipshape_registry_table.c`), checked in and
+   human-reviewed at each version cut.
+2. CI re-derives the table and compares it with the committed one;
+   divergence is a release-blocker (§6.3, Tier 2a non-malleability).
+3. Any change to a registered body is a new entry in a later stdlib
+   version, never an in-place edit (§1.4, §1.5).
 4. The PARAMETRIC CI grid covers at minimum the smallest legal
    instantiation, one mid-size, one at each block boundary (e.g. CMAC
    at 16 and 17 bytes), and the published test-vector sizes (RFC 4493
    Examples 1-4, NIST CAVS 14.4 lengths).
 
-### 7.2 Entry table
+Off-grid parameter and selector values parse, prove, and verify
+normally; the grid is change-detection sampling only.
 
-All names abbreviate `stdlib/crypto/...`. Costs are in `invs` (each
-`INV`: 1 witness slot, 2 product assertions, 0 nonlinear-muls). No
-entry contains any `MUL` or `MUX`, so each entry's nonlinear-mul
-count is 0 and its witness-slot count equals its `invs`.
+### 7.2 Standalone entries
 
-| FQN | Kind | Signature | Cost (invs) |
-| --- | --- | --- | --- |
-| `aes/sbox` | FIXED | `(in : byte) -> (out : byte)` | 1 |
-| `aes/keyschedule_128` | FIXED | `(key : byte[16]) -> (rk : byte[176])` | 40 |
-| `aes/encrypt_rounds_128` | FIXED | `(rk : byte[176], pt : byte[16]) -> (ct : byte[16])` | 160 |
-| `aes/encrypt_128` | FIXED | `(key : byte[16], pt : byte[16]) -> (ct : byte[16])` | 200 |
-| `aes/keyschedule_256` | FIXED | `(key : byte[32]) -> (rk : byte[240])` | 52 |
-| `aes/encrypt_rounds_256` | FIXED | `(rk : byte[240], pt : byte[16]) -> (ct : byte[16])` | 224 |
-| `aes/encrypt_256` | FIXED | `(key : byte[32], pt : byte[16]) -> (ct : byte[16])` | 276 |
-| `cmac/aes_128` | PARAMETRIC `n >= 0` | `(key : byte[16], msg : byte[n]) -> (tag : byte[16])` | `200 * n_aes` |
-| `cmac/aes_256` | PARAMETRIC `n >= 0` | `(key : byte[32], msg : byte[n]) -> (tag : byte[16])` | `276 * n_aes` |
-| `grostl/hash_256` | PARAMETRIC `n >= 0` | `(msg : byte[n]) -> (out : byte[32])` | `1280 * b + 640`, `b = ceil((n + 9) / 64)` |
-| `grostl/hash_256_t27` | PARAMETRIC `n >= 0` | `(msg : byte[n]) -> (out : byte[27])` | same as `hash_256` |
-| `grostl/hash_512` | PARAMETRIC `n >= 0` | `(msg : byte[n]) -> (out : byte[64])` | `3584 * b + 1792`, `b = ceil((n + 9) / 128)` |
-| `grostl/hash_512_t59` | PARAMETRIC `n >= 0` | `(msg : byte[n]) -> (out : byte[59])` | same as `hash_512` |
+All names abbreviate `stdlib/crypto/...`. Twenty-three entries: three
+helper gadgets, eight cipher or hash functions each in a norm and
+a degree-7 (d7) form, and two functions with a selector, each in the
+two forms.
 
-Thirteen entries. `n_aes` for the CMAC entries is
-`aes_cmac_gf8_n_aes_calls(n)`. (The two `kdf/*` entries originally
-designed for this table are deferred to crypto-v2; §7.5. The
-`hirose/aes256_iter` entry was also deferred to crypto-v2 on
-2026-06-11; §7.6.)
+**Helper gadgets.** These use the 8-bit S-box gadget (one `INV` per
+S-box). The AES key schedule inside every `aes/*` and `cmac/*` entry
+below is this same key schedule.
+
+| FQN | Kind | Signature | Witness slots | C builder |
+| --- | --- | --- | --- | --- |
+| `aes/sbox` | FIXED | `(in : byte) -> (out : byte)` | 1 | `voleith_aes_gf8_sbox` |
+| `aes/keyschedule_128` | FIXED | `(key : byte[16]) -> (rk : byte[176])` | 40 | `voleith_aes128_gf8_expand_key` |
+| `aes/keyschedule_256` | FIXED | `(key : byte[32]) -> (rk : byte[240])` | 52 | `voleith_aes256_gf8_expand_key` |
+
+**Norm and d7 entries.** Each row is two entries: the name with the
+suffix `_norm` and the name with the suffix `_d7`. Both compute the
+same function with the same signature; they differ in the S-box
+arithmetization, hence in the witness they commit, in the circuit
+they lower to and in the body hash.
+
+- `_norm`: the FAEST paired-round "norm" S-box arithmetization.
+- `_d7`: the FAEST v3 degree-7 S-box arithmetization. The AES d7
+  bodies use meet-in-the-middle round matching (the state is committed
+  on every second round).
+
+| Name (add `_norm` or `_d7`) | Kind | Signature | Witness slots, norm | Witness slots, d7 |
+| --- | --- | --- | --- | --- |
+| `aes/encrypt_rounds_128` | FIXED | `(rk : byte[176], pt : byte[16]) -> (ct : byte[16])` | 120 | 80 |
+| `aes/encrypt_128` | FIXED | `(key : byte[16], pt : byte[16]) -> (ct : byte[16])` | 160 | 120 |
+| `aes/encrypt_rounds_256` | FIXED | `(rk : byte[240], pt : byte[16]) -> (ct : byte[16])` | 168 | 112 |
+| `aes/encrypt_256` | FIXED | `(key : byte[32], pt : byte[16]) -> (ct : byte[16])` | 220 | 164 |
+| `cmac/aes_128` | PARAMETRIC `n >= 0` | `(key : byte[16], msg : byte[n]) -> (tag : byte[16])` | `160 * n_aes` | `120 * n_aes` |
+| `cmac/aes_256` | PARAMETRIC `n >= 0` | `(key : byte[32], msg : byte[n]) -> (tag : byte[16])` | `220 * n_aes` | `164 * n_aes` |
+| `grostl/hash_256` | PARAMETRIC `n >= 0` | `(msg : byte[n]) -> (out : byte[32])` | `960 * b + 480` | `640 * b + 320` |
+| `grostl/hash_512` | PARAMETRIC `n >= 0` | `(msg : byte[n]) -> (out : byte[64])` | `2688 * b + 1344` | `1792 * b + 896` |
+
+"Witness slots" is the number of witness wires the body adds at the
+call site (§2.4); the entry's inputs are not counted. No standalone
+body contains a `MUL` or a `MUX` (nonlinear-mul count 0).
+
+The numbers are measured on the C builders (2026-12-17). The FIXED
+values are exact. The PARAMETRIC formulas reproduce every measured
+point: `n_aes = voleith_aes_cmac_norm_gf8_n_aes_calls(n)`, measured at
+`n` = 0, 16, 17, 40, 64 (`n_aes` = 2, 2, 3, 4, 5); for `grostl/hash_256`
+`b = ceil((n + 9) / 64)`, measured at `n` = 0, 55, 56, 119, 120
+(`b` = 1, 1, 2, 2, 3); for `grostl/hash_512` `b = ceil((n + 9) / 128)`,
+measured at `n` = 0, 119, 120, 247, 248 (`b` = 1, 1, 2, 2, 3).
+
+C builders:
+
+| Name | `_norm` builder | `_d7` builder |
+| --- | --- | --- |
+| `aes/encrypt_rounds_128` | `voleith_aes128_norm_gf8_encrypt_rk` | `voleith_aes128_d7_gf8_encrypt_rk` |
+| `aes/encrypt_128` | `voleith_aes128_norm_gf8_circuit` | `voleith_aes128_d7_gf8_circuit` |
+| `aes/encrypt_rounds_256` | `voleith_aes256_norm_gf8_encrypt_rk` | `voleith_aes256_d7_gf8_encrypt_rk` |
+| `aes/encrypt_256` | `voleith_aes256_norm_gf8_circuit` | `voleith_aes256_d7_gf8_circuit` |
+| `cmac/aes_128`, `cmac/aes_256` | `voleith_aes_cmac_norm_gf8_circuit` | `voleith_aes_cmac_d7_gf8_circuit` |
+| `grostl/hash_256` | `voleith_grostl256_norm_gf8_circuit` | `voleith_grostl256_d7_gf8_circuit` |
+| `grostl/hash_512` | `voleith_grostl512_norm_gf8_circuit` | `voleith_grostl512_d7_gf8_circuit` |
+
+There is no `aes/sbox_norm`, `aes/sbox_d7`, `aes/keyschedule_*_norm`
+or `aes/keyschedule_*_d7`: neither arithmetization has a standalone
+single-S-box body, and the key schedule is the helper gadget above in
+both.
+
+**Entries with a selector (§6.5).** Each row is again two entries,
+`_norm` and `_d7`.
+
+| Name (add `_norm` or `_d7`) | Kind | Selector | Signature | Witness slots, norm | Witness slots, d7 |
+| --- | --- | --- | --- | --- | --- |
+| `kdf/ctr_cmac_aes_128` | PARAMETRIC `0 <= n <= 1020` | `len`: integer, 1 .. 1,048,576 | `(key : byte[16], fixed : byte[n]) -> (out : byte[len])` | `160 * n_aes` | `120 * n_aes` |
+| `kdf/ctr_cmac_aes_256` | PARAMETRIC `0 <= n <= 1020` | `len`: integer, 1 .. 1,048,576 | `(key : byte[32], fixed : byte[n]) -> (out : byte[len])` | `220 * n_aes` | `164 * n_aes` |
+
+- **`kdf/ctr_cmac_aes_*`** is the KDF in Counter Mode of NIST SP
+  800-108r1 (its Section 4.1) with AES-CMAC as the PRF and a 32-bit
+  big-endian counter: `out` is the first `len` bytes of
+  `K(1) || K(2) || ...`, `K(i) = CMAC(key, [i]_32be || fixed)`. `fixed`
+  is the whole FixedInputData; the entry adds nothing to it, so a
+  label, a separator, a context or an encoded length are the caller's
+  to put there. `n_aes = ceil(len / 16) * c`, where `c` is the AES
+  call count of one CMAC over `4 + n` bytes (the `n_aes` of
+  `cmac/aes_*` at message length `4 + n`). The bound on `n` is the
+  C builder's. `len` is also bounded by `MAX_BLOCKS_PER_OPCODE` on
+  `n_aes` and by the wire budget (`ERR_LIMIT`).
+
+The witness-slot formulas reproduce the points measured on the C
+builders (2026-12-20): `(n, len)` = (0, 16), (12, 16), (13, 16),
+(12, 17), (12, 32), (60, 40), where `n_aes` = 2, 2, 3, 4, 4, 15. Those
+six points are the freeze grid of each KDF entry.
+
+| Name | `_norm` builder | `_d7` builder |
+| --- | --- | --- |
+| `kdf/ctr_cmac_aes_128`, `kdf/ctr_cmac_aes_256` | `voleith_kdf_ctr_cmac_norm_gf8_circuit` | `voleith_kdf_ctr_cmac_d7_gf8_circuit` |
+
 
 ### 7.3 Usage notes for circuit authors
 
-- **Hoist the AES key schedule.** `encrypt_128` / `encrypt_256` are
+- **Norm or d7: the parameter set decides.** The norm bodies and the
+  helper gadgets have QuickSilver degree 2 and are proven with a v2
+  parameter set. The d7 bodies have QuickSilver degree 7; a v2
+  parameter set proves degree 2 only (`proof/gf8_circuit.h`), so a
+  circuit that contains a d7 body is proven with a v3 parameter set.
+  The node-hash types of §7.4 split the same way: the leaf and inode
+  circuits of every `_norm` type measure degree 2, those of every
+  `_d7` type degree 7.
+- **Hoist the AES key schedule.** `encrypt_128_*` / `encrypt_256_*` are
   convenience forms that re-run the key schedule on every call. Any
   circuit encrypting more than once under the same key SHOULD call
-  `keyschedule_*` once and `encrypt_rounds_*` per block. This is the
-  reason the split exists: a double-block-length compression like
-  Hirose (deferred to crypto-v2, §7.6) runs two encryptions per
-  iteration under one shared schedule for 52 + 2 x 224 = 500 invs,
-  versus 2 x 276 = 552 monolithic.
-- **The v1 CMAC bodies are monolithic.** They re-derive the AES key
-  schedule and CMAC subkeys per call, exactly as the shipped C
-  builders do. The granular subkey/chain split, the hoisted KDF,
-  and the `kdf/*` entries themselves land in crypto-v2 (§7.5).
-- **Truncated Grøstl variants are free.** `hash_256_t27` and
-  `hash_512_t59` have identical gate sequences to their parents;
-  only the output signature narrows (first 27 of 32, first 59 of 64
-  output wires). T27 exists for single-compression Merkle inodes:
-  with 27-byte nodes, an inode input of 1 + 2 x 27 = 55 bytes fits
-  one Grøstl block.
-- **Domain separation is the caller's job.** Tier 2a hashes are raw;
-  prefix domain bytes yourself (e.g. `%dom ++ %L ++ %R`), as the
-  Merkle examples do.
+  `keyschedule_*` once and `encrypt_rounds_*` per block.
+- **The CMAC bodies are monolithic.** They re-derive the AES key
+  schedule and CMAC subkeys per call, exactly as the C builders do.
+- **Domain separation is the caller's job** for the standalone hashes:
+  `grostl/hash_*` is the raw hash. The node hashes of §7.4 carry their
+  own leaf/inode separation.
 - **`cmac/*` admits `n = 0`** (RFC 4493 Example 1); pass a declared
   `byte[0]` vector.
 
-### 7.4 Structural stdlib: empty in v1; crypto extensions in v2
+### 7.4 Node-hash types
 
-The bundled `stdlib/structural/*` set in Shipshape v1 is empty. This
-is forced, not merely chosen: the designed structural entries
-(Merkle path, indexed-Merkle non-membership, comparators) all take a
-typed `<hash>` parameter, and the v1 parameter-type set is empty
-(§6.1, no bracketed selector under `crypto-v1`), so none of those
-signatures is expressible in v1. Under `crypto-v1`, applications
-write structural compositions as `user/*` subcircuits; the project
-ships them as example Shipshape text, not bundled registry content.
-A v1 public-direction Merkle path is generated circuit text with the
-directions statically resolved, exactly as the C builders do today;
-secret-direction paths mux per node byte with a `bit`-typed selector
-(§4.4, §9.3).
+The node-hash type is a compile-time TYPE supplied by the bracket
+selector of a hash-parametric call (§7.5), not a wire. The closed set
+has 16 names: eight node hashes, each as `_norm` and `_d7`. The type
+id of a `_norm` type is even and that of its `_d7` twin is the next
+odd number.
 
-crypto-v2 resolution (decided 2026-06-13, implemented in phase 1).
-The structural constructions are NOT left to `user/*` hand-wiring:
-that puts the security-critical glue (domain separation, DM wrap,
-leaf chain, `assert_lt`, direction booleanity) in the untrusted
-author's hands, the exact failure mode hash-pinning exists to prevent
-(§2.5). Under `stdlib crypto-v2`, three hash-parametric constructions
-are registered as Tier 2a hash-pinned "crypto extensions" and are
-fully normative: `stdlib/crypto/merkle/path_secret`,
-`stdlib/crypto/indexed_merkle/nonmember_secret`, and
-`stdlib/crypto/ring_sig/v1`. These are the secret-direction variants
-(direction bits are witness); public-direction variants are deferred
-to crypto-v2 phase 2. The full entry table, type set, bracket rules,
-cost model, region names, body-hash CI model, and phase-2 deferred
-items are in §7.7. The `stdlib/structural/*` namespace remains empty
-in both v1 and v2; every call there is a parse error.
+| Type name (add `_norm` or `_d7`) | Type id, norm / d7 | Node bytes | Fixed leaf bytes | Leaf capacity bytes |
+| --- | --- | --- | --- | --- |
+| `aes_dm` | 0 / 1 | 16 | none (variable) | none |
+| `hirose` | 2 / 3 | 32 | none (variable) | none |
+| `hirose_fixed_32` | 4 / 5 | 32 | 32 | 32 |
+| `hirose_fixed_96` | 6 / 7 | 32 | 32 | 96 |
+| `grostl_256_fixed` | 8 / 9 | 32 | 32 | 64 |
+| `grostl_512_fixed` | 10 / 11 | 64 | 64 | 128 |
+| `grostl_256_fixed_128` | 12 / 13 | 32 | 32 | 128 |
+| `grostl_512_fixed_256` | 14 / 15 | 64 | 64 | 256 |
 
-### 7.5 KDF-CTR-CMAC: deferred to crypto-v2 phase 2 (decided 2026-06-11)
+The columns are the fields of the C descriptor
+(`voleith_node_hash_vt` in `circuits/node_hash_vt.h`): `node_bytes`,
+`fixed_leaf_bytes`, `leaf_block_bytes`. For every type with a fixed
+leaf width, that width equals the node width. A "variable" type hashes
+leaf data of any length within the entry's bounds.
 
-crypto-v1 and crypto-v2 phase 1 register no `kdf/*` entries.
-Revision r1 of this section recorded the underlying open issue: the
-designed entries' output-length parameter `L` appears only in the
-output signature (`out : byte[L]`), and neither v1 nor v2 phase 1
-has surface syntax that can supply it. Call arguments are wires
-(Appendix A `arg`), output bindings carry no type annotation (§3.5),
-and inference reaches only input vector lengths (§7.1). Rather than
-add syntax, the entries are deferred to crypto-v2 phase 2, which
-plans both pieces they need: the immediate-constant parameter syntax
-and the hoisted subkey/chain CMAC forms the granular KDF builds on.
-(Note: crypto-v2 phase 1 -- the secret-direction constructions of
-§7.7 -- has shipped; `kdf/*` is a phase-2 item only.) Parsers reject
-`kdf/*` calls as unknown registry names, exactly like any other
-unregistered `stdlib/crypto/*` name (§6.3).
+Each type names one C descriptor declared in
+`circuits/node_hash_vt.h` (for example `hirose_fixed_32_norm` is
+`voleith_node_hash_hirose_fixed32_norm`); the leaf and inode bodies of
+a type are that descriptor's leaf and inode circuits.
 
-Nothing is lost in v1 but convenience. SP 800-108 KDF-CTR is
-hand-expressible from the `cmac/*` entries because the counter is a
-compile-time constant: each iteration is one CMAC call over
-`[i]_32be ++ fixed`, with the counter bytes as `CONST` wires:
+The set is closed under `crypto-v1`. An unknown type name in a bracket
+selector is `ERR_REGISTRY`, as is a type whose introduced stdlib
+version exceeds the file's declared version.
+
+### 7.5 Hash-parametric entries
+
+Six entries take a node-hash type. They are hash-pinned (Tier 2a) for
+the reason given in §2.5: the security-critical glue (leaf/inode
+domain separation, the non-membership comparator, direction-bit
+booleanity) lives inside the bundled body, not in the caller's
+`user/*` code.
+
+#### 7.5.1 Bracket-selector syntax and rules
+
+A hash-parametric call carries exactly one bracket selector between
+the path and the argument list:
+
+```
+stdlib/crypto/merkle/path_secret[grostl_256_fixed_norm](%leaf, %sib, %dirs) -> %root
+```
+
+Normative rules:
+
+- The bracket selector is REQUIRED on every call to a hash-parametric
+  entry. A hash-parametric entry called without a bracket is a parse
+  error.
+- A type name in a bracket is PERMITTED ONLY on the six entries of
+  §7.5.2. The standalone entries that take a bracket take a selector
+  list of integers and byte strings (§6.5, §7.2); an identifier there
+  is a parse error. A bracket on a standalone entry that declares no
+  selector, or on a `user/*` call, is a parse error.
+- The selector contains exactly one type name from the closed set
+  (§7.4): none of the six entries declares a second selector, so a
+  comma-separated list is a parse error (`ERR_REGISTRY`).
+- The type name is a bare identifier. Leading and trailing whitespace
+  inside the brackets is permitted. The type name is case-sensitive.
+- An unknown type name is a parse error (`ERR_REGISTRY`).
+
+#### 7.5.2 Entry table
+
+In all signatures `node` is the selected type's node-byte width
+(§7.4). `depth` is `len(dirs)`. `L` (leaf-data width), `tb`
+(target/low/hi field width), `ib` (index field width) and `skb`
+(secret-key width) are length parameters inferred from the
+corresponding argument vectors at the call site (§7.1). Every entry is
+available with every one of the 16 types.
+
+| FQN (abbreviated `stdlib/crypto/...`) | Parameters | Signature | Leaf rule (§7.5.3) |
+| --- | --- | --- | --- |
+| `merkle/path_secret[H]` | `depth >= 1`, `L >= 0` | `(leaf : byte[L], siblings : byte[depth*node], dirs : byte[depth]) -> (root : byte[node])` | capacity on `L` |
+| `indexed_merkle/nonmember_secret[H]` | `tb >= 1`, `ib >= 1`, `depth >= 1` | `(target : byte[tb], low : byte[tb], hi : byte[tb], nidx : byte[ib], siblings : byte[depth*node], dirs : byte[depth], root : byte[node])` (assertion-only, no outputs) | indexed record on `2*tb + ib` |
+| `ring_sig/v1[H]` | `skb >= 0`, `depth >= 1` | `(sk : byte[skb], dirs : byte[depth], siblings : byte[depth*node], root : byte[node])` (assertion-only, no outputs) | exact on `skb` |
+| `node_hash/leaf[H]` | `L >= 0` | `(data : byte[L]) -> (node : byte[node])` | capacity on `L` |
+| `node_hash/inode[H]` | none | `(left : byte[node], right : byte[node]) -> (node : byte[node])` | none |
+| `merkle/path_from_leaf[H]` | `depth >= 1` | `(leaf_node : byte[node], siblings : byte[depth*node], dirs : byte[depth]) -> (root : byte[node])` | none |
+
+`depth` is at most 2^16; `L` and `skb` are at most `MAX_VECTOR_LEN`.
+
+Bodies:
+
+| Entry | Body |
+| --- | --- |
+| `merkle/path_secret` | `voleith_merkle_vt_gf8_path_circuit_secret_dir`: leaf hash of `leaf`, then `depth` inode levels |
+| `indexed_merkle/nonmember_secret` | `voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir`, then `node` equality assertions between the computed root and `root` |
+| `ring_sig/v1` | the type's leaf circuit on `sk`, then `voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir`, then `node` equality assertions between the computed root and `root` |
+| `node_hash/leaf` | the type's leaf circuit |
+| `node_hash/inode` | the type's inode circuit |
+| `merkle/path_from_leaf` | `voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir`: `depth` inode levels starting from `leaf_node`, which is not hashed |
+
+Notes:
+
+- **Directions.** `dirs[k]` is the direction at level `k`, level 0
+  being the leaf level: 0 means the accumulated hash is the left
+  child, 1 the right child; for leaf index `j`, `dirs[k]` is bit `k`
+  of `j`. In `merkle/path_secret`, `merkle/path_from_leaf`,
+  `indexed_merkle/nonmember_secret` and `ring_sig/v1` the directions
+  are secret: each is selected with a mux per node byte, and the body
+  constrains every direction wire to {0, 1}. The caller adds no
+  booleanity constraint.
+- **Public directions.** There is no entry with public directions. A
+  path whose position is public is composed from `node_hash/leaf` and
+  `node_hash/inode`, with the order of the two `inode` arguments
+  written out per level (§9.3).
+- **`siblings`** MUST have length `depth * node`; a mismatch is a type
+  error. `siblings[k*node .. (k+1)*node - 1]` is the sibling at level
+  `k`.
+- **Assertion-only entries.** The call site of
+  `indexed_merkle/nonmember_secret` and of `ring_sig/v1` MUST omit the
+  `-> (...)` clause (§6.1). `root` is an argument (an `INSTANCE` or
+  `CONST` vector at the call site for a public root).
+- **`indexed_merkle/nonmember_secret`.** `low` and `hi` are the value
+  and the next value of the adjacent leaf record, `nidx` its next
+  index; the leaf record hashed is `low ++ hi ++ nidx`. The body
+  asserts `low < target` and `target < hi` as `tb`-byte values (byte 0
+  is the least significant byte) and the path from that record to
+  `root`.
+- **`ring_sig/v1`.** The one-way function applied to `sk` and the tree
+  hash are the same type `H`.
+
+#### 7.5.3 Leaf rule
+
+Each hash-parametric entry carries one leaf rule, a field of its
+frozen registry row. The rule is checked at the call site after the
+type resolves; a violation is `ERR_TYPE`.
+
+| Rule | Quantity `q` | Variable type | Type with a fixed leaf width |
+| --- | --- | --- | --- |
+| none | (no leaf data) | accepted | accepted |
+| capacity | `L` | any `L` | `L <=` leaf capacity |
+| indexed record | `2*tb + ib` | any | `2*tb + ib <=` leaf capacity |
+| exact | `skb` | any `skb` | `skb ==` fixed leaf width |
+
+Leaf capacity and fixed leaf width are the columns of §7.4. The
+capacity rule is what the C node-hash builders accept: a fixed-input
+node hash takes leaf data of any length from 0 up to its
+`leaf_block_bytes` (`circuits/node_hash_vt.h`).
+
+Examples: `merkle/path_secret[hirose_fixed_96_norm]` accepts `L` from
+0 to 96 and rejects 97; `ring_sig/v1[hirose_fixed_32_norm]` accepts
+`skb = 32` only; `indexed_merkle/nonmember_secret[hirose_fixed_32_norm]`
+accepts `tb = 12, ib = 8` (a 32-byte record) and rejects
+`tb = 13, ib = 8` (34 bytes).
+
+#### 7.5.4 Region names
+
+Each call site records an implicit region (§2.6) named EXACTLY:
+
+```
+stdlib/crypto/<name>[<type>]
+```
+
+For example: `stdlib/crypto/merkle/path_secret[grostl_256_fixed_norm]`.
+This string is the Tier 2a witness-backend dispatch name (§2.5, §2.6).
+The dispatch key is the full bracketed form; dispatch on the
+unbracketed path alone is insufficient and MUST NOT be used.
+
+#### 7.5.5 Identity and body hash
+
+Each `(entry, node-hash type, integer params)` triple has a
+deterministic body: the output of the C builder of §7.5.2 driven by
+the selected type's `voleith_node_hash_vt`. Its body hash is the
+fingerprint (§8) of the standalone circuit that declares the entry's
+inputs in signature order and inlines the body once. The freeze tool
+samples a grid over all 16 types for each entry (§7.1).
+
+#### 7.5.6 Cost
+
+Unlike the standalone entries, the path entries contain nonlinear
+gates: the per-node-byte direction muxes, and in
+`indexed_merkle/nonmember_secret` the comparator. The cost of a call
+is deterministic in `(type, params)` and dominated by the inlined
+node-hash calls: one leaf hash plus `depth` inode hashes for
+`merkle/path_secret`, `ring_sig/v1` and
+`indexed_merkle/nonmember_secret`, `depth` inode hashes for
+`merkle/path_from_leaf`, one hash for `node_hash/leaf` and
+`node_hash/inode`.
+
+Witness slots of one `node_hash/inode[H]` call, measured on the C
+inode circuits (2026-12-17):
+
+| Type (add `_norm` or `_d7`) | Witness slots, norm | Witness slots, d7 |
+| --- | --- | --- |
+| `aes_dm` | 160 | 120 |
+| `hirose`, `hirose_fixed_32`, `hirose_fixed_96` | 776 | 552 |
+| `grostl_256_fixed`, `grostl_256_fixed_128` | 1440 | 960 |
+| `grostl_512_fixed`, `grostl_512_fixed_256` | 4032 | 2688 |
+
+This document tabulates no other per-call numbers; the count for a
+given call is that of the lowered circuit
+(`voleith_gf8_circuit_witness_count`, `voleith_gf8_circuit_mul_count`).
+
+### 7.6 Hand composition: KDF-CTR-CMAC
+
+The `kdf/ctr_cmac_aes_*` entries of §7.2 take the output length as a
+selector (§6.5): it appears only in the output signature
+(`out : byte[len]`), and no argument length can supply it.
+
+SP 800-108 KDF-CTR is also hand-expressible from the `cmac/*` entries
+because the counter is a compile-time constant: each iteration is one
+CMAC call over `[i]_32be ++ fixed`, with the counter bytes as `CONST`
+wires:
 
 ```
 # K(1) = CMAC(key, [1]_32be || fixed); repeat per 16-byte block,
@@ -1097,361 +2012,109 @@ CONST 0x00 -> %c0
 CONST 0x00 -> %c1
 CONST 0x00 -> %c2
 CONST 0x01 -> %c3
-stdlib/crypto/cmac/aes_128(%key, %c0 ++ %c1 ++ %c2 ++ %c3 ++ %fixed) -> %k1
+stdlib/crypto/cmac/aes_128_norm(%key, %c0 ++ %c1 ++ %c2 ++ %c3 ++ %fixed) -> %k1
 ```
 
-The cost is identical to the deferred monolithic entries: the v1
-CMAC bodies re-derive the key schedule and subkeys per call (§7.3),
-which is exactly what the monolithic KDF builders do. Two
-consequences to be aware of: there is no KDF-level region, so
-witness-backend dispatch and certified-primitive attestation
-operate at CMAC granularity in v1; and the hand-composed KDF is a
-caller-level pattern with no KDF-level hash-pinning, while each
-embedded `cmac/*` call remains hash-pinned.
+Two consequences of writing it by hand: there is no KDF-level region,
+so witness-backend dispatch operates at CMAC granularity; and the
+hand-composed KDF is a caller-level pattern with no KDF-level
+hash-pinning (§7.1), while each embedded `cmac/*` call remains
+hash-pinned. This document does not state that the hand-composed
+file and the entry lower to one circuit.
 
-### 7.6 Hirose: deferred to crypto-v2 phase 2 (decided 2026-06-11)
+### 7.7 Not in the registry
 
-crypto-v1 and crypto-v2 phase 1 register no `hirose/*` kernel entry.
-Revision r3 of this section listed a single FIXED `hirose/aes256_iter`
-(one Hirose compression iteration). It is deferred for the same
-structural reason as `kdf/*`: its only consumer is node hashing for a
-Hirose Merkle tree, and the C node-hash builders domain-separate leaf
-from inode with a per-role 128-bit constant `c`
-(`circuits/node_hash_hirose_gf8.c`: `-L` for leaf, `-N` for inode).
-`c` is applied as a circuit constant (`ADD_CONST`), not a wire, and
-is not part of the iteration's `(G, H, M)` signature; v1 and v2
-phase 1 have no call-site syntax to supply it (the same
-immediate-constant gap that defers `kdf/*`, §7.5). A single baked
-`c` would force leaf and inode to share a constant, so a
-Shipshape-authored Hirose Merkle would neither match the C
-`merkle_hirose_*` circuits byte-for-byte nor preserve their leaf/inode
-type-confusion separation.
+- **`stdlib/structural/*`** is empty. Every call or definition there
+  is a parse error (§6.3).
+- **A standalone Hirose compression entry.** The Hirose node hashes
+  are reachable through the types of §7.4 (`node_hash/leaf[hirose_norm]`,
+  `node_hash/inode[hirose_norm]`, and so on). There is no entry for
+  one isolated Hirose compression call. The reason recorded in the
+  major 1 text (its §7.6) is that the node-hash builders separate leaf
+  from inode with a per-role constant that is a circuit constant, not
+  a wire, and no call-site syntax can supply it.
+- **Path entries with public directions**: composed from
+  `node_hash/leaf` and `node_hash/inode` (§7.5.2, §9.3).
+- **A ring signature with two hash types** (one for the one-way
+  function, one for the tree): `ring_sig/v1` declares one type. The
+  bracket grammar takes a list (§6.5); no entry declares two types.
+- **The fixed-input Grøstl hash with a caller-chosen initial value**
+  (`voleith_grostl{256,512}_{norm,d7}_gf8_node_circuit` called
+  directly): no entry, by decision. The Grøstl node hashes of §7.4 are
+  that function at fixed initial values, and they are reachable
+  through `node_hash/leaf` and `node_hash/inode`. An initial value
+  written by the author of a file is outside the free-start analysis
+  the library relies on for its node hashes
+  (`docs/CIRCUIT_DESIGN.md`, "Hirose vs fixed-input Grøstl"), so the
+  registry does not offer it.
+- **A Merkle path whose directions are a build-time index, and the
+  opener circuit**: no entry. Each would be an entry with a selector
+  (an integer index; a parameter-set name).
 
-Note: the `hirose` and `hirose_fixed_32` entries DO appear in the
-crypto-v2 phase-1 node-hash-type table (§7.7), where they identify
-which C builder to inline for the Merkle/IMT/ring-sig constructions.
-What is deferred is only the standalone `hirose/*` kernel entry
-(one isolated compression call). crypto-v2 phase 2 will add that
-entry once the immediate-constant parameter mechanism exists. Hirose
-is a leaf in the registry dependency graph (it composes
-`aes/keyschedule_256` plus two `aes/encrypt_rounds_256`, and nothing
-else consumes it), so the deferral removes no other entry. Parsers
-reject `hirose/*` calls as unknown registry names (§6.3).
+Parsers reject a call to any name not in §7.2 or §7.5 as an unknown
+registry name (`ERR_REGISTRY`, §6.3).
 
-### 7.7 crypto-v2 registry: hash-parametric crypto extensions (secret-direction)
+### 7.8 Names removed from major 1
 
-This section is normative under `stdlib crypto-v2`. All rules here
-apply only when the file header declares `stdlib crypto-v2`; the
-entries defined here are absent from the `crypto-v1` registry and
-any reference to them under `crypto-v1` is a parse error (§6.3).
+A major 1 file does not parse under major 2 (§3.4). To port one,
+change the header to `.shipshape 2` / `stdlib crypto-v1` and replace
+each removed name. A removed name in a major 2 file is `ERR_REGISTRY`.
 
-#### 7.7.1 Overview
+A replacement computes the same function with the same signature. Its
+committed witness, its circuit and its fingerprint differ, so proofs
+and fingerprints from major 1 do not carry over. Use the `_norm` name
+with a v2 parameter set and the `_d7` name with a v3 parameter set
+(§7.3).
 
-Three entries are added to the Tier 2a registry in crypto-v2. They
-are hash-parametric: each entry is instantiated for a specific
-node-hash TYPE, supplied by the bracketed selector at the call site.
-They are hash-pinned (Tier 2a) for the same reason the crypto-v1
-kernels are: the security-critical glue (domain separation, leaf
-chain construction, `assert_lt` comparator, direction-bit booleanity
-enforcement) lives inside the bundled body, not in the caller's
-`user/*` code. Putting that glue in untrusted author code is the
-failure mode hash-pinning exists to prevent (§2.5).
+**Standalone entries.**
 
-All three entries in phase 1 are SECRET-DIRECTION: the direction bits
-(one per Merkle level) are witness wires, selected per node byte with
-a `MUX`, and direction-bit booleanity is enforced INSIDE the inlined
-body via `ASSERT_PRODUCT` per level. The caller does NOT need to add
-booleanity constraints separately. Public-direction variants and the
-standalone `hirose/*` kernel are deferred to crypto-v2 phase 2 (§7.6,
-§7.5).
-
-#### 7.7.2 Node-hash-type set
-
-The node-hash type is a compile-time TYPE supplied by the bracketed
-selector, not a wire. The closed set of defined type names is:
-
-| Type name | Node bytes | Notes |
+| Major 1 name | Major 2, v2 sets | Major 2, v3 sets |
 | --- | --- | --- |
-| `aes_dm` | 16 | Davies-Meyer / MMO construction |
-| `aes_cmac_128` | 16 | AES-128 CMAC construction |
-| `grostl_256` | 32 | |
-| `grostl_256_t27` | 27 | Truncated to first 27 output bytes |
-| `grostl_512` | 64 | |
-| `grostl_512_t59` | 59 | Truncated to first 59 output bytes |
-| `hirose` | 32 | Hirose double-block-length (variable leaf width) |
-| `hirose_fixed_32` | 32 | Leaf-record width fixed to 32 bytes |
-| `grostl_256_fixed` | 32 | Fixed-input single-compression Grøstl-256; leaf-record width fixed to 32 bytes |
-| `grostl_512_fixed` | 64 | Fixed-input single-compression Grøstl-512; leaf-record width fixed to 64 bytes |
+| `aes/encrypt_rounds_128` | `aes/encrypt_rounds_128_norm` | `aes/encrypt_rounds_128_d7` |
+| `aes/encrypt_128` | `aes/encrypt_128_norm` | `aes/encrypt_128_d7` |
+| `aes/encrypt_rounds_256` | `aes/encrypt_rounds_256_norm` | `aes/encrypt_rounds_256_d7` |
+| `aes/encrypt_256` | `aes/encrypt_256_norm` | `aes/encrypt_256_d7` |
+| `cmac/aes_128` | `cmac/aes_128_norm` | `cmac/aes_128_d7` |
+| `cmac/aes_256` | `cmac/aes_256_norm` | `cmac/aes_256_d7` |
+| `grostl/hash_256` | `grostl/hash_256_norm` | `grostl/hash_256_d7` |
+| `grostl/hash_512` | `grostl/hash_512_norm` | `grostl/hash_512_d7` |
+| `grostl/hash_256_t27`, `grostl/hash_256_t27_norm` | no replacement | no replacement |
+| `grostl/hash_512_t59`, `grostl/hash_512_t59_norm` | no replacement | no replacement |
 
-The set above is the `crypto-v2` set and is closed under `crypto-v2`.
-It is extensible only by a future registry version: `crypto-v3` adds
-six norm S-box node-hash types (§7.8.2), and `rijndael_256` /
-`whirlpool` remain planned for a later version. The type-name is also
-the segment under which a future `stdlib/crypto/node_hash/<type>/...`
-callable could be added; that namespace is reserved and registers
-nothing in phase 1.
+The major 1 entries with a `_norm` or `_d7` suffix other than the two
+truncated ones keep their names. `aes/sbox`, `aes/keyschedule_128` and
+`aes/keyschedule_256` keep their names. `grostl/hash_256_d7` and
+`grostl/hash_512_d7` are new in major 2.
 
-An unknown type-name in a bracket selector is a parse error, as is a
-type-name whose introduced stdlib version exceeds the file's declared
-version (for example a norm type under `crypto-v2`; §7.8).
+The major 1 text (its §7.3) defines the truncated Grøstl entries as
+the gate sequence of the untruncated entry with the output narrowed to
+the first 27 (of 32) or 59 (of 64) output wires. Major 2 has no entry
+with a narrowed output; a file reads the elements it needs from the
+output vector of `grostl/hash_256_*` or `grostl/hash_512_*`.
 
-#### 7.7.3 Bracket-selector syntax and rules
+**Node-hash types.** Every type id changed; the ids of §7.4 are the
+only ones in major 2.
 
-A hash-parametric call carries exactly one bracket selector between
-the path and the argument list:
-
-```
-stdlib/crypto/merkle/path_secret[grostl_256](%leaf, %sib, %dirs) -> %root
-```
-
-Normative rules:
-
-- The bracket selector is REQUIRED on every call to a hash-parametric
-  entry. A hash-parametric entry called without a bracket is a parse
-  error.
-- The bracket selector is PERMITTED ONLY on the three entries listed
-  in §7.7.4, and only under `stdlib crypto-v2`. A bracket on any
-  other call (any crypto-v1 kernel, any `user/*` call, or any call
-  under `stdlib crypto-v1`) is a parse error.
-- The selector contains exactly one type-name from the closed set
-  (§7.7.2). A comma-separated multi-type selector is a parse error
-  in phase 1.
-- The type-name is a bare identifier. Leading and trailing whitespace
-  inside the brackets is permitted. The type-name is case-sensitive.
-- An unknown type-name is a parse error.
-
-#### 7.7.4 Entry table
-
-In all signatures: `node` is the selected type's node-byte width
-(§7.7.2); `depth` is inferred from `len(dirs)`. The parameter `L`
-(leaf-data width), `tb` (target/low/hi field width), `ib` (index
-field width), and `skb` (secret-key width) are free length
-parameters inferred from the corresponding argument vectors at the
-call site (§7.1).
-
-| FQN (abbreviated `stdlib/crypto/...`) | Kind | Signature |
+| Major 1 type (major 1 id, where the major 1 text gives it) | Major 2, v2 sets | Major 2, v3 sets |
 | --- | --- | --- |
-| `merkle/path_secret[H]` | PARAMETRIC `H`, `L`, `depth >= 1` | `(leaf : byte[L], siblings : byte[depth*node], dirs : byte[depth]) -> (root : byte[node])` |
-| `indexed_merkle/nonmember_secret[H]` | PARAMETRIC `H`, `tb`, `ib`, `depth >= 1` | `(target : byte[tb], low : byte[tb], hi : byte[tb], nidx : byte[ib], siblings : byte[depth*node], dirs : byte[depth], root : byte[node])` (assertion-only, no outputs) |
-| `ring_sig/v1[H]` | PARAMETRIC `H`, `skb`, `depth >= 1` | `(sk : byte[skb], dirs : byte[depth], siblings : byte[depth*node], root : byte[node])` (assertion-only, no outputs) |
+| `aes_dm` | `aes_dm_norm` | `aes_dm_d7` |
+| `hirose` | `hirose_norm` | `hirose_d7` |
+| `hirose_fixed_32` | `hirose_fixed_32_norm` | `hirose_fixed_32_d7` |
+| `grostl_256_fixed` | `grostl_256_fixed_norm` | `grostl_256_fixed_d7` |
+| `grostl_512_fixed` | `grostl_512_fixed_norm` | `grostl_512_fixed_d7` |
+| `aes_dm_norm` (10), `hirose_norm` (12), `hirose_fixed_32_norm` (13), `grostl_256_fixed_norm` (14), `grostl_512_fixed_norm` (15) | same name, new id | the `_d7` twin |
+| `grostl_256`, `grostl_256_t27`, `grostl_512`, `grostl_512_t59` | no replacement | no replacement |
+| `aes_cmac_128`, `aes_cmac_128_norm` (11) | no replacement | no replacement |
 
-Notes:
+The four variable-input (Merkle-Damgård) Grøstl node-hash types have
+no successor; the fixed-input Grøstl types of §7.4 are the Grøstl node
+hashes of major 2. The two AES-CMAC node-hash types have no successor
+for a security reason: a node hash built on AES-CMAC under a fixed
+key is forgeable (finding SEC-13). The standalone `cmac/aes_*`
+entries are a MAC with the key on wires and are not affected.
 
-- `merkle/path_secret[H]`: `siblings` MUST have length `depth * node`
-  (inferred from the argument vector's length; a mismatch is a type
-  error). For `hirose_fixed_32`, `L` MUST equal 32; any other `L`
-  is a type error.
-- `indexed_merkle/nonmember_secret[H]`: assertion-only; the call
-  site MUST omit the `-> (...)` clause (§6.1). `siblings` MUST have
-  length `depth * node`. The entry asserts non-membership internally
-  and asserts the recomputed root equals the `root` argument. For
-  `hirose_fixed_32`, `2 * tb + ib` MUST equal 32; any other
-  combination is a type error.
-- `ring_sig/v1[H]`: assertion-only; the call site MUST omit the
-  `-> (...)` clause. `siblings` MUST have length `depth * node`. The
-  OWF hash and the tree hash are the same `H` in phase 1 (multi-type
-  ring_sig is a phase-2 item). `root` is the public ring/group root
-  (an `INSTANCE` or `CONST` wire at the call site). For
-  `hirose_fixed_32`, `skb` MUST equal 32.
-
-#### 7.7.5 Region names
-
-Each call site records an implicit region (§2.6) named EXACTLY:
-
-```
-stdlib/crypto/<name>[<type>]
-```
-
-For example: `stdlib/crypto/merkle/path_secret[grostl_256]`. This
-string, together with the registry version, is the Tier 2a
-witness-backend dispatch key (§2.5, §2.6). The dispatch key is the
-full bracketed form; dispatch on the unbracketed path alone is
-insufficient and MUST NOT be used.
-
-#### 7.7.6 Identity and body hash
-
-Each `(entry, node-hash type, inferred integer params)` triple has
-a deterministic frozen body hash, produced by the bundled generator
-from the corresponding hash-parametric C vt builder
-(`circuits/merkle_vt_gf8_circuit.c`,
-`circuits/indexed_merkle_vt_gf8_circuit.c`, and
-`circuits/ring_sig_v1_gf8_circuit.c`), each driven by the selected
-node-hash `voleith_node_hash_vt`. The freeze and CI process follows the same model as
-crypto-v1 PARAMETRIC entries (§7.1): the registry freeze tool
-samples a representative (type, param) grid (covering each type at
-small, mid-size, and boundary parameter values), serializes bodies
-under §8.4 rules, and emits a frozen table checked in and
-CI-verified on every commit that touches `circuits/` or the parser.
-
-Off-grid (type, param) combinations parse, prove, and verify
-normally; the grid is change-detection sampling only. This is the
-same model as crypto-v1, where only a few CMAC message lengths are
-frozen but all lengths are correct.
-
-#### 7.7.7 Cost model
-
-Unlike every crypto-v1 entry (which contains zero `MUL` or `MUX`
-gates), these secret-direction entries DO contain nonlinear gates.
-The sources of nonlinear cost are:
-
-- One `MUX` per node byte per level (direction selection), giving
-  `depth * node` MUX gates.
-- One `ASSERT_PRODUCT` per level for direction-bit booleanity, giving
-  `depth` additional assertion operations (these are on `bit`-typed
-  wires inferred from the booleanity structure, handled inside the
-  body).
-- For `indexed_merkle/nonmember_secret`: the `assert_lt` non-membership
-  comparator over the `tb`-byte fields, contributing additional `MUL`
-  gates that scale with the comparison bit width. The exact per-bit
-  factor is fixed by the `assert_lt_gf8` C implementation and frozen in
-  the body hash.
-
-The total nonlinear-mul count is therefore nonzero and is deterministic
-in `(node-hash type, depth, data widths)`. The exact counts are fixed
-by the bundled generator and frozen/CI-checked over the representative
-grid (§7.7.6). The dominant cost term (by far) is the inlined hash
-calls: one leaf hash plus `depth` inode hashes for
-`merkle/path_secret`, with the same pattern for the other two entries
-plus the comparator overhead. Exact counts are available via the
-corresponding C `*_witness_bytes()` and circuit-stat helper functions.
-
-#### 7.7.8 Phase-2 deferred items
-
-The following items are deferred to crypto-v2 phase 2 and are NOT
-part of phase 1:
-
-- Public-direction variants of all three entries (where `dirs` is a
-  vector of `CONST` or `INSTANCE` wires and the MUX overhead is
-  absent).
-- The standalone `hirose/*` kernel entry (§7.6).
-- The `kdf/*` entries (§7.5).
-- Multi-type `ring_sig/v1` (separate OWF hash and tree hash types).
-- The `rijndael_256` and `whirlpool` node-hash types.
-
-Phase 2 requires the immediate-constant parameter mechanism not yet
-present in the grammar; no phase-2 item is parseable under the
-current grammar.
-
----
-
-### 7.8 crypto-v3 registry: norm S-box entries and node-hash types
-
-This section is normative under `stdlib crypto-v3`. `crypto-v3` is an
-additive superset of `crypto-v2` (§1.4): a `crypto-v3` parser MUST
-bundle the complete `crypto-v1` (§7.2) and `crypto-v2` (§7.7) tables,
-and every entry and node-hash type of those versions remains callable
-under `crypto-v3` with an unchanged body hash. `crypto-v3` adds no new
-opcode and no new syntax, so the format version (`.shipshape`) is
-unaffected.
-
-The additions use the FAEST paired-round "norm" S-box arithmetization.
-A norm entry computes the SAME cipher/hash output as its frozen twin
-(validated against the twin and the primitive's public test vectors),
-but commits a different witness and lowers to a different circuit, so
-its body hash (§8) differs from the frozen twin's. The key schedule of
-the keyed primitives is unchanged (the frozen 8-bit expansion), so a
-Shipshape-authored norm circuit is byte-for-byte the gate sequence of
-the corresponding `circuits/*_norm_gf8` builder.
-
-#### 7.8.1 Standalone entries
-
-Ten entries are added, each with the same signature, kind, and
-parameter bounds as its frozen twin (§7.2); only the body differs.
-
-| FQN (`stdlib/crypto/...`) | Kind | Frozen twin |
-| --- | --- | --- |
-| `aes/encrypt_rounds_128_norm` | FIXED | `aes/encrypt_rounds_128` |
-| `aes/encrypt_128_norm` | FIXED | `aes/encrypt_128` |
-| `aes/encrypt_rounds_256_norm` | FIXED | `aes/encrypt_rounds_256` |
-| `aes/encrypt_256_norm` | FIXED | `aes/encrypt_256` |
-| `cmac/aes_128_norm` | PARAMETRIC | `cmac/aes_128` |
-| `cmac/aes_256_norm` | PARAMETRIC | `cmac/aes_256` |
-| `grostl/hash_256_norm` | PARAMETRIC | `grostl/hash_256` |
-| `grostl/hash_256_t27_norm` | PARAMETRIC | `grostl/hash_256_t27` |
-| `grostl/hash_512_norm` | PARAMETRIC | `grostl/hash_512` |
-| `grostl/hash_512_t59_norm` | PARAMETRIC | `grostl/hash_512_t59` |
-
-There is no `aes/sbox_norm` or `aes/keyschedule_*_norm`: the norm form
-is a paired-round arithmetization with no standalone single-S-box body,
-and the key schedule is unchanged from the frozen entry.
-
-#### 7.8.2 Node-hash types
-
-Six node-hash types are added to the closed set of §7.7.2, usable in
-the bracket selector of the §7.7.4 entries under `crypto-v3`:
-
-| Type name | Type id | Node bytes | Frozen twin |
-| --- | --- | --- | --- |
-| `aes_dm_norm` | 10 | 16 | `aes_dm` |
-| `aes_cmac_128_norm` | 11 | 16 | `aes_cmac_128` |
-| `hirose_norm` | 12 | 32 | `hirose` |
-| `hirose_fixed_32_norm` | 13 | 32 | `hirose_fixed_32` |
-| `grostl_256_fixed_norm` | 14 | 32 | `grostl_256_fixed` |
-| `grostl_512_fixed_norm` | 15 | 64 | `grostl_512_fixed` |
-
-The deprecated variable-input Grøstl-as-node-hash types (`grostl_256`,
-`grostl_256_t27`, `grostl_512`, `grostl_512_t59`) have no norm twin.
-
-#### 7.8.3 Gating
-
-Every entry and node-hash type carries a minimum stdlib version. A
-call to a norm entry, or a bracket selecting a norm node-hash type,
-under `crypto-v1` or `crypto-v2` is a parse error (`ERR_REGISTRY`),
-exactly as an unknown name would be: the construction is simply absent
-from those versions' tables.
-
----
-
-### 7.9 crypto-v4 registry: degree-7 S-box entries
-
-This section is normative under `stdlib crypto-v4`. `crypto-v4` is an
-additive superset of `crypto-v3` (§1.4): a `crypto-v4` parser MUST
-bundle the complete `crypto-v1` (§7.2), `crypto-v2` (§7.7), and
-`crypto-v3` (§7.8) tables, and every entry and node-hash type of those
-versions remains callable under `crypto-v4` with an unchanged body
-hash. `crypto-v4` adds no new opcode and no new syntax, so the format
-version (`.shipshape`) is unaffected.
-
-The additions use the FAEST v3 degree-7 S-box arithmetization: the
-S-box `x -> x^254` is evaluated via Galois conjugates (6 field
-multiplications) and the affine layer as an F2^8-linear combination of
-conjugates, and the AES encryption uses meet-in-the-middle round
-matching (the full state is committed only on even rounds, with a
-forward and a backward degree-7 evaluation matched at the intervening
-state). A d7 entry computes the SAME cipher output as its frozen twin
-(validated against the twin and the primitive's public test vectors),
-but commits a different witness and lowers to a different circuit, so
-its body hash (§8) differs from both the frozen and the norm twins. The
-key schedule is unchanged (the frozen 8-bit expansion), and each inner
-AES block produces a committed output, so CMAC composition is identical
-to the frozen and norm twins.
-
-#### 7.9.1 Standalone entries
-
-Six entries are added, each with the same signature, kind, and
-parameter bounds as its frozen twin (§7.2); only the body differs.
-
-| FQN (`stdlib/crypto/...`) | Kind | Frozen twin |
-| --- | --- | --- |
-| `aes/encrypt_rounds_128_d7` | FIXED | `aes/encrypt_rounds_128` |
-| `aes/encrypt_128_d7` | FIXED | `aes/encrypt_128` |
-| `aes/encrypt_rounds_256_d7` | FIXED | `aes/encrypt_rounds_256` |
-| `aes/encrypt_256_d7` | FIXED | `aes/encrypt_256` |
-| `cmac/aes_128_d7` | PARAMETRIC | `cmac/aes_128` |
-| `cmac/aes_256_d7` | PARAMETRIC | `cmac/aes_256` |
-
-There is no `aes/sbox_d7` or `aes/keyschedule_*_d7`: the degree-7 form
-is a meet-in-the-middle arithmetization with no standalone single-S-box
-body, and the key schedule is unchanged from the frozen entry. Grostl
-and node-hash degree-7 twins are not part of `crypto-v4` (a later
-additive version may add them).
-
-#### 7.9.2 Gating
-
-Every entry carries a minimum stdlib version. A call to a d7 entry
-under `crypto-v1`, `crypto-v2`, or `crypto-v3` is a parse error
-(`ERR_REGISTRY`), exactly as an unknown name would be: the construction
-is simply absent from those versions' tables.
+`hirose_fixed_96`, `grostl_256_fixed_128` and `grostl_512_fixed_256`
+are new in major 2.
 
 ---
 
@@ -1467,9 +2130,11 @@ fingerprint(file) := voleith_gf8_circuit_fingerprint(parse(file))
 ```
 
 where `voleith_gf8_circuit_fingerprint()` is the existing identity
-from `proof/gf8_circuit_fingerprint.h` (shipped in 1.3.0): a 16-byte
-SHAKE-128 digest with domain tag `voleith-gf8-circuit-cf-v1`,
-computed over the post-lowering wire and constraint tables (§8.4).
+from `proof/gf8_circuit_fingerprint.h`: a 16-byte SHAKE-128 digest
+with domain tag `voleith-gf8-circuit-cf-v2` (the layout of libvoleith
+2.0.0; releases before it used `-v1`, which did not cover every
+constraint table), computed over the post-lowering wire table,
+constraint list and constraint side tables (§8.4).
 The proof metadata header (`proof/proof_header.h`) already binds
 proofs to this digest, so Shipshape files get exactly the identity
 proofs are verified against. A circuit built by the parser and the
@@ -1481,7 +2146,7 @@ and format version select how a file is parsed; the meaning they
 pin is the resulting gates, and the gates are what is hashed. Field
 substitution is excluded by domain-tag disjointness across circuit
 types (a bit-level `field GF(2)` parse would produce a
-`voleith_circuit_t` under the separate `voleith-circuit-cf-v1` tag).
+`voleith_circuit_t` under the separate `voleith-circuit-cf-v2` tag).
 
 ### 8.2 What changes the fingerprint (author's view)
 
@@ -1495,6 +2160,14 @@ Identical fingerprints, by construction:
   expansion with the same wires, `INV` vs its complete hand-written
   gadget).
 - `SQUARE` versus `LINEAR_MAP` carrying the squaring matrix.
+- The other sugar forms versus their expansions: `NIBBLE`, `BIT` or
+  `NORM_EMBED` vs the `LINEAR_MAP` with its matrix, `MUX_INSTANCE` vs `ADD`,
+  `SCALE_INSTANCE`, `ADD`, a vector `ADD` / `ASSERT_ZERO` /
+  `ASSERT_EQUAL` vs one scalar statement per element, a `++` chain vs
+  the vector it spells out, `ASSERT_LT_BYTES` and `ASSERT_IN_RANGE` vs
+  the gate sequences of §5.8 and §5.9.
+- The two spellings of the version line, `.shipshape 2` and
+  `.shipshape 2.0`.
 - Literal case (`0xAB` vs `0xab`).
 - Factoring gates into subcircuits differently, provided the
   post-inline gate sequence is identical (regions are transparent).
@@ -1532,12 +2205,26 @@ produced by lowering the parsed AST through these steps in order:
 - **Step 2: sugar expansion.** `SUM`, `FROBENIUS_K`, `CONST_BIT`,
   `ASSERT_CONST`, `ASSERT_BIT`, `WITNESS : bit`, and `MUX` expand
   to their lowered forms (§§4-5). The `MUX` selector type check
-  happens BEFORE expansion.
+  happens BEFORE expansion. The other sugar forms expand in the same
+  step: `NIBBLE`, `BIT`, `NORM_EMBED`, `MUX_INSTANCE`, the vector forms
+  of `ADD`, `ASSERT_ZERO` and `ASSERT_EQUAL` (element order),
+  `ASSERT_LT_BYTES` and `ASSERT_IN_RANGE`. The `bit` check on
+  `ASSERT_LT` operands and on the index operand of `ASSERT_SYNDROME`,
+  and the INSTANCE check on the `MUX_INSTANCE` selector, happen BEFORE
+  lowering.
 - **Step 3: distinguished special case.** A `LINEAR_MAP` whose
   matrix equals the squaring matrix lowers to the SQUARE wire kind.
   The direction is fixed by the C builders, which call
   `voleith_gf8_add_square`; a parser that emits a LINEAR_MAP-kind
-  entry carrying the squaring matrix is non-conformant.
+  entry carrying the squaring matrix is non-conformant. One raw
+  circuit is therefore out of reach: a circuit built in C with
+  `voleith_gf8_add_linear_map` and the squaring matrix holds a
+  LINEAR_MAP-kind wire, and no file has its fingerprint (the file's
+  wire is SQUARE, with the same value). The builders under `circuits/`
+  square with `voleith_gf8_add_square`; the squaring matrix is written
+  nowhere in that directory. Removing the limit means removing this
+  step, which changes the fingerprint of every file that writes the
+  squaring matrix in a `LINEAR_MAP`.
 - **Step 4: INV lowering.** Atomic expansion to the §4.5 gadget; no
   INV wire kind exists in the tables.
 - **Step 5: wire numbering and gate order.** Wire IDs are assigned
@@ -1564,38 +2251,91 @@ convenience. Any change to the layout requires a new domain tag.
 
 ```
 preimage :=
-    "voleith-gf8-circuit-cf-v1" || 0x00                (26 bytes)
+    "voleith-gf8-circuit-cf-v2" || 0x00                (26 bytes)
 ||  u32_le(n_wires)
 ||  u32_le(n_witness)
 ||  u32_le(n_instance)
 ||  u32_le(n_mul)
 ||  u32_le(n_constraints)
+||  u32_le(qs_degree)      (the circuit's opening degree, 2 or more)
 ||  for each wire in declaration order:
         u8     kind        (WITNESS=0, INSTANCE=1, CONST=2, XOR=3,
                             XOR_CONST=4, LINEAR_MAP=5, SQUARE=6,
-                            MUL=7)
+                            MUL=7, SCALE_INSTANCE=8)
         u32_le a           (0 if the kind has no first input)
         u32_le b           (0 if the kind has no second input)
         u8     const_val   (0 unless kind is CONST or XOR_CONST)
         u8[8]  matrix      (zero-filled unless kind is LINEAR_MAP)
 ||  for each constraint in declaration order:
-        u8     kind        (ZERO=0, EQUAL=1, PRODUCT=2)
+        u8     kind        (ZERO=0, EQUAL=1, PRODUCT=2, PRODUCT3=3)
         u32_le a
         u32_le b           (0 if the kind has no second operand)
-        u32_le c           (0 unless kind is PRODUCT)
+        u32_le c           (0 unless kind is PRODUCT or PRODUCT3)
+        u32_le d           (only when kind is PRODUCT3)
+||  seven sections, one per constraint side table, in this order.
+    Every section is present; an empty table has n_entries = 0.
+        u8     section tag
+        u32_le n_entries
+        the entries in declaration order
+
+    0x01  AES norm round-pair, per entry:
+        u32_le nst
+        u8     last_pair         (0 or 1)
+        u32_le wire[4*nst]       (state_in, norm, s_tilde, k0)
+    0x02  Grostl norm round-pair, per entry:
+        u32_le nst
+        u32_le cols
+        u8     is_q              (0 or 1)
+        u8     odd_round
+        u8     shift[8]
+        u32_le wire[3*nst]       (state_in, norm, s_tilde)
+    0x03  less-than, per entry:
+        u32_le width
+        u32_le wire[2*width]     (A bits then B bits, MSB first)
+    0x04  degree-7 S-box, per entry:
+        u32_le nst
+        u32_le wire[2*nst]       (in, out)
+    0x05  AES degree-7 round-pair, per entry:
+        u32_le nst
+        u32_le wire[3*nst]       (state_in, s_tilde, k_odd)
+    0x06  Grostl degree-7 round-pair, per entry:
+        u32_le nst
+        u32_le cols
+        u8     is_q              (0 or 1)
+        u8     odd_round
+        u8     shift[8]
+        u32_le wire[2*nst]       (state_in, s_tilde)
+    0x07  syndrome, per entry:
+        u32_le t
+        u32_le idx_bits
+        u32_le p
+        u32_le n0
+        u64_le m_bytes
+        u8     M[m_bytes]        (the public matrix)
+        u32_le wire[t*idx_bits]  (index bits, MSB first per index)
+        u32_le wire[p]           (syndrome bits)
 
 fingerprint := SHAKE-128(preimage, 16 bytes)
 ```
 
-`GF8_WIRE_ID_INVALID` in unused operand positions is normalized to 0
-before hashing. Note what the table does NOT contain: no MUX or INV
+The wire ids of a section are hashed as stored. Each section has one
+statement that adds an entry to it: `ASSERT_AES_NORM_ROUNDPAIR`
+(0x01, §5.11), `ASSERT_GROSTL_NORM_ROUNDPAIR` (0x02, §5.13),
+`ASSERT_LT` (0x03, §5.7), `ASSERT_D7_SBOX` (0x04, §5.10),
+`ASSERT_AES_D7_ROUNDPAIR` (0x05, §5.12), `ASSERT_GROSTL_D7_ROUNDPAIR`
+(0x06, §5.14) and `ASSERT_SYNDROME` (0x07, §5.15). The registry
+bodies add entries to sections 0x01, 0x02, 0x05 and 0x06 through the
+same builders.
+
+`VOLEITH_GF8_WIRE_ID_INVALID` in an unused operand position of a wire or of
+a constraint is normalized to 0 before hashing. Note what the table does NOT contain: no MUX or INV
 kinds (lowered away), no type tags, no region or Tier 2a
 information, no header strings, no bounds. Wire IDs fit in `u32`
 because `MAX_WIRES = 2^28`.
 
 ### 8.5 Parser conformance
 
-Any two conformant v1 parsers, given the same well-formed v1
+Any two conformant major 2 parsers, given the same well-formed major 2
 Shipshape file, MUST produce byte-identical wire and constraint
 tables under
 the §8.4 serialization, and hence the identical 16-byte fingerprint.
@@ -1621,6 +2361,9 @@ implementation-security invariants:
   step, aborting the moment a limit is crossed. A tiny file can
   legally expand toward `MAX_GATES` through inlining and vector
   sugar, so limits are enforced as the expansion runs, not after.
+  The constraint count is checked after every statement, the region
+  count and the call cost before every call, and the argument wires
+  of a call as they are read (§3.7).
 - **Allocation discipline.** Every count-times-element-size
   allocation uses the two-argument `calloc(n, size)` form; the bound
   check plus the language-level overflow guard together close the
@@ -1640,7 +2383,10 @@ implementation-security invariants:
 - **Bounded inlining.** Subcircuit inlining depth is bounded against
   `MAX_INLINE_DEPTH` (§3.7), with the incremental gate/wire discipline
   applied while expanding, so the post-inline gate array never grows
-  past the active limit before a violation is detected.
+  past the active limit before a violation is detected. The number of
+  inlined calls is bounded against `MAX_REGIONS`, and the body text
+  read again and the arguments bound against `MAX_CALL_COST`; both
+  hold also when the bodies add no wire.
 - **Single pass or no TOCTOU gap.** The parser either validates in a
   single pass over the inlined gate stream, or specifies which
   validations happen at which pass and proves no TOCTOU gap can open
@@ -1653,15 +2399,18 @@ implementation-security invariants:
 
 ## 9. Worked examples
 
-Examples 9.1 and 9.2 are complete files; 9.3 is a fragment. All are
-hand-checked against Appendix A and Appendix B; none has been run
-through a parser, because none exists yet. They MUST become parser
-conformance fixtures when the parser lands.
+Examples 9.1 and 9.2 are complete files; 9.3 is a fragment. The
+shipped corpus `tests/data/shipshape/` holds complete files of the
+same kinds: `aes128_key_knowledge.ship` is the statement of 9.2 and
+`merkle_path_public.ship` is the full file of 9.3. Two more show the
+comparisons: `range_check.ship` (`ASSERT_IN_RANGE`, a vector
+`ASSERT_EQUAL`; v2 sets) and `threshold_lt.ship` (`BIT`, `ASSERT_LT`;
+v3 sets).
 
 ### 9.1 Knowledge of two private factors
 
 ```
-.shipshape 1
+.shipshape 2
 field GF(2^8) irreducible 0x11B
 stdlib crypto-v1
 
@@ -1680,7 +2429,7 @@ Cost: 1 nonlinear-mul, 3 witness slots total under the binding
 ### 9.2 Knowledge of an AES-128 key (the FAEST statement)
 
 ```
-.shipshape 1
+.shipshape 2
 field GF(2^8) irreducible 0x11B
 stdlib crypto-v1
 
@@ -1710,46 +2459,56 @@ WITNESS -> %key : byte[16]
 INSTANCE -> %pt : byte[16]
 INSTANCE -> %ct : byte[16]
 
-stdlib/crypto/aes/encrypt_128(%key, %pt) -> %out
+stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %out
 user/assert_eq16(%out, %ct)
 ```
 
 This demonstrates: an assertion-only `user/*` subcircuit (no output
 clause at definition or call), a Tier 2a call, and the witness
-layout rule. The witness array is 216 bytes: the 16 declared key
-bytes, then the 200 `INV` output bytes the inlined `encrypt_128`
-body's gadgets introduce at the call site (200 S-boxes, one `INV`
-each), in gate order. The instance array is 32 bytes (`pt` then
-`ct`). Cost: 0 nonlinear-muls, 200 invs, 416 assertions (2 per INV
-plus 16 equality checks).
+layout rule. The witness array is 176 bytes: the 16 declared key
+bytes, then the 160 bytes the inlined `encrypt_128_norm` body commits
+at the call site (§7.2), in gate order. The instance array is 32
+bytes (`pt` then `ct`). The body contains no nonlinear-mul. Calling
+`encrypt_128_d7` instead gives a 136-byte witness (16 + 120) and a
+circuit that needs a v3 parameter set (§7.3).
 
-### 9.3 Merkle level over Grøstl-256-T27 (fragment)
+The comparison can also be written without the subcircuit: with the
+last line as `ASSERT_EQUAL %out %ct` (§5.2) the file lowers to the
+same 16 constraints and so to the same fingerprint.
+
+### 9.3 Merkle path with public directions (fragment)
 
 ```
-# Public-direction inode: this level's direction bit was 0 at
-# generation time, so the chain value is the left child. v1
-# public-dir paths are generated text with directions statically
-# resolved (no MUX cost).
-CONST 0x01 -> %dom                  # RFC 6962 inode domain byte
-stdlib/crypto/grostl/hash_256_t27(%dom ++ %cur ++ %sib) -> %parent
-
-# Secret-direction level: the direction is a witness bit, and each
-# of the 27 node bytes is selected with a MUX pair. The bit type on
-# %dir is what makes this sound; a byte selector is a parse error.
-WITNESS -> %dir : bit
-MUX %dir %cur[0] %sib[0] -> %left0
-MUX %dir %sib[0] %cur[0] -> %right0
-# ... same MUX pair for bytes 1..26, then hash
-# %dom ++ %left0 ++ ... ++ %right26 as above.
+# Leaf index 2 of a 4-leaf tree: direction 0 at level 0 (the current
+# node is the left child), direction 1 at level 1 (the current node
+# is the right child). The directions are known when the file is
+# written, so the argument order of each inode call encodes them.
+stdlib/crypto/node_hash/leaf[aes_dm_norm](%leaf) -> %n0
+stdlib/crypto/node_hash/inode[aes_dm_norm](%n0, %sib0) -> %n1
+stdlib/crypto/node_hash/inode[aes_dm_norm](%sib1, %n1) -> %n2
+ASSERT_EQUAL %n2[0] %root[0]
+# ... ASSERT_EQUAL for bytes 1..15
 ```
 
-Here `%cur` and `%sib` are `byte[27]` wires declared earlier. The
-`++` chain passes a `byte[55]` message (1 + 27 + 27), so the
-PARAMETRIC `hash_256_t27` instantiates at `n = 55`: a single Grøstl
-block, 1 compression, 1920 invs per inode. The secret-direction
-variant costs `2 x 27 = 54` nonlinear-muls per level for the muxes;
-`WITNESS -> %dir : bit` emits the booleanity constraint at
-declaration, so no separate `ASSERT_BIT` is needed.
+Here `%leaf`, `%sib0` and `%sib1` are `byte[16]` `WITNESS` vectors and
+`%root` is a `byte[16]` `INSTANCE` vector declared earlier. The leaf
+and inode domain separation is inside the two entries; the file adds
+none. There is no mux and no direction wire: each `node_hash/inode`
+call adds 160 witness slots (§7.5.6).
+
+When the position must stay secret, the path is one call, with the
+directions as witness bytes that the body constrains to {0, 1}:
+
+```
+WITNESS -> %dirs : byte[2]
+stdlib/crypto/merkle/path_secret[aes_dm_norm](%leaf, %sibs, %dirs) -> %r
+```
+
+with `%sibs` a `byte[32]` vector (`depth * node` = 2 * 16).
+
+The first fragment is a circuit the file composes itself (§7.1): it
+is hash-pinned call by call, and its fingerprint is not that of a C
+Merkle builder.
 
 ---
 
@@ -1769,7 +2528,8 @@ prose wins for semantics.
 Whitespace convention: `ws` (required, 1 or more space/tab)
 separates adjacent word-like tokens; `ows` (optional) is permitted
 around punctuation (`->`, `:`, `,`, `(`, `)`, `]`, `{`, `}`, `++`,
-the `[` of a matrix, and the `[` / `]` of a bracket type selector).
+the `[` of a matrix or of a shift list, and the `[` / `]` of a bracket
+type selector).
 The `[` of a vector index or vector type binds tightly: no whitespace
 before it. A `CR` immediately followed by `LF` is one newline (§3.1).
 The final line of a file may omit its trailing newline.
@@ -1782,11 +2542,12 @@ shipshape-file = *skip-line version-line
                  *skip-line stdlib-line
                  *( skip-line / top-line / subckt-def )
 
-version-line  = ows %s".shipshape" ws %s"1" trail
+version-line  = ows %s".shipshape" ws version trail
+version       = %s"2" [ %s".0" ]
 field-line    = ows %s"field" ws %s"GF(2^8)" ws %s"irreducible"
                 ws %s"0x11B" trail
 stdlib-line   = ows %s"stdlib" ws stdlib-ver trail
-stdlib-ver    = %s"crypto-v1" / %s"crypto-v2" / %s"crypto-v3"
+stdlib-ver    = %s"crypto-v1"
 
 top-line      = ows top-stmt trail
 top-stmt      = decl / gate / assertion / call
@@ -1818,31 +2579,67 @@ const-decl    = %s"CONST" ws byte-lit ows arrow ows wire
 constbit-decl = %s"CONST_BIT" ws bit-lit ows arrow ows wire
 
 gate          = add-g / add-const-g / linear-map-g / square-g
-              / mul-g / mux-g / inv-g / sum-g / frobenius-g
-add-g         = %s"ADD" ws operand ws operand out
+              / scale-inst-g / mul-g / mux-g / inv-g / sum-g
+              / frobenius-g / nibble-g / bit-g / mux-inst-g
+              / norm-embed-g
+add-g         = %s"ADD" ws vec ws vec out
 add-const-g   = %s"ADD_CONST" ws operand ws byte-lit out
 linear-map-g  = %s"LINEAR_MAP" ows matrix ws operand out
 square-g      = %s"SQUARE" ws operand out
+scale-inst-g  = %s"SCALE_INSTANCE" ws operand ws operand out
 mul-g         = %s"MUL" ws operand ws operand out
 mux-g         = %s"MUX" ws operand ws operand ws operand out
 inv-g         = %s"INV" ws operand out
 sum-g         = %s"SUM" ws operand 1*( ws operand ) out
 frobenius-g   = %s"FROBENIUS_K" ws int-lit ws operand out
+nibble-g      = %s"NIBBLE" ws bit-lit ws operand out
+bit-g         = %s"BIT" ws int-lit ws operand out      ; 0..7 (S12)
+mux-inst-g    = %s"MUX_INSTANCE" ws operand ws operand ws operand
+                out
+norm-embed-g  = %s"NORM_EMBED" ws operand out
 
 assertion     = assert-zero / assert-equal / assert-product
               / assert-bit / assert-const
-assert-zero   = %s"ASSERT_ZERO" ws operand
-assert-equal  = %s"ASSERT_EQUAL" ws operand ws operand
+              / assert-product3 / assert-lt
+              / assert-lt-bytes / assert-in-range
+              / assert-d7-sbox / assert-aes-norm / assert-aes-d7
+              / assert-grostl-norm / assert-grostl-d7
+              / assert-syndrome
+assert-zero   = %s"ASSERT_ZERO" ws vec
+assert-equal  = %s"ASSERT_EQUAL" ws vec ws vec
 assert-product = %s"ASSERT_PRODUCT" ws operand ws operand
                  ws operand
 assert-bit    = %s"ASSERT_BIT" ws operand ows arrow ows wire
                 ows ":" ows %s"bit"
 assert-const  = %s"ASSERT_CONST" ws operand ws byte-lit
+assert-product3 = %s"ASSERT_PRODUCT3" ws operand ws operand
+                  ws operand ws operand
+assert-lt     = %s"ASSERT_LT" ws vec ws vec
+assert-lt-bytes = %s"ASSERT_LT_BYTES" ws vec ws vec
+assert-in-range = %s"ASSERT_IN_RANGE" ws vec ws vec ws vec
+assert-d7-sbox = %s"ASSERT_D7_SBOX" ws vec ws vec
+assert-aes-norm = %s"ASSERT_AES_NORM_ROUNDPAIR" ws bit-lit
+                  ws vec ws vec ws vec ws vec
+assert-aes-d7 = %s"ASSERT_AES_D7_ROUNDPAIR" ws vec ws vec ws vec
+assert-grostl-norm = %s"ASSERT_GROSTL_NORM_ROUNDPAIR" ws grostl-par
+                     ws vec ws vec ws vec
+assert-grostl-d7 = %s"ASSERT_GROSTL_D7_ROUNDPAIR" ws grostl-par
+                   ws vec ws vec
+assert-syndrome = %s"ASSERT_SYNDROME" ws int-lit ws int-lit
+                  [ ws ( bytes-lit / byte-lit ) ] ws vec ws vec
 
-call          = path [ ows "[" ows type-sel ows "]" ]
+;; q, round, the eight row shifts; ranges in S14.
+grostl-par    = bit-lit ws int-lit ows shifts
+shifts        = "[" ows int-lit 7( ws int-lit ) ows "]"
+
+;; A vector operand is a call argument (§3.5).
+vec           = arg
+
+call          = path [ ows "[" ows sel-list ows "]" ]
                 ows "(" ows [ arg-list ows ] ")"
                 [ ows arrow ows wire-list ]
-type-sel      = ident              ; exactly one identifier; phase 1
+sel-list      = sel *( ows "," ows sel )   ; checked per entry (S13)
+sel           = ident / int-lit / bytes-lit / byte-lit
 arg-list      = arg *( ows "," ows arg )
 arg           = operand *( ows "++" ows operand )
 wire-list     = wire *( ows "," ows wire )
@@ -1863,6 +2660,7 @@ scalar-type   = %s"byte" / %s"bit"
 
 matrix        = "[" ows byte-lit 7( ws byte-lit ) ows "]"
 byte-lit      = %s"0x" 2hex
+bytes-lit     = %s"0x" 2hex 1*( 2hex )   ; two or more bytes (§3.3)
 hex           = DIGIT / %x41-46 / %x61-66       ; 0-9 A-F a-f
 bit-lit       = "0" / "1"
 int-lit       = "0" / ( %x31-39 *DIGIT )  ; no sign, no leading 0
@@ -1887,7 +2685,13 @@ Notes on the grammar itself:
   header lines admit no alternatives and no repetition, so a
   duplicated header keyword fails as an unparseable statement.
 - `LINEAR_MAP`'s matrix is exactly 8 byte literals (grammar), and
-  `SUM` has at least 2 operands (grammar).
+  `SUM` has at least 2 operands (grammar). The shift list of a Grostl
+  round pair is exactly 8 integer literals (grammar).
+- Two adjacent `vec` operands do not run together: `++` is its own
+  token, so in `ASSERT_EQUAL %a ++ %b %c` the first operand is
+  `%a ++ %b` and the second is `%c`.
+- A statement of `add-g` binds a scalar name when both operands are
+  one scalar `operand` each and a vector name otherwise (S12).
 
 ## Appendix B. Static semantics (normative)
 
@@ -1899,8 +2703,11 @@ policy.
   the top level and each subcircuit body are separate scopes with no
   visibility between them (§6.1). A vector declaration defines its
   name once, creating `N` element wires (`N = 0` legal). A
-  definition's parameters and outputs are definitions in the body
-  scope. `ASSERT_BIT` defines a new name for the same wire (§5.4).
+  definition's parameters are definitions in the body scope, and no
+  two of them share a name. An output names the body-scope wire a
+  call returns: a body statement defines it, or it is a parameter;
+  no two outputs share a name (§6.1). `ASSERT_BIT` defines a new name
+  for the same wire (§5.4).
 - **S2 (define-before-use).** Every operand names a wire defined
   strictly earlier in its scope. Every call names a subcircuit
   already defined in the file (`user/*`) or present in the bundled
@@ -1913,17 +2720,20 @@ policy.
 - **S4 (namespaces).** Definitions must be in `user/*`. A
   `subcircuit stdlib/...` definition is an error. Calls to
   `stdlib/crypto/*` names absent from the declared registry version
-  are errors; calls to `stdlib/structural/*` are errors in v1
-  (empty bundled set, §7.4).
-- **S5 (scalarity and types).** Gate and assertion operands are
-  scalar; an unindexed vector name there is a type error (§3.5).
-  `MUX` selectors must be `bit`. `bit <: byte`; narrowing is
+  are errors; calls to `stdlib/structural/*` are errors (empty
+  bundled set, §7.7).
+- **S5 (scalarity and types).** A gate or assertion operand that the
+  grammar gives as `operand` is scalar; an unindexed vector name there
+  is a type error (§3.5). `MUX` selectors must be `bit`. An argument
+  bound to a `bit` or `bit[N]` parameter of a `user/*` subcircuit must
+  be `bit`-typed (§6.2). `bit <: byte`; narrowing is
   flow-sensitive: the type at a use site is fixed by strictly
   preceding statements only (§2.2).
 - **S6 (vector lengths).** Index literals lie in `0..N-1`. Call
   arguments match the signature positionally; a `++` chain's length
   is the sum of its operands' lengths, a scalar counting as
-  `byte[1]`. Length mismatch is a type error.
+  `byte[1]`. Length mismatch is a type error. The `vec` operands of
+  one statement have equal length, with the same counting.
 - **S7 (call outputs).** The `wire-list` length equals the
   definition's output count; each output binds one fresh name of
   the declared output type (vector outputs bind one vector name).
@@ -1931,43 +2741,90 @@ policy.
   (§6.1).
 - **S8 (bounds).** `MAX_IDENT_LEN` per identifier, `MAX_LINE_BYTES`
   during lexing, `MAX_FILE_BYTES` at entry, `MAX_VECTOR_LEN` for
-  every type bracket and `++` result, and the incremental
+  every type bracket and `++` result, `MAX_LT_WIDTH` for the width of
+  an `ASSERT_LT`, `MAX_SYNDROME_INDEX_BITS` and `MAX_SYNDROME_COLUMNS`
+  for an `ASSERT_SYNDROME` and `MAX_SYNDROME_WORK` for the syndrome
+  work of the file, `MAX_CONSTRAINTS` for the constraint count,
+  `MAX_REGIONS` for the number of call sites, `MAX_CALL_WIRES` for the
+  argument wires of one call and `MAX_CALL_COST` for the call cost
+  (all five defined in §3.7), and the incremental
   `MAX_WIRES` / `MAX_GATES` / `MAX_INLINE_DEPTH` discipline of §3.7
-  and §8.5.
+  and §8.5. A statement that expands to several wires (`MUX`,
+  `MUX_INSTANCE`, a vector `ADD`, `ASSERT_LT_BYTES`,
+  `ASSERT_IN_RANGE`) is checked against the wire and gate budgets as a
+  whole, before its first wire.
 - **S9 (sugar arity).** `FROBENIUS_K` requires `k >= 1` (§4.3.2);
   expansion counts toward the incremental gate budget like any
   sugar.
 - **S10 (witness placement).** `WITNESS` in bodies is legal; on
   inlining, its wires land at the call site in body order (§2.4).
-- **S11 (bracket type selector).** The `[ type-sel ]` production in a
-  `call` is subject to the following rules, checked after S2
+- **S11 (bracket type selector).** The `[ sel-list ]` production in a
+  `call` to one of the six hash-parametric entries (§7.5.2) is
+  subject to the following rules, checked after S2
   (define-before-use on the path):
-  1. Under `stdlib crypto-v1`, a bracket selector on any call is a
-     parse error regardless of the path.
-  2. Under `stdlib crypto-v2` or `crypto-v3`, a bracket selector is
-     REQUIRED on calls to the three hash-parametric entries
-     (`stdlib/crypto/merkle/path_secret`,
-     `stdlib/crypto/indexed_merkle/nonmember_secret`,
-     `stdlib/crypto/ring_sig/v1`) and is a parse error on every
-     other call (including all crypto-v1 kernels, the crypto-v3 norm
-     standalone entries, and all `user/*` calls).
-  3. The type-name MUST be a member of the node-hash-type set
-     available at the declared stdlib version: §7.7.2 under
-     `crypto-v2`, and §7.7.2 plus the §7.8.2 norm types under
-     `crypto-v3`. A name that is unknown, or defined only in a version
-     later than the file declares (e.g. a norm type under `crypto-v2`),
-     is a parse error.
-  4. Exactly one type-name per bracket; a comma inside the bracket
-     (multi-type) is a parse error.
-  5. After the type-name resolves, `node` is bound to the
-     corresponding node-byte width from §7.7.2. All vector-length
-     checks in S6 then apply with `node` substituted. In particular:
-     the `siblings` argument MUST have length `depth * node` where
-     `depth = len(dirs)` (the length of the `dirs` argument); a
-     mismatch is a type error.
-  6. For `hirose_fixed_32`: the leaf-data width `L` MUST equal 32
-     (for `merkle/path_secret`); `2 * tb + ib` MUST equal 32 (for
-     `indexed_merkle/nonmember_secret`); `skb` MUST equal 32 (for
-     `ring_sig/v1`). Any other value is a type error.
-  7. `depth` MUST be >= 1. A zero-length `dirs` argument is a type
-     error for all three entries.
+  1. A bracket selector is REQUIRED on calls to the six
+     hash-parametric entries (§7.5.2). Its one selector MUST be an
+     identifier. The bracket of every other call is under S13.
+  2. The type name MUST be a member of the node-hash-type set (§7.4)
+     available at the declared stdlib version. A name that is unknown,
+     or defined only in a version later than the file declares, is a
+     parse error (`ERR_REGISTRY`).
+  3. Exactly one type name per bracket; a comma inside the bracket is
+     a parse error.
+  4. After the type name resolves, `node` is bound to the node-byte
+     width from §7.4. All vector-length checks in S6 then apply with
+     `node` substituted. In particular: the `siblings` argument MUST
+     have length `depth * node` where `depth = len(dirs)`; a mismatch
+     is a type error.
+  5. The entry's leaf rule (§7.5.3) MUST hold for the selected type;
+     a violation is a type error (`ERR_TYPE`).
+  6. `depth` MUST be >= 1 on every entry that has a `dirs` argument. A
+     zero-length `dirs` argument is a type error.
+- **S12 (statements of §4.6).**
+  1. `ADD` with two scalar operands binds a scalar name. Otherwise it
+     binds a vector name whose length is that of its operands
+     (zero is legal), typed `byte`.
+  2. Both operands of `ASSERT_LT` are `bit`-typed, of equal length
+     `w`, `1 <= w <= MAX_LT_WIDTH`. A `++` chain is `bit`-typed iff
+     every one of its operands is.
+  3. The operands of `ASSERT_LT_BYTES` and of `ASSERT_IN_RANGE` have
+     equal length `n >= 1`.
+  4. The first operand of `MUX_INSTANCE` names an INSTANCE wire.
+  5. The integer literal of `BIT` is in `0..7`. The output of `BIT`
+     is typed `bit`; the outputs of `NIBBLE`, `MUX_INSTANCE` and `ADD`
+     are typed `byte`.
+- **S13 (selector list).** The `[ sel-list ]` production in a `call`
+  to a standalone entry (§7.2) or a `user/*` subcircuit:
+  1. An entry that declares selectors (§6.5) REQUIRES the bracket; an
+     entry that declares none, and every `user/*` call, MUST NOT have
+     one.
+  2. The list MUST hold exactly the declared number of selectors,
+     each of the declared form: an `int-lit` for an integer, a
+     `bytes-lit` or a `byte-lit` for a byte string. A wrong number, a
+     wrong form or an `ident` is `ERR_REGISTRY`.
+  3. An integer MUST be inside the declared range, and a byte string's
+     length inside the declared range of lengths; otherwise
+     `ERR_LIMIT`.
+  4. S6 then applies with the selector values substituted: a length
+     in the signature that names an integer selector is that
+     selector's value.
+- **S14 (raw-circuit statements, §4.3.6 and §5.10 - §5.15).**
+  1. The output of `NORM_EMBED` is typed `byte`.
+  2. The two operands of `ASSERT_D7_SBOX` have equal length `n >= 1`.
+  3. Every operand of `ASSERT_AES_NORM_ROUNDPAIR` and of
+     `ASSERT_AES_D7_ROUNDPAIR` has length 16.
+  4. The operands of `ASSERT_GROSTL_NORM_ROUNDPAIR` and of
+     `ASSERT_GROSTL_D7_ROUNDPAIR` have equal length, 64 or 128. The
+     round number and each of the eight shifts are in `0..255`;
+     otherwise `ERR_GATE`.
+  5. For `ASSERT_SYNDROME`: `1 <= idx_bits <= MAX_SYNDROME_INDEX_BITS`
+     and `n0 >= 1`; the first operand is `bit`-typed and its length is
+     a non-zero multiple of `idx_bits`; the second has length
+     `p >= 1` and every wire of it is public (§5.15);
+     `n0 . p <= MAX_SYNDROME_COLUMNS`; the matrix is present
+     iff `n0 >= 2` and holds `(n0 - 1) . ceil(p / 8)` bytes; the
+     syndrome work of the file, this statement included, is at most
+     `MAX_SYNDROME_WORK` (§3.7).
+  6. A parameter outside its set of values is `ERR_GATE`, a bound
+     exceeded is `ERR_LIMIT`, and an operand of the wrong length or
+     type is a type error.

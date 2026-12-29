@@ -23,20 +23,21 @@
 #include <stdint.h>
 
 /* Free-XOR label fold (branches on the public G row; XORs the secret cols). */
-void crt_label(uint8_t **cols, const gf2x_t *Grow, unsigned int n_delta,
-               size_t lambda_bytes, uint8_t *out);
+void voleith_crt_label(uint8_t **cols, const gf2x_t *Grow, unsigned int n_delta,
+                       size_t lambda_bytes, uint8_t *out);
 
 /* Per-instance residues r_tilde_{m,i} mod M_i (secret cols in, via the CT
  * masked reduction). */
-void crt_residues(const vcrt_paramvole_t *pv, uint8_t **cols, size_t lm,
-                  gf2x_t *rtilde);
+void voleith_crt_residues(const vcrt_paramvole_t *pv, uint8_t **cols, size_t lm,
+                          gf2x_t *rtilde);
 
 /* Recombine a mask share: Wtree . rtilde XOR Wgate . gatebits (secret in). */
-void crt_combine(const vcrt_paramvole_t *pv, const gf2x_t *rtilde,
-                 const uint64_t *gatebits, unsigned int lambda, uint8_t *out);
+void voleith_crt_combine(const vcrt_paramvole_t *pv, const gf2x_t *rtilde,
+                         const uint64_t *gatebits, unsigned int lambda,
+                         uint8_t *out);
 
 /* Row-wise CRT lift of one witness row through Wcrt (secret cols in). */
-void crt_lift_row(const vcrt_paramvole_t *pv, uint8_t **cols, size_t row,
-                  size_t lambda_bytes, uint8_t *out);
+void voleith_crt_lift_row(const vcrt_paramvole_t *pv, uint8_t **cols,
+                          size_t row, size_t lambda_bytes, uint8_t *out);
 
 #endif /* VOLEITH_VOLE_CRT_PROBE_H */

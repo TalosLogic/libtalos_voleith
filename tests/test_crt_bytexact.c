@@ -142,8 +142,9 @@ check_set(const struct ref_set *rs, vcrt_tables_t *t, vcrt_portfolio_t *pf,
     int ok;
 
     snprintf(name, sizeof(name), "%s build", rs->name);
-    if (vcrt_build(t, rs->set) != 0 || vcrt_portfolio_build(t, pf) != 0 ||
-        vcrt_assemble_build(t, pf, a) != 0) {
+    if (voleith_vcrt_build(t, rs->set) != 0 ||
+        voleith_vcrt_portfolio_build(t, pf) != 0 ||
+        voleith_vcrt_assemble_build(t, pf, a) != 0) {
         check(name, 0);
         return;
     }
@@ -196,7 +197,7 @@ check_set(const struct ref_set *rs, vcrt_tables_t *t, vcrt_portfolio_t *pf,
         for (unsigned int j = 0; j < n_delta; j++) {
             unsigned int ref = (unsigned int)((row[j / 64] >> (j % 64)) & 1);
 
-            if (ref != gf2x_getbit(&t->wcrt[j], r)) {
+            if (ref != voleith_gf2x_getbit(&t->wcrt[j], r)) {
                 ok = 0;
                 break;
             }

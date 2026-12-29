@@ -4,25 +4,16 @@
  *
  * grostl_gf8_internal.h - shared Grostl linear-layer and byte-level helpers.
  *
- * These are the structural pieces of Grostl that are identical whether the
- * S-box data path is expressed with the frozen 8-bit inverse (grostl_gf8_circuit
- * .c) or the FAEST paired-round norm (grostl_norm_gf8_circuit.c): the MixBytes
- * MDS (wire and byte level), the byte-level ShiftBytes / S-box / padding, the
- * spec constants, and the IV injection.  Both translation units include this
- * header so there is a single source of truth and the two circuits cannot drift
- * on the linear layer they must agree on.  The helper names are unchanged from
- * their former in-file definitions, so the frozen circuit's call sites are
- * untouched.
+ * These are the structural pieces of Grostl that do not depend on how the
+ * S-box data path is expressed (norm, grostl_norm_gf8_circuit.c; degree 7,
+ * grostl_d7_gf8_circuit.c): the MixBytes MDS (wire and byte level), the
+ * byte-level ShiftBytes / S-box / padding, the spec constants, and the IV
+ * injection.  Both translation units include this header so there is a
+ * single source of truth and the two circuits cannot drift on the linear
+ * layer they must agree on.
  *
- * Moving these definitions here is behavior-preserving: they emit the same gates
- * / compute the same bytes as before, so the frozen circuit's output,
- * fingerprints and KATs are unchanged (those depend on the emitted circuit, not
- * on where a C helper is defined).
- *
- * Grostl-specific pieces that are NOT shared stay in their own .c: ShiftBytes at
- * the wire level and the inv_in-capturing SubBytes/permute/compress traces are
- * frozen-only; the norm circuit has its own norm-form data path and witness
- * capture.  AddRoundConstant is shared through grostl_norm_round_const in
+ * Each circuit has its own data path and witness capture.
+ * AddRoundConstant is shared through grostl_norm_round_const in
  * proof/gf8_grostl_norm_const.h.
  */
 
@@ -30,8 +21,10 @@
 #define VOLEITH_GROSTL_GF8_INTERNAL_H
 
 #include "../proof/gf8_circuit.h"
-#include "aes_gf8_circuit.h" /* AES_GF8_AFFINE_MATRIX */
-#include "../core/field.h"   /* voleith_gf8_inv */
+#include "aes_key_schedule_gf8_circuit.h" /* VOLEITH_AES_GF8_AFFINE_MATRIX */
+#include "aes_sbox_gf8_internal.h"        /* aes_sbox_byte */
+#include "../core/field.h"                /* voleith_gf8_inv */
+#include "../core/util.h"                 /* voleith_secure_zero */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -87,14 +80,15 @@ static const uint8_t MUL7_MATRIX[8] = {
 /* MixBytes column: new = B * col where B's row 0 = [2,2,3,4,5,3,5,7] and
  * each subsequent row is the row above right-rotated by one. */
 static inline void
-mix_bytes_column_wires(voleith_gf8_circuit_t *c, const gf8_wire_id in[ROWS],
-                       gf8_wire_id out[ROWS])
+mix_bytes_column_wires(voleith_gf8_circuit_t *c,
+                       const voleith_gf8_wire_id in[ROWS],
+                       voleith_gf8_wire_id out[ROWS])
 {
-    gf8_wire_id a = in[0], b = in[1], cc = in[2], d = in[3];
-    gf8_wire_id e = in[4], f = in[5], g = in[6], h = in[7];
+    voleith_gf8_wire_id a = in[0], b = in[1], cc = in[2], d = in[3];
+    voleith_gf8_wire_id e = in[4], f = in[5], g = in[6], h = in[7];
 
-    gf8_wire_id m2[ROWS], m3[ROWS], m4[ROWS], m5[ROWS], m7[ROWS];
-    const gf8_wire_id ins[ROWS] = {a, b, cc, d, e, f, g, h};
+    voleith_gf8_wire_id m2[ROWS], m3[ROWS], m4[ROWS], m5[ROWS], m7[ROWS];
+    const voleith_gf8_wire_id ins[ROWS] = {a, b, cc, d, e, f, g, h};
     for (int i = 0; i < ROWS; i++) {
         m2[i] = voleith_gf8_add_linear_map(c, ins[i], MUL2_MATRIX);
         m3[i] = voleith_gf8_add_linear_map(c, ins[i], MUL3_MATRIX);
@@ -103,7 +97,7 @@ mix_bytes_column_wires(voleith_gf8_circuit_t *c, const gf8_wire_id in[ROWS],
         m7[i] = voleith_gf8_add_linear_map(c, ins[i], MUL7_MATRIX);
     }
 
-    gf8_wire_id t;
+    voleith_gf8_wire_id t;
 
     t = voleith_gf8_add_xor(c, m2[0], m2[1]);
     t = voleith_gf8_add_xor(c, t, m3[2]);
@@ -171,9 +165,10 @@ mix_bytes_column_wires(voleith_gf8_circuit_t *c, const gf8_wire_id in[ROWS],
 }
 
 static inline void
-mix_bytes_wires(voleith_gf8_circuit_t *c, gf8_wire_id *state, int columns)
+mix_bytes_wires(voleith_gf8_circuit_t *c, voleith_gf8_wire_id *state,
+                int columns)
 {
-    gf8_wire_id col_in[ROWS], col_out[ROWS];
+    voleith_gf8_wire_id col_in[ROWS], col_out[ROWS];
     for (int col = 0; col < columns; col++) {
         for (int r = 0; r < ROWS; r++)
             col_in[r] = state[r + ROWS * col];
@@ -193,10 +188,41 @@ n_blocks_for(size_t msg_bytes, size_t block_size)
     return (msg_bytes + 9 + block_size - 1) / block_size;
 }
 
+/*
+ * A message length n_blocks_for can count the padded blocks of.  Above it
+ * the sum wraps: the count was 0 (or 1, without the padding), the circuit
+ * held no compression of the message and stayed valid.
+ */
+static inline int
+grostl_msg_bytes_ok(size_t msg_bytes, size_t block_size)
+{
+    return msg_bytes <= SIZE_MAX - 9u - (block_size - 1u);
+}
+
+/*
+ * Witness bytes of a hash of msg_bytes: the message, per_block bytes for
+ * each padded block and tail bytes for the output transform.  0 for a
+ * length the builders refuse and for a sum that does not fit a size_t.
+ */
+static inline size_t
+grostl_witness_bytes_for(size_t msg_bytes, size_t block_size, size_t per_block,
+                         size_t tail)
+{
+    size_t n_blocks;
+
+    if (!grostl_msg_bytes_ok(msg_bytes, block_size))
+        return 0;
+    n_blocks = n_blocks_for(msg_bytes, block_size);
+    if (msg_bytes > SIZE_MAX - tail ||
+        n_blocks > (SIZE_MAX - tail - msg_bytes) / per_block)
+        return 0;
+    return msg_bytes + n_blocks * per_block + tail;
+}
+
 static inline void
-build_padded_block(voleith_gf8_circuit_t *c, const gf8_wire_id *msg,
+build_padded_block(voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *msg,
                    size_t msg_bytes, size_t block_index, size_t n_blocks,
-                   size_t block_size, gf8_wire_id *block_out)
+                   size_t block_size, voleith_gf8_wire_id *block_out)
 {
     uint64_t total_blocks = (uint64_t)n_blocks;
     size_t padded_len = n_blocks * block_size;
@@ -220,14 +246,14 @@ build_padded_block(voleith_gf8_circuit_t *c, const gf8_wire_id *msg,
 
 /* IV per spec §3.5: ℓ-bit big-endian representation of n. */
 static inline void
-init_iv_256_wires(voleith_gf8_circuit_t *c, gf8_wire_id *h)
+init_iv_256_wires(voleith_gf8_circuit_t *c, voleith_gf8_wire_id *h)
 {
     for (size_t i = 0; i < STATE_BYTES_256; i++)
         h[i] = voleith_gf8_add_const(c, (i == 62) ? 0x01 : 0x00);
 }
 
 static inline void
-init_iv_512_wires(voleith_gf8_circuit_t *c, gf8_wire_id *h)
+init_iv_512_wires(voleith_gf8_circuit_t *c, voleith_gf8_wire_id *h)
 {
     for (size_t i = 0; i < STATE_BYTES_512; i++)
         h[i] = voleith_gf8_add_const(c, (i == 126) ? 0x02 : 0x00);
@@ -237,21 +263,8 @@ init_iv_512_wires(voleith_gf8_circuit_t *c, gf8_wire_id *h)
  * Byte-level helpers (for the witness builders).
  * ================================================================ */
 
-/* AES S-box byte via the constant-time Fermat inverse. */
-static inline uint8_t
-aes_sbox_byte(uint8_t x)
-{
-    uint8_t t = voleith_gf8_inv(x);
-    uint8_t result = 0;
-    for (int i = 0; i < 8; i++) {
-        uint8_t masked = (uint8_t)(AES_GF8_AFFINE_MATRIX[i] & t);
-        masked ^= (uint8_t)(masked >> 4);
-        masked ^= (uint8_t)(masked >> 2);
-        masked ^= (uint8_t)(masked >> 1);
-        result |= (uint8_t)((masked & 1u) << i);
-    }
-    return (uint8_t)(result ^ 0x63);
-}
+/* The S-box byte is aes_sbox_byte (aes_sbox_gf8_internal.h): computed with
+ * the fixed inversion chain, no table. */
 
 static inline uint8_t
 gf_xtime(uint8_t b)
@@ -296,6 +309,8 @@ shift_bytes_bytes(uint8_t *state, int columns, const uint8_t shift[ROWS])
         for (int col = 0; col < columns; col++)
             state[r + ROWS * col] = row[col];
     }
+    /* A row of the state, which holds the message in the witness builders. */
+    voleith_secure_zero(row, sizeof(row));
 }
 
 static inline void
@@ -340,6 +355,8 @@ mix_bytes_bytes(uint8_t *state, int columns)
         for (int r = 0; r < ROWS; r++)
             state[r + ROWS * col] = out[r];
     }
+    voleith_secure_zero(in, sizeof(in));
+    voleith_secure_zero(out, sizeof(out));
 }
 
 static inline void

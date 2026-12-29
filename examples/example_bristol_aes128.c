@@ -25,11 +25,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-
-#include "bristol.h"
-#include "circuit.h"
-#include "proof.h"
-#include "prover.h"
+#include "voleith.h"
+#include "voleith_parsers.h"
 
 /* FIPS 197 Appendix B test vector */
 static const uint8_t KEY[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
@@ -47,13 +44,15 @@ int
 main(int argc, char **argv)
 {
     voleith_bristol_input_role_t roles[2];
-    voleith_bristol_config_t cfg;
+    /* Initialize the whole struct: max_wires 0 selects the default limit on
+     * the wire count a file may declare (bristol.h). */
+    voleith_bristol_config_t cfg = {0};
     voleith_bristol_parsed_t p;
     const voleith_params_t *params;
     voleith_proof_t proof;
     uint8_t witness[16];
     uint8_t instance[16];
-    wire_id cw;
+    voleith_wire_id cw;
     size_t ell, proof_bytes;
     int bit, rc, i;
 
@@ -108,7 +107,7 @@ main(int argc, char **argv)
 
     params = &voleith_params_em_128f;
     ell = voleith_qs_ell(p.circuit);
-    proof_bytes = voleith_proof_byte_size(params, ell);
+    proof_bytes = voleith_proof_byte_size(params, p.circuit);
 
     printf("Circuit statistics:\n");
     printf("  AND gates:       %zu (200 S-boxes x 32, Boyar-Peralta)\n",
@@ -136,12 +135,12 @@ main(int argc, char **argv)
     /* 4. Prove                                                             */
     /* ------------------------------------------------------------------ */
     memset(&proof, 0, sizeof(proof));
-    rc = voleith_prove_v2(&proof, params, p.circuit, witness,
-                          voleith_circuit_witness_byte_len(p.circuit), instance,
-                          voleith_circuit_instance_byte_len(p.circuit), FS_SEED,
-                          sizeof(FS_SEED) - 1);
+    rc = voleith_prove(&proof, params, p.circuit, witness,
+                       voleith_circuit_witness_byte_len(p.circuit), instance,
+                       voleith_circuit_instance_byte_len(p.circuit), FS_SEED,
+                       sizeof(FS_SEED) - 1, NULL, NULL);
     if (rc != 0) {
-        fprintf(stderr, "voleith_prove_v2 failed\n");
+        fprintf(stderr, "voleith_prove failed\n");
         voleith_bristol_parsed_free(&p);
         return 1;
     }
@@ -150,9 +149,9 @@ main(int argc, char **argv)
     /* ------------------------------------------------------------------ */
     /* 5. Verify                                                            */
     /* ------------------------------------------------------------------ */
-    rc = voleith_verify_v2(&proof, params, p.circuit, instance,
-                           voleith_circuit_instance_byte_len(p.circuit),
-                           FS_SEED, sizeof(FS_SEED) - 1);
+    rc = voleith_verify(&proof, params, p.circuit, instance,
+                        voleith_circuit_instance_byte_len(p.circuit), FS_SEED,
+                        sizeof(FS_SEED) - 1, NULL);
     printf("Verification: %s\n", rc == 0 ? "PASS" : "FAIL");
 
     voleith_proof_free(&proof);

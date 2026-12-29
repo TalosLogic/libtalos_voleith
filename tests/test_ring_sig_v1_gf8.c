@@ -53,7 +53,7 @@
  *       - canonical round-trip accepts
  *       - tampered sig, R, m, cfg all rejected at verify
  *       - wrong sk / wrong sibling rejected at sign (X-10 discipline)
- *       - asymmetric (aes-dm tree, aes-cmac128 owf) round-trip accepts
+ *       - asymmetric (hirose-fixed32 tree, hirose owf) round-trip accepts
  *       - NULL args + revocation != NULL rejected
  *
  *   T6a (fs_seed KAT pin):
@@ -103,7 +103,7 @@ static voleith_rs_membership_config_t
 canonical_cfg(void)
 {
     voleith_rs_membership_config_t cfg;
-    cfg.tree_hash = &voleith_node_hash_aes_dm;
+    cfg.tree_hash = &voleith_node_hash_aes_dm_norm;
     cfg.owf_hash = NULL;
     cfg.sk_bytes = 16;
     cfg.depth_m = 3;
@@ -128,15 +128,15 @@ test_validate_accepts_canonical(void)
 
     /* Asymmetric vt pair where node_bytes and cr_bits match. */
     cfg = canonical_cfg();
-    cfg.tree_hash = &voleith_node_hash_aes_dm;
-    cfg.owf_hash = &voleith_node_hash_aes_cmac128; /* both 16B, 64-bit CR */
+    cfg.tree_hash = &voleith_node_hash_hirose_fixed32_norm;
+    cfg.owf_hash = &voleith_node_hash_hirose_norm; /* both 32B, 128-bit CR */
     check("validate: matching-size asymmetric owf accepted",
           voleith_rs_membership_validate(&cfg) == 0);
 
     /* Stronger owf than tree is allowed (owf >= tree). */
     cfg = canonical_cfg();
-    cfg.tree_hash = &voleith_node_hash_aes_dm; /* 16B, 64-bit CR */
-    cfg.owf_hash = &voleith_node_hash_aes_dm;  /* equal CR ok */
+    cfg.tree_hash = &voleith_node_hash_aes_dm_norm; /* 16B, 64-bit CR */
+    cfg.owf_hash = &voleith_node_hash_aes_dm_norm;  /* equal CR ok */
     check("validate: equal-cr asymmetric owf accepted",
           voleith_rs_membership_validate(&cfg) == 0);
 }
@@ -177,10 +177,10 @@ test_validate_rejects_malformed(void)
     check("validate: sk_bytes == 0 rejected",
           voleith_rs_membership_validate(&cfg) != 0);
 
-    /* Mismatched node_bytes: aes-dm (16) vs grostl-256 (32). */
+    /* Mismatched node_bytes: aes-dm (16) vs grostl-256-fixed (32). */
     cfg = canonical_cfg();
-    cfg.tree_hash = &voleith_node_hash_aes_dm;
-    cfg.owf_hash = &voleith_node_hash_grostl256;
+    cfg.tree_hash = &voleith_node_hash_aes_dm_norm;
+    cfg.owf_hash = &voleith_node_hash_grostl256_fixed_norm;
     check("validate: mismatched owf node_bytes rejected",
           voleith_rs_membership_validate(&cfg) != 0);
 
@@ -192,18 +192,18 @@ test_validate_rejects_malformed(void)
      * not invoked by validate so the copy is safe.
      */
     {
-        voleith_node_hash_vt weak_owf = voleith_node_hash_aes_dm;
+        voleith_node_hash_vt weak_owf = voleith_node_hash_aes_dm_norm;
         weak_owf.cr_bits = 32; /* weaker than tree's 64 */
         cfg = canonical_cfg();
-        cfg.tree_hash = &voleith_node_hash_aes_dm; /* 16B, 64-bit CR */
-        cfg.owf_hash = &weak_owf;                  /* 16B, 32-bit CR */
+        cfg.tree_hash = &voleith_node_hash_aes_dm_norm; /* 16B, 64-bit CR */
+        cfg.owf_hash = &weak_owf;                       /* 16B, 32-bit CR */
         check("validate: weaker owf cr_bits rejected",
               voleith_rs_membership_validate(&cfg) != 0);
     }
 
     /* Fixed-leaf sk_bytes mismatch: hirose-fixed32 requires sk_bytes == 32. */
     cfg = canonical_cfg();
-    cfg.tree_hash = &voleith_node_hash_hirose_fixed32;
+    cfg.tree_hash = &voleith_node_hash_hirose_fixed32_norm;
     cfg.owf_hash = NULL;
     cfg.sk_bytes = 16; /* wrong: vt requires 32 */
     check("validate: fixed-leaf sk_bytes mismatch rejected",
@@ -216,8 +216,8 @@ test_validate_rejects_malformed(void)
 
     /* Asymmetric: fixed-leaf as the owf_hash, tree variable-leaf. */
     cfg = canonical_cfg();
-    cfg.tree_hash = &voleith_node_hash_hirose;        /* variable, 32B, 128 */
-    cfg.owf_hash = &voleith_node_hash_hirose_fixed32; /* fixed-32 */
+    cfg.tree_hash = &voleith_node_hash_hirose_norm; /* variable, 32B, 128 */
+    cfg.owf_hash = &voleith_node_hash_hirose_fixed32_norm; /* fixed-32 */
     cfg.sk_bytes = 16; /* wrong for the fixed-leaf owf */
     check("validate: fixed-leaf owf sk_bytes mismatch rejected",
           voleith_rs_membership_validate(&cfg) != 0);
@@ -257,18 +257,18 @@ test_fingerprint_each_field_bound(void)
 
     /* tree_hash (changes via name). */
     mut = base;
-    mut.tree_hash = &voleith_node_hash_aes_cmac128;
+    mut.tree_hash = &voleith_node_hash_hirose_norm;
     (void)voleith_rsv1_config_fingerprint(&mut, fp_mut);
     check("field bound: tree_hash",
           memcmp(fp_base, fp_mut, sizeof(fp_base)) != 0);
 
     /* owf_hash (NULL -> non-NULL with same effective name still changes
      * the encoding because owf_name is taken from owf_vt directly, but
-     * here the NULL fallback uses tree_hash->name = "aes-dm" while a
-     * distinct owf_hash also named "aes-dm" would tie - pick a vt with
+     * here the NULL fallback uses tree_hash->name = "aes-dm-norm" while a
+     * distinct owf_hash also named "aes-dm-norm" would tie - pick a vt with
      * a different name so the binding test is meaningful). */
     mut = base;
-    mut.owf_hash = &voleith_node_hash_aes_cmac128;
+    mut.owf_hash = &voleith_node_hash_hirose_norm;
     (void)voleith_rsv1_config_fingerprint(&mut, fp_mut);
     check("field bound: owf_hash",
           memcmp(fp_base, fp_mut, sizeof(fp_base)) != 0);
@@ -320,23 +320,28 @@ test_fingerprint_null_args(void)
  * Pins the byte-exact fingerprint of the fixture from design §5.1 (and
  * the T6a fs_seed KAT):
  *
- *   cfg = { tree_hash = &voleith_node_hash_aes_dm,  (name = "aes-dm")
- *           owf_hash  = NULL,  (effective owf = tree, name = "aes-dm")
+ *   cfg = { tree_hash = &voleith_node_hash_aes_dm_norm,
+ *                                             (name = "aes-dm-norm")
+ *           owf_hash  = NULL,  (effective owf = tree, same name)
  *           sk_bytes  = 16,
  *           depth_m   = 3,
  *           depth_r   = 0 }
  *
  * Expected absorbed bytes (canonical encoding, hex):
  *   "voleith-rsv1-cf-v1\x00"
- *   06000000  "aes-dm"
- *   06000000  "aes-dm"
+ *   0b000000  "aes-dm-norm"
+ *   0b000000  "aes-dm-norm"
  *   1000000000000000
  *   0300000000000000
  *   0000000000000000
  *
  * Expected fingerprint (SHAKE-256 truncated to 16 bytes, derived once
  * with Python hashlib.shake_256; bake it in as a regression KAT):
- *   3f 60 4d 04 78 7e a0 f5 b2 ad ea bf f5 83 78 7a
+ *   a8 31 97 d6 89 4d 4b 01 34 3f 0b 13 cf 0d cb cc
+ *
+ * Re-pinned in 2.0.0 when the fixture moved from the frozen aes-dm vt
+ * (fingerprint 3f604d04787ea0f5b2adeabff583787a) to its norm twin; the
+ * encoding did not change.
  *
  * Any future change to the canonical encoding or the canonical fixture
  * breaks this KAT loudly - that is the point.
@@ -345,8 +350,8 @@ static void
 test_fingerprint_kat_pin(void)
 {
     static const uint8_t expected[VOLEITH_RSV1_CONFIG_FINGERPRINT_BYTES] = {
-        0x3f, 0x60, 0x4d, 0x04, 0x78, 0x7e, 0xa0, 0xf5,
-        0xb2, 0xad, 0xea, 0xbf, 0xf5, 0x83, 0x78, 0x7a,
+        0xa8, 0x31, 0x97, 0xd6, 0x89, 0x4d, 0x4b, 0x01,
+        0x34, 0x3f, 0x0b, 0x13, 0xcf, 0x0d, 0xcb, 0xcc,
     };
     voleith_rs_membership_config_t cfg = canonical_cfg();
     uint8_t fp[VOLEITH_RSV1_CONFIG_FINGERPRINT_BYTES];
@@ -529,13 +534,13 @@ t3_teardown(voleith_gf8_circuit_t *c, uint8_t *sk, uint8_t *siblings,
  * config.  Hand-derived from:
  *
  *   W                = 16 (aes-dm node_bytes)
- *   leaf_invin       = dm_n_aes(16) * 200 = 1 * 200 = 200
- *   inode_invin      = 200 (one AES-128 per DM inode)
+ *   leaf_invin       = dm_n_aes(16) * 160 = 1 * 160 = 160
+ *   inode_invin      = 160 (one norm AES-128 per DM inode)
  *   depth_m          = 3
  *
- *   witness bytes    = sk(16) + dirs(3) + siblings(48) + leaf_invin(200)
- *                    + 3 * inode_invin(200)
- *                    = 16 + 3 + 48 + 200 + 600 = 867
+ *   witness bytes    = sk(16) + dirs(3) + siblings(48) + leaf_invin(160)
+ *                    + 3 * inode_invin(160)
+ *                    = 16 + 3 + 48 + 160 + 480 = 707
  *   instance bytes   = W (root) = 16
  * ================================================================ */
 static void
@@ -556,12 +561,12 @@ test_build_circuit_counts_aes_dm(void)
     check("layout: siblings_off == 19", layout.siblings_off == 19);
     check("layout: siblings_bytes == 48", layout.siblings_bytes == 48);
     check("layout: owf_invin_off == 67", layout.owf_invin_off == 67);
-    check("layout: owf_invin_bytes == 200", layout.owf_invin_bytes == 200);
-    check("layout: path_invin_off == 267", layout.path_invin_off == 267);
-    check("layout: path_invin_per_level == 200",
-          layout.path_invin_per_level == 200);
-    check("layout: path_invin_bytes == 600", layout.path_invin_bytes == 600);
-    check("layout: witness_bytes == 867", layout.witness_bytes == 867);
+    check("layout: owf_invin_bytes == 160", layout.owf_invin_bytes == 160);
+    check("layout: path_invin_off == 227", layout.path_invin_off == 227);
+    check("layout: path_invin_per_level == 160",
+          layout.path_invin_per_level == 160);
+    check("layout: path_invin_bytes == 480", layout.path_invin_bytes == 480);
+    check("layout: witness_bytes == 707", layout.witness_bytes == 707);
 
     check("layout: inst_root_off == 0", layout.inst_root_off == 0);
     check("layout: inst_root_bytes == 16", layout.inst_root_bytes == 16);
@@ -709,7 +714,7 @@ test_build_circuit_eval_wrong_sibling(void)
  * T3 test 6: asymmetric vt pair (tree_hash != owf_hash) with matching
  * node_bytes round-trips.
  *
- * tree = aes-dm (16B, 64-bit CR), owf = aes-cmac128 (16B, 64-bit CR).
+ * tree = hirose-fixed32 (32B, 128-bit CR), owf = hirose (32B, 128-bit CR).
  * Validate accepts (equal cr_bits is allowed).  Eval succeeds.
  * ================================================================ */
 static void
@@ -720,8 +725,8 @@ test_build_circuit_eval_asymmetric_owf(void)
     voleith_rs_membership_layout_t layout;
     uint8_t *sk, *siblings, *root, *witness, *instance;
 
-    cfg.tree_hash = &voleith_node_hash_aes_dm;
-    cfg.owf_hash = &voleith_node_hash_aes_cmac128;
+    cfg.tree_hash = &voleith_node_hash_hirose_fixed32_norm;
+    cfg.owf_hash = &voleith_node_hash_hirose_norm;
     cfg.sk_bytes = 16;
     cfg.depth_m = 3;
     cfg.depth_r = 0;
@@ -732,7 +737,7 @@ test_build_circuit_eval_asymmetric_owf(void)
     uint8_t *wires = calloc(nW > 0 ? nW : 1, 1);
     assert(wires);
 
-    check("eval: asymmetric (aes-dm tree, aes-cmac owf) satisfies",
+    check("eval: asymmetric (hirose-fixed32 tree, hirose owf) satisfies",
           voleith_gf8_circuit_eval(c, witness, instance, wires) == 1);
 
     free(wires);
@@ -1047,12 +1052,12 @@ test_ring_build_padded_5_members(void)
      *   level 2 sibling = inode_hash(inode_hash(leaf[0], leaf[1]),
      *                                inode_hash(leaf[2], leaf[3]))
      */
-    uint8_t zero_node[MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t zero_node[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
 
     check("ring_build (padded): member 4 level-0 sibling is sentinel zero",
           memcmp(paths[4].siblings + 0 * W, zero_node, W) == 0);
 
-    uint8_t expected_zz[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t expected_zz[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     MUST_OK(vt->inode_hash(zero_node, zero_node, expected_zz));
     check("ring_build (padded): member 4 level-1 sibling = inode(0,0)",
           memcmp(paths[4].siblings + 1 * W, expected_zz, W) == 0);
@@ -1156,7 +1161,7 @@ test_ring_build_argument_validation(void)
  *   - tamper sig / R / m / cfg all rejected at verify
  *   - wrong sk / wrong sibling rejected at sign (X-10 discipline:
  *     prove sees a non-satisfying witness and returns nonzero)
- *   - asymmetric (aes-dm tree, aes-cmac128 owf) round-trip
+ *   - asymmetric (hirose-fixed32 tree, hirose owf) round-trip
  *
  * EM-128f is the cheapest standard parameter set and gives reasonable
  * grinding-loop time for a depth-3 8-leaf ring.
@@ -1299,7 +1304,7 @@ test_fs_seed_null_args(void)
  * T6a: byte-exact fs_seed KAT pin (design §5.1).
  *
  * Canonical fixture:
- *   cfg = { tree_hash = &voleith_node_hash_aes_dm, owf_hash = NULL,
+ *   cfg = { tree_hash = &voleith_node_hash_aes_dm_norm, owf_hash = NULL,
  *           sk_bytes = 16, depth_m = 3, depth_r = 0 }
  *   R   = 0x01 0x02 ... 0x10           (16 bytes counting up)
  *   V   = NULL (revocation disabled)    (absorbs 16 zero bytes)
@@ -1308,14 +1313,14 @@ test_fs_seed_null_args(void)
  * Absorb stream (89 bytes total):
  *   01                                                  version
  *   564f4c456974482d52537631 00000000                   domain tag
- *   3f604d04787ea0f5b2adeabff583787a                    cfg_fingerprint
+ *   a83197d6894d4b01343f0b13cf0dcbcc                    cfg_fingerprint
  *   0102030405060708090a0b0c0d0e0f10                    R
  *   00000000000000000000000000000000                    V_zero
  *   0000000000000010                                    m_len BE
  *   52537631204b4154206d657373616765                    m
  *
- * Expected SHAKE-256 squeeze-16:
- *   6f 30 c8 27 cd b0 7c 88 36 37 0a 0a a0 a2 ae 59
+ * Expected SHAKE-256 squeeze, first 16 of 64 bytes:
+ *   0f a1 ef 9c 46 0e 68 2d e4 93 29 f0 a1 d4 85 9e
  *
  * Reference derivation (one-off Python; reproduce by hand if needed):
  *   python3 -c '
@@ -1323,12 +1328,12 @@ test_fs_seed_null_args(void)
  *     absorb = (
  *       bytes([1])
  *       + b"VOLEitH-RSv1" + bytes(4)
- *       + bytes.fromhex("3f604d04787ea0f5b2adeabff583787a")
+ *       + bytes.fromhex("a83197d6894d4b01343f0b13cf0dcbcc")
  *       + bytes(range(1, 17))
  *       + bytes(16)
  *       + (16).to_bytes(8, "big")
  *       + b"RSv1 KAT message")
- *     print(hashlib.shake_256(absorb).digest(16).hex())
+ *     print(hashlib.shake_256(absorb).digest(64).hex())
  *   '
  *
  * Once this KAT is tagged it is a compat boundary: any subsequent
@@ -1339,9 +1344,15 @@ test_fs_seed_null_args(void)
 static void
 test_fs_seed_kat_pin(void)
 {
+    /* Re-pinned in 2.0.0: the fixture's tree hash is the norm aes-dm vt, so
+     * the absorbed cfg fingerprint changed.  The absorb layout did not. */
     static const uint8_t expected[VOLEITH_RSV1_FS_SEED_BYTES] = {
-        0x6f, 0x30, 0xc8, 0x27, 0xcd, 0xb0, 0x7c, 0x88,
-        0x36, 0x37, 0x0a, 0x0a, 0xa0, 0xa2, 0xae, 0x59,
+        0x0f, 0xa1, 0xef, 0x9c, 0x46, 0x0e, 0x68, 0x2d, 0xe4, 0x93, 0x29,
+        0xf0, 0xa1, 0xd4, 0x85, 0x9e, 0x72, 0x98, 0x2a, 0xd2, 0x14, 0xa3,
+        0x0c, 0x74, 0x15, 0xff, 0x26, 0x90, 0xf4, 0x81, 0x49, 0xbf, 0x4f,
+        0x85, 0x57, 0xde, 0xdc, 0x17, 0x12, 0x1a, 0x2f, 0xcf, 0xb1, 0xb4,
+        0x69, 0xca, 0x35, 0xd5, 0x63, 0x58, 0xce, 0xed, 0xe3, 0xe3, 0xa6,
+        0xec, 0xed, 0x71, 0x82, 0x72, 0x88, 0xd8, 0xbe, 0x07,
     };
     voleith_rs_membership_config_t cfg = canonical_cfg();
     uint8_t R[16];
@@ -1382,47 +1393,47 @@ test_rsv1_sign_verify_roundtrip(void)
 
     t6_build_ring(&cfg, &sks, &root, &paths, &sib_storage);
 
-    int sign_rc =
-        voleith_rsv1_sign(&sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES,
-                          root, &paths[T6_SIGNER], NULL, NULL, m, m_len);
+    int sign_rc = voleith_rsv1_sign(
+        &sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES, root,
+        &paths[T6_SIGNER], NULL, NULL, m, m_len, NULL, NULL);
     check("sign: canonical roundtrip succeeds", sign_rc == 0);
     check("sign: sig.data populated", sig.data != NULL && sig.len > 0);
 
     if (sign_rc == 0) {
-        int verify_rc =
-            voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m, m_len);
+        int verify_rc = voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m,
+                                            m_len, NULL);
         check("verify: matching sig accepts", verify_rc == 0);
 
         /* Tamper proof bytes. */
         sig.data[0] ^= 0x01;
         check("verify: tampered sig rejects",
-              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m, m_len) ==
-                  -1);
+              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m, m_len,
+                                  NULL) == -1);
         sig.data[0] ^= 0x01;
 
         /* Tamper R. */
-        uint8_t bad_root[MERKLE_VT_MAX_NODE_BYTES];
+        uint8_t bad_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
         memcpy(bad_root, root, cfg.tree_hash->node_bytes);
         bad_root[0] ^= 0x01;
         check("verify: tampered R rejects",
-              voleith_rsv1_verify(&sig, &cfg, &params, bad_root, NULL, m,
-                                  m_len) == -1);
+              voleith_rsv1_verify(&sig, &cfg, &params, bad_root, NULL, m, m_len,
+                                  NULL) == -1);
 
         /* Tamper m. */
         uint8_t bad_m[sizeof(m)];
         memcpy(bad_m, m, m_len);
         bad_m[0] ^= 0x01;
         check("verify: tampered m rejects",
-              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, bad_m,
-                                  m_len) == -1);
+              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, bad_m, m_len,
+                                  NULL) == -1);
 
         /* Tamper cfg (different depth_m -> different fingerprint -> different
          * fs_seed -> verifier-side challenges desynchronised). */
         voleith_rs_membership_config_t cfg_bad = cfg;
         cfg_bad.depth_m = cfg.depth_m + 1;
         check("verify: tampered cfg rejects",
-              voleith_rsv1_verify(&sig, &cfg_bad, &params, root, NULL, m,
-                                  m_len) == -1);
+              voleith_rsv1_verify(&sig, &cfg_bad, &params, root, NULL, m, m_len,
+                                  NULL) == -1);
     }
 
     voleith_ring_sig_free(&sig);
@@ -1452,7 +1463,7 @@ test_rsv1_sign_wrong_sk_rejected(void)
      */
     int rc = voleith_rsv1_sign(&sig, &cfg, &params, sks + 2 * T6_SK_BYTES, root,
                                &paths[T6_SIGNER], NULL, NULL,
-                               (const uint8_t *)"x", 1);
+                               (const uint8_t *)"x", 1, NULL, NULL);
     check("sign: wrong sk rejected", rc == -1);
     check("sign: failed sign leaves sig zeroed",
           sig.data == NULL && sig.len == 0);
@@ -1491,9 +1502,9 @@ test_rsv1_sign_wrong_sibling_rejected(void)
     voleith_rs_membership_path_t bad_path = paths[T6_SIGNER];
     bad_path.siblings = bad_sib;
 
-    int rc =
-        voleith_rsv1_sign(&sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES,
-                          root, &bad_path, NULL, NULL, (const uint8_t *)"x", 1);
+    int rc = voleith_rsv1_sign(&sig, &cfg, &params,
+                               sks + T6_SIGNER * T6_SK_BYTES, root, &bad_path,
+                               NULL, NULL, (const uint8_t *)"x", 1, NULL, NULL);
     check("sign: tampered sibling rejected", rc == -1);
 
     free(bad_sib);
@@ -1509,8 +1520,8 @@ test_rsv1_sign_verify_asymmetric_owf(void)
 {
     voleith_rs_membership_config_t cfg = canonical_cfg();
     voleith_params_t params = t6_params();
-    cfg.tree_hash = &voleith_node_hash_aes_dm;
-    cfg.owf_hash = &voleith_node_hash_aes_cmac128;
+    cfg.tree_hash = &voleith_node_hash_hirose_fixed32_norm;
+    cfg.owf_hash = &voleith_node_hash_hirose_norm;
     cfg.sk_bytes = T6_SK_BYTES;
 
     uint8_t *sks, *root;
@@ -1522,15 +1533,15 @@ test_rsv1_sign_verify_asymmetric_owf(void)
 
     const uint8_t m[] = "asymmetric roundtrip";
     size_t m_len = sizeof(m) - 1;
-    int sign_rc =
-        voleith_rsv1_sign(&sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES,
-                          root, &paths[T6_SIGNER], NULL, NULL, m, m_len);
+    int sign_rc = voleith_rsv1_sign(
+        &sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES, root,
+        &paths[T6_SIGNER], NULL, NULL, m, m_len, NULL, NULL);
     check("sign (asymmetric): succeeds", sign_rc == 0);
 
     if (sign_rc == 0) {
         check("verify (asymmetric): accepts",
-              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m, m_len) ==
-                  0);
+              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m, m_len,
+                                  NULL) == 0);
     }
 
     voleith_ring_sig_free(&sig);
@@ -1584,23 +1595,23 @@ test_rsv1_anonymity_smoke(void)
 
     t6_build_ring(&cfg, &sks, &root, &paths, &sib_storage);
 
-    int rcA =
-        voleith_rsv1_sign(&sigA, &cfg, &params, sks + signerA * T6_SK_BYTES,
-                          root, &paths[signerA], NULL, NULL, m, m_len);
-    int rcB =
-        voleith_rsv1_sign(&sigB, &cfg, &params, sks + signerB * T6_SK_BYTES,
-                          root, &paths[signerB], NULL, NULL, m, m_len);
+    int rcA = voleith_rsv1_sign(
+        &sigA, &cfg, &params, sks + signerA * T6_SK_BYTES, root,
+        &paths[signerA], NULL, NULL, m, m_len, NULL, NULL);
+    int rcB = voleith_rsv1_sign(
+        &sigB, &cfg, &params, sks + signerB * T6_SK_BYTES, root,
+        &paths[signerB], NULL, NULL, m, m_len, NULL, NULL);
     check("anonymity: signerA signs", rcA == 0);
     check("anonymity: signerB signs", rcB == 0);
 
     if (rcA == 0 && rcB == 0) {
         /* Both proofs verify. */
         check("anonymity: signerA proof verifies",
-              voleith_rsv1_verify(&sigA, &cfg, &params, root, NULL, m, m_len) ==
-                  0);
+              voleith_rsv1_verify(&sigA, &cfg, &params, root, NULL, m, m_len,
+                                  NULL) == 0);
         check("anonymity: signerB proof verifies",
-              voleith_rsv1_verify(&sigB, &cfg, &params, root, NULL, m, m_len) ==
-                  0);
+              voleith_rsv1_verify(&sigB, &cfg, &params, root, NULL, m, m_len,
+                                  NULL) == 0);
 
         /* (a) Distinct proof bytes. */
         int same_len = (sigA.len == sigB.len);
@@ -1613,7 +1624,7 @@ test_rsv1_anonymity_smoke(void)
          * the 8 leaf nodes (the public ring contents) and scan each
          * proof for a contiguous-byte match. */
         for (size_t i = 0; i < T6_N; i++) {
-            uint8_t leaf[MERKLE_VT_MAX_NODE_BYTES];
+            uint8_t leaf[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
             MUST_OK(
                 owf_vt->leaf_hash(sks + i * T6_SK_BYTES, T6_SK_BYTES, leaf));
             check("anonymity: leaf node not embedded in sigA",
@@ -1641,7 +1652,7 @@ static void
 test_rsv1_sign_verify_hirose_roundtrip(void)
 {
     voleith_rs_membership_config_t cfg = {
-        .tree_hash = &voleith_node_hash_hirose,
+        .tree_hash = &voleith_node_hash_hirose_norm,
         .owf_hash = NULL,
         .sk_bytes = 32, /* matches hirose node_bytes */
         .depth_m = 3,
@@ -1672,22 +1683,22 @@ test_rsv1_sign_verify_hirose_roundtrip(void)
 
     int sign_rc =
         voleith_rsv1_sign(&sig, &cfg, &params, sks + signer * sk_bytes, root,
-                          &paths[signer], NULL, NULL, m, m_len);
+                          &paths[signer], NULL, NULL, m, m_len, NULL, NULL);
     check("hirose: sign succeeds", sign_rc == 0);
     check("hirose: sig.data populated", sig.data != NULL && sig.len > 0);
 
     if (sign_rc == 0) {
         check("hirose: verify accepts",
-              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m, m_len) ==
-                  0);
+              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, m, m_len,
+                                  NULL) == 0);
 
         /* Tamper m: verify must reject. */
         uint8_t bad_m[sizeof(m)];
         memcpy(bad_m, m, m_len);
         bad_m[0] ^= 0x01;
         check("hirose: verify rejects tampered m",
-              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, bad_m,
-                                  m_len) == -1);
+              voleith_rsv1_verify(&sig, &cfg, &params, root, NULL, bad_m, m_len,
+                                  NULL) == -1);
     }
 
     voleith_ring_sig_free(&sig);
@@ -1714,56 +1725,60 @@ test_rsv1_sign_verify_null_args(void)
 
     check("sign: NULL sig_out rejected",
           voleith_rsv1_sign(NULL, &cfg, &params, sk, R, &path, NULL, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     check("sign: NULL cfg rejected",
           voleith_rsv1_sign(&sig, NULL, &params, sk, R, &path, NULL, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     check("sign: NULL params rejected",
           voleith_rsv1_sign(&sig, &cfg, NULL, sk, R, &path, NULL, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     check("sign: NULL sk rejected",
           voleith_rsv1_sign(&sig, &cfg, &params, NULL, R, &path, NULL, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     check("sign: NULL membership_root rejected",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, NULL, &path, NULL, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     check("sign: NULL membership rejected",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, R, NULL, NULL, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     {
         voleith_rs_membership_path_t bad = {0};
         check("sign: NULL membership->siblings rejected",
               voleith_rsv1_sign(&sig, &cfg, &params, sk, R, &bad, NULL, NULL,
-                                (const uint8_t *)"x", 1) == -1);
+                                (const uint8_t *)"x", 1, NULL, NULL) == -1);
     }
     check("sign: m=NULL with m_len > 0 rejected",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, R, &path, NULL, NULL, NULL,
-                            1) == -1);
+                            1, NULL, NULL) == -1);
     /* When depth_r == 0, supplying either revocation arg is invalid. */
     check("sign: revocation_root != NULL rejected (depth_r == 0)",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, R, &path, R, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     check("sign: revocation != NULL rejected (depth_r == 0)",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, R, &path, NULL, &path,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
 
     check("verify: NULL sig rejected",
-          voleith_rsv1_verify(NULL, &cfg, &params, R, NULL, NULL, 0) == -1);
+          voleith_rsv1_verify(NULL, &cfg, &params, R, NULL, NULL, 0, NULL) ==
+              -1);
     check("verify: NULL cfg rejected",
-          voleith_rsv1_verify(&dummy_sig, NULL, &params, R, NULL, NULL, 0) ==
-              -1);
+          voleith_rsv1_verify(&dummy_sig, NULL, &params, R, NULL, NULL, 0,
+                              NULL) == -1);
     check("verify: NULL params rejected",
-          voleith_rsv1_verify(&dummy_sig, &cfg, NULL, R, NULL, NULL, 0) == -1);
+          voleith_rsv1_verify(&dummy_sig, &cfg, NULL, R, NULL, NULL, 0, NULL) ==
+              -1);
     check("verify: NULL R rejected",
-          voleith_rsv1_verify(&dummy_sig, &cfg, &params, NULL, NULL, NULL, 0) ==
-              -1);
+          voleith_rsv1_verify(&dummy_sig, &cfg, &params, NULL, NULL, NULL, 0,
+                              NULL) == -1);
     check("verify: NULL sig.data rejected",
-          voleith_rsv1_verify(&sig, &cfg, &params, R, NULL, NULL, 0) == -1);
-    check("verify: m=NULL with m_len > 0 rejected",
-          voleith_rsv1_verify(&dummy_sig, &cfg, &params, R, NULL, NULL, 1) ==
+          voleith_rsv1_verify(&sig, &cfg, &params, R, NULL, NULL, 0, NULL) ==
               -1);
+    check("verify: m=NULL with m_len > 0 rejected",
+          voleith_rsv1_verify(&dummy_sig, &cfg, &params, R, NULL, NULL, 1,
+                              NULL) == -1);
     check("verify: V_or_null != NULL rejected (depth_r == 0)",
-          voleith_rsv1_verify(&dummy_sig, &cfg, &params, R, R, NULL, 0) == -1);
+          voleith_rsv1_verify(&dummy_sig, &cfg, &params, R, R, NULL, 0, NULL) ==
+              -1);
 
     /* ring_sig_free safe on zeroed / NULL data. */
     voleith_ring_sig_free(&sig);
@@ -1794,7 +1809,7 @@ t7_make_sig(voleith_rs_membership_config_t *cfg_out,
     MUST_OK(voleith_rsv1_sign(sig_out, cfg_out, params_out,
                               *sks_out + T6_SIGNER * T6_SK_BYTES, *root_out,
                               &(*paths_out)[T6_SIGNER], NULL, NULL,
-                              (const uint8_t *)"T7", 2));
+                              (const uint8_t *)"T7", 2, NULL, NULL));
     assert(sig_out->data != NULL && sig_out->len > 0);
 }
 
@@ -1919,7 +1934,7 @@ test_ring_sig_pack_unpack_roundtrip(void)
     /* Unpacked sig still verifies against the original ring. */
     check("unpack: roundtripped sig verifies",
           voleith_rsv1_verify(&sig2, &cfg, &params, root, NULL,
-                              (const uint8_t *)"T7", 2) == 0);
+                              (const uint8_t *)"T7", 2, NULL) == 0);
 
     free(buf);
     voleith_ring_sig_free(&sig);
@@ -1988,6 +2003,12 @@ test_ring_sig_unpack_version_mismatch(void)
     buf[4] = 0;
     check("unpack: version=0 rejected",
           voleith_ring_sig_unpack(&sig2, buf, buf_len, &cfg, &params) == -1);
+
+    /* The 1.x envelope version. */
+    buf[4] = 1u;
+    check("unpack: 1.x version (1) rejected",
+          voleith_ring_sig_unpack(&sig2, buf, buf_len, &cfg, &params) == -1);
+    check("format version is 2", VOLEITH_RING_SIG_FORMAT_VERSION == 2u);
 
     free(buf);
     voleith_ring_sig_free(&sig);
@@ -2355,22 +2376,22 @@ test_rsv1_revocation_roundtrip(void)
 
     int sign_rc = voleith_rsv1_sign(
         &sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES, root,
-        &paths[T6_SIGNER], rev_root, &rev_path, m, m_len);
+        &paths[T6_SIGNER], rev_root, &rev_path, m, m_len, NULL, NULL);
     check("rev: sign succeeds (leaf not in V)", sign_rc == 0);
     check("rev: sig.data populated", sig.data != NULL && sig.len > 0);
 
     if (sign_rc == 0) {
         check("rev: verify accepts canonical roundtrip",
-              voleith_rsv1_verify(&sig, &cfg, &params, root, rev_root, m,
-                                  m_len) == 0);
+              voleith_rsv1_verify(&sig, &cfg, &params, root, rev_root, m, m_len,
+                                  NULL) == 0);
 
         /* Tamper V at verify: byte flip on rev_root. */
         uint8_t bad_rev[T8_VALUE_BYTES];
         memcpy(bad_rev, rev_root, T8_VALUE_BYTES);
         bad_rev[0] ^= 0x01;
         check("rev: verify rejects tampered V",
-              voleith_rsv1_verify(&sig, &cfg, &params, root, bad_rev, m,
-                                  m_len) == -1);
+              voleith_rsv1_verify(&sig, &cfg, &params, root, bad_rev, m, m_len,
+                                  NULL) == -1);
 
         /* Tamper m. */
         uint8_t bad_m[sizeof(m)];
@@ -2378,7 +2399,7 @@ test_rsv1_revocation_roundtrip(void)
         bad_m[0] ^= 0x02;
         check("rev: verify rejects tampered m",
               voleith_rsv1_verify(&sig, &cfg, &params, root, rev_root, bad_m,
-                                  m_len) == -1);
+                                  m_len, NULL) == -1);
     }
 
     voleith_ring_sig_free(&sig);
@@ -2417,9 +2438,10 @@ test_rsv1_revocation_tampered_sibling_rejected(void)
     rev_path.rev_low_next = adj_next_value;
     rev_path.rev_next_index = adj_next_index;
 
-    int sign_rc = voleith_rsv1_sign(
-        &sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES, root,
-        &paths[T6_SIGNER], rev_root, &rev_path, (const uint8_t *)"x", 1);
+    int sign_rc =
+        voleith_rsv1_sign(&sig, &cfg, &params, sks + T6_SIGNER * T6_SK_BYTES,
+                          root, &paths[T6_SIGNER], rev_root, &rev_path,
+                          (const uint8_t *)"x", 1, NULL, NULL);
     /* The recomputed V root inside the circuit disagrees with the
      * supplied V; circuit_eval fails; X-10 prove rejects up-front. */
     check("rev: sign rejects tampered rev_sibling", sign_rc == -1);
@@ -2502,20 +2524,20 @@ test_rsv1_revocation_missing_args_rejected(void)
     /* depth_r > 0: missing revocation_root rejected. */
     check("sign: depth_r > 0 with NULL revocation_root rejected",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, R, &path, NULL, &rev_path,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     /* depth_r > 0: missing revocation rejected. */
     check("sign: depth_r > 0 with NULL revocation rejected",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, R, &path, V, NULL,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
     /* depth_r > 0: revocation supplied but NULL rev_siblings rejected. */
     check("sign: depth_r > 0 with NULL rev_siblings rejected",
           voleith_rsv1_sign(&sig, &cfg, &params, sk, R, &path, V, &rev_path,
-                            (const uint8_t *)"x", 1) == -1);
+                            (const uint8_t *)"x", 1, NULL, NULL) == -1);
 
     /* Verify side: depth_r > 0 with NULL V rejected. */
     check("verify: depth_r > 0 with NULL V rejected",
-          voleith_rsv1_verify(&dummy_sig, &cfg, &params, R, NULL, NULL, 0) ==
-              -1);
+          voleith_rsv1_verify(&dummy_sig, &cfg, &params, R, NULL, NULL, 0,
+                              NULL) == -1);
 }
 
 int

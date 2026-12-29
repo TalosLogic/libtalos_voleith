@@ -3,10 +3,10 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * test_shipshape_crypto_v2_proof.c - prove / verify round-trip for a
- * hash-parametric registry entry (MR4 / 4b of
- * the crypto-v2 implementation plan).
+ * hash-parametric registry entry.
  *
- * Uses ring_sig/v1[aes_dm] because it is an assertion-only entry (the
+ * Uses ring_sig/v1 under aes_dm_norm and aes_dm_d7 because it is an
+ * assertion-only entry (the
  * root is an INSTANCE wire), so a wrong Merkle path is unsatisfiable and
  * the prover must reject it before emitting a proof.  This closes the
  * loop: parse -> witness-gen -> prove -> verify, with no change to the
@@ -16,7 +16,7 @@
  *
  *   valid_roundtrip:
  *     - Build a real two-leaf tree (n_leaves=4, leaf_index=0 so dirs={0,0})
- *       with the aes_dm software oracles.
+ *       with the software oracles of the node-hash type.
  *     - Compute ext = sk||dirs||sib in .ship declaration order.
  *     - Compute inst = root[16] using leaf_hash then inode_hash in the
  *       direction matching the circuit convention (dir==0 means current is
@@ -70,19 +70,36 @@ check(const char *name, int cond)
     }
 }
 
-/* crypto-v2 header. */
-#define HDR_V2                                                                 \
-    ".shipshape 1\n"                                                           \
+#define HDR                                                                    \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v2\n"
+    "stdlib crypto-v1\n"
 
-/* ring_sig/v1[aes_dm]: sk=16, depth=2, sib=32, root(inst)=16. */
-static const char RING_SIG_SRC[] =
-    HDR_V2 "WITNESS  -> %sk   : byte[16]\n"
-           "WITNESS  -> %dirs : byte[2]\n"
-           "WITNESS  -> %sib  : byte[32]\n"
-           "INSTANCE -> %root : byte[16]\n"
-           "stdlib/crypto/ring_sig/v1[aes_dm](%sk, %dirs, %sib, %root)\n";
+/* ring_sig/v1[<type>]: sk=16, depth=2, sib=32, root(inst)=16. */
+#define RING_SIG_SRC(type)                                                     \
+    HDR "WITNESS  -> %sk   : byte[16]\n"                                       \
+        "WITNESS  -> %dirs : byte[2]\n"                                        \
+        "WITNESS  -> %sib  : byte[32]\n"                                       \
+        "INSTANCE -> %root : byte[16]\n"                                       \
+        "stdlib/crypto/ring_sig/v1[" type "](%sk, %dirs, %sib, %root)\n"
+
+/*
+ * One node-hash type under test: its name, source, vt, and parameter set
+ * (norm on a v2 set, d7 on the v3 set of the same level).
+ */
+struct variant {
+    const char *name;
+    const char *src;
+    const voleith_node_hash_vt *vt;
+    const voleith_params_t *params;
+};
+
+static const struct variant VARIANTS[] = {
+    {"aes_dm_norm", RING_SIG_SRC("aes_dm_norm"), &voleith_node_hash_aes_dm_norm,
+     &voleith_params_em_128f},
+    {"aes_dm_d7", RING_SIG_SRC("aes_dm_d7"), &voleith_node_hash_aes_dm_d7,
+     &voleith_params_em_128f_v3},
+};
 
 static const uint8_t FS_SEED[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
                                     0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC,
@@ -97,12 +114,22 @@ zfree(uint8_t *buf, size_t len)
     free(buf);
 }
 
+/* check() with the variant name prefixed to the label. */
+static void
+vcheck(const struct variant *v, const char *name, int cond)
+{
+    char label[160];
+
+    snprintf(label, sizeof(label), "%s: %s", v->name, name);
+    check(label, cond);
+}
+
 /*
  * Compute the Merkle root for a 4-leaf tree (n_leaves=4, depth=2) using
- * the aes_dm software oracles, for leaf_index=0 (dirs={0,0}).
+ * the software oracles of `vt`, for leaf_index=0 (dirs={0,0}).
  *
  * Input: sk (16 bytes) as the raw leaf secret; the leaf hash and all
- * inode hashes are computed by the aes_dm vt.
+ * inode hashes are computed by `vt` (node_bytes 16).
  *
  * Output:
  *   sib_out    - 32 bytes: sib[0..15]=level-0 sibling, sib[16..31]=level-1
@@ -127,9 +154,9 @@ zfree(uint8_t *buf, size_t len)
  *   sib[16..31]= inode[1]          (level-1 sibling: index 0^1=1 at level 1)
  */
 static int
-build_tree(const uint8_t *sk, uint8_t *sib_out, uint8_t *root_out)
+build_tree(const voleith_node_hash_vt *vt, const uint8_t *sk, uint8_t *sib_out,
+           uint8_t *root_out)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
     size_t W = vt->node_bytes; /* 16 */
 
     /* Four synthetic leaf secrets. */
@@ -163,13 +190,13 @@ build_tree(const uint8_t *sk, uint8_t *sib_out, uint8_t *root_out)
 }
 
 /*
- * Valid roundtrip: parse ring_sig/v1[aes_dm], build a real witness, prove,
+ * Valid roundtrip: parse ring_sig/v1[<type>], build a real witness, prove,
  * verify.  Also exercises tampered-proof detection.
  */
 static void
-test_valid_roundtrip(void)
+test_valid_roundtrip(const struct variant *v)
 {
-    const voleith_params_t *params = &voleith_params_em_128f;
+    const voleith_params_t *params = v->params;
     voleith_shipshape_parsed_t p;
     voleith_proof_t proof;
     uint8_t *wit = NULL;
@@ -189,8 +216,8 @@ test_valid_roundtrip(void)
     /* ext layout (declaration order): sk[16] | dirs[2] | sib[32] */
     uint8_t ext[16 + 2 + 32];
 
-    r = build_tree(sk, sib, root);
-    check("valid_roundtrip: tree build ok", r == 0);
+    r = build_tree(v->vt, sk, sib, root);
+    vcheck(v, "valid_roundtrip: tree build ok", r == 0);
     if (r != 0)
         return;
 
@@ -198,8 +225,8 @@ test_valid_roundtrip(void)
     memcpy(ext + 16, dirs, 2);
     memcpy(ext + 18, sib, 32);
 
-    r = voleith_shipshape_parse_buffer(&p, RING_SIG_SRC, 0, NULL);
-    check("valid_roundtrip: parse ok", r == 0 && p.circuit != NULL);
+    r = voleith_shipshape_parse_buffer(&p, v->src, 0, NULL);
+    vcheck(v, "valid_roundtrip: parse ok", r == 0 && p.circuit != NULL);
     if (r != 0 || p.circuit == NULL) {
         voleith_shipshape_parsed_free(&p);
         return;
@@ -208,23 +235,23 @@ test_valid_roundtrip(void)
     r = voleith_shipshape_witness_gen(&p, ext, sizeof(ext), root, 16,
                                       VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK, &wit,
                                       &wit_len);
-    check("valid_roundtrip: witness gen ok", r == 0);
+    vcheck(v, "valid_roundtrip: witness gen ok", r == 0);
 
     if (r == 0) {
-        r = voleith_gf8_prove_v2(&proof, params, p.circuit, wit, wit_len, root,
-                                 16, FS_SEED, sizeof(FS_SEED));
-        check("valid_roundtrip: prove ok", r == 0);
+        r = voleith_gf8_prove(&proof, params, p.circuit, wit, wit_len, root, 16,
+                              FS_SEED, sizeof(FS_SEED), NULL, NULL);
+        vcheck(v, "valid_roundtrip: prove ok", r == 0);
 
         if (r == 0) {
-            r = voleith_gf8_verify_v2(&proof, params, p.circuit, root, 16,
-                                      FS_SEED, sizeof(FS_SEED));
-            check("valid_roundtrip: verify accepts", r == 0);
+            r = voleith_gf8_verify(&proof, params, p.circuit, root, 16, FS_SEED,
+                                   sizeof(FS_SEED), NULL);
+            vcheck(v, "valid_roundtrip: verify accepts", r == 0);
 
             /* Tamper: flip proof byte 0; verify must reject. */
             proof.data[0] ^= 0xFF;
-            r = voleith_gf8_verify_v2(&proof, params, p.circuit, root, 16,
-                                      FS_SEED, sizeof(FS_SEED));
-            check("valid_roundtrip: tampered proof rejected", r != 0);
+            r = voleith_gf8_verify(&proof, params, p.circuit, root, 16, FS_SEED,
+                                   sizeof(FS_SEED), NULL);
+            vcheck(v, "valid_roundtrip: tampered proof rejected", r != 0);
             proof.data[0] ^= 0xFF;
 
             voleith_proof_free(&proof);
@@ -242,9 +269,9 @@ test_valid_roundtrip(void)
  * prove.
  */
 static void
-test_tampered_sib_rejected(void)
+test_tampered_sib_rejected(const struct variant *v)
 {
-    const voleith_params_t *params = &voleith_params_em_128f;
+    const voleith_params_t *params = v->params;
     voleith_shipshape_parsed_t p;
     voleith_proof_t proof;
     uint8_t *wit = NULL;
@@ -258,8 +285,8 @@ test_tampered_sib_rejected(void)
     uint8_t sib[32], root[16];
     uint8_t ext[16 + 2 + 32];
 
-    r = build_tree(sk, sib, root);
-    check("tampered_sib: tree build ok", r == 0);
+    r = build_tree(v->vt, sk, sib, root);
+    vcheck(v, "tampered_sib: tree build ok", r == 0);
     if (r != 0)
         return;
 
@@ -267,8 +294,8 @@ test_tampered_sib_rejected(void)
     memcpy(ext + 16, dirs, 2);
     memcpy(ext + 18, sib, 32);
 
-    r = voleith_shipshape_parse_buffer(&p, RING_SIG_SRC, 0, NULL);
-    check("tampered_sib: parse ok", r == 0 && p.circuit != NULL);
+    r = voleith_shipshape_parse_buffer(&p, v->src, 0, NULL);
+    vcheck(v, "tampered_sib: parse ok", r == 0 && p.circuit != NULL);
     if (r != 0 || p.circuit == NULL) {
         voleith_shipshape_parsed_free(&p);
         return;
@@ -288,13 +315,14 @@ test_tampered_sib_rejected(void)
      * (r != 0) before prove is reached.  If it succeeds, prove must reject.
      */
     if (r == 0) {
-        r = voleith_gf8_prove_v2(&proof, params, p.circuit, wit, wit_len, root,
-                                 16, FS_SEED, sizeof(FS_SEED));
-        check("tampered_sib: prove or witgen rejects corrupted path", r != 0);
+        r = voleith_gf8_prove(&proof, params, p.circuit, wit, wit_len, root, 16,
+                              FS_SEED, sizeof(FS_SEED), NULL, NULL);
+        vcheck(v, "tampered_sib: prove or witgen rejects corrupted path",
+               r != 0);
         if (r == 0)
             voleith_proof_free(&proof);
     } else {
-        check("tampered_sib: prove or witgen rejects corrupted path", 1);
+        vcheck(v, "tampered_sib: prove or witgen rejects corrupted path", 1);
     }
     zfree(wit, wit_len);
     wit = NULL;
@@ -305,12 +333,12 @@ test_tampered_sib_rejected(void)
     r = voleith_shipshape_witness_gen(&p, ext, sizeof(ext), root, 16,
                                       VOLEITH_SHIPSHAPE_WITGEN_SELF_CHECK, &wit,
                                       &wit_len);
-    check("tampered_sib: correct path witness gen ok", r == 0);
+    vcheck(v, "tampered_sib: correct path witness gen ok", r == 0);
 
     if (r == 0) {
-        r = voleith_gf8_prove_v2(&proof, params, p.circuit, wit, wit_len, root,
-                                 16, FS_SEED, sizeof(FS_SEED));
-        check("tampered_sib: correct path proves", r == 0);
+        r = voleith_gf8_prove(&proof, params, p.circuit, wit, wit_len, root, 16,
+                              FS_SEED, sizeof(FS_SEED), NULL, NULL);
+        vcheck(v, "tampered_sib: correct path proves", r == 0);
         if (r == 0)
             voleith_proof_free(&proof);
     }
@@ -323,8 +351,10 @@ int
 main(void)
 {
     printf("test_shipshape_crypto_v2_proof: starting\n");
-    test_valid_roundtrip();
-    test_tampered_sib_rejected();
+    for (size_t i = 0; i < sizeof(VARIANTS) / sizeof(VARIANTS[0]); i++) {
+        test_valid_roundtrip(&VARIANTS[i]);
+        test_tampered_sib_rejected(&VARIANTS[i]);
+    }
     printf("test_shipshape_crypto_v2_proof: %d/%d passed\n", pass_count,
            test_count);
     return (pass_count == test_count) ? 0 : 1;

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * test_shipshape_witgen_construction_bench.c - W8.6 performance sanity check for
- * the crypto-v2 CONSTRUCTION witness backends (labelled "slow").
+ * the CONSTRUCTION witness backends (labelled "slow").
  *
  * Generates the full witness for a DEEP secret-direction Merkle path many times
  * two ways:
@@ -53,28 +53,27 @@ check(const char *name, int cond)
     }
 }
 
-/* crypto-v2 header. */
-#define HDR_V2                                                                 \
-    ".shipshape 1\n"                                                           \
+#define HDR                                                                    \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v2\n"
+    "stdlib crypto-v1\n"
 
-/* grostl_256 node width and the path depth. */
+/* grostl_256_fixed_norm node width, fixed leaf width and the path depth. */
 #define NODE_BYTES 32u
 #define DEPTH 8u
-#define LEAF_BYTES 16u
+#define LEAF_BYTES 32u
 
 /*
- * merkle/path_secret[grostl_256] at depth 8:
- *   leaf=16, sib=8*32=256, dirs=8.  ext = leaf(16)|sib(256)|dirs(8), len=280.
+ * merkle/path_secret[grostl_256_fixed_norm] at depth 8:
+ *   leaf=32, sib=8*32=256, dirs=8.  ext = leaf(32)|sib(256)|dirs(8), len=296.
  *   root is an OUTPUT wire, not INSTANCE.
  */
 #define BENCH_SRC                                                              \
-    HDR_V2 "WITNESS  -> %leaf : byte[16]\n"                                    \
-           "WITNESS  -> %sib  : byte[256]\n"                                   \
-           "WITNESS  -> %dirs : byte[8]\n"                                     \
-           "stdlib/crypto/merkle/path_secret[grostl_256]"                      \
-           "(%leaf, %sib, %dirs) -> %root\n"
+    HDR "WITNESS  -> %leaf : byte[32]\n"                                       \
+        "WITNESS  -> %sib  : byte[256]\n"                                      \
+        "WITNESS  -> %dirs : byte[8]\n"                                        \
+        "stdlib/crypto/merkle/path_secret[grostl_256_fixed_norm]"              \
+        "(%leaf, %sib, %dirs) -> %root\n"
 
 #define EXT_LEN (LEAF_BYTES + DEPTH * NODE_BYTES + DEPTH)
 

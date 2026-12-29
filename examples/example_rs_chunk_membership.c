@@ -28,12 +28,7 @@
  *
  * Returns 0 on full success; nonzero on any unexpected failure.
  */
-
-#include "rs.h"
-#include "rs_chunk_cert_proof.h"
-#include "rs_consistency.h"
-#include "rs_membership.h"
-#include "rs_retriever.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +51,7 @@ main(void)
 {
     const voleith_rs_cr_profile_t cr = VOLEITH_RS_CR_128;
     voleith_params_t params = voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr);
+    const voleith_node_hash_vt *vt = voleith_rs_chunk_node_vt(cr, &params);
     const size_t n = N_CHUNKS, k = K_CHUNKS, cb = CHUNK_BYTES;
     const size_t digb = voleith_rs_cr_digest_bytes(cr);
     const size_t W = vt->node_bytes;
@@ -161,9 +156,9 @@ main(void)
 
     /* ---- Owner: issue a membership certificate for every chunk. ---- */
     for (i = 0; i < n; i++)
-        if (voleith_rs_chunk_cert_prove(&certs[i], &params, cr, NULL, n, i, fwk,
-                                        digests + i * digb, root,
-                                        siblings + i * depth * W, &meta) != 0) {
+        if (voleith_rs_chunk_cert_prove(
+                &certs[i], &params, cr, NULL, n, i, fwk, digests + i * digb,
+                root, siblings + i * depth * W, &meta, NULL, NULL) != 0) {
             fail("cert_prove");
             goto cleanup;
         }
@@ -182,8 +177,8 @@ main(void)
      * rejected even though it carries a genuine certificate. */
     memcpy(tampered, codeword, cb);
     tampered[0] ^= 0xff;
-    if (voleith_rs_retriever_offer(&r, tampered, cb, &certs[0], 0, NULL,
-                                   &disp) != 0 ||
+    if (voleith_rs_retriever_offer(&r, tampered, cb, &certs[0], 0, NULL, &disp,
+                                   NULL) != 0 ||
         disp != VOLEITH_RS_CHUNK_REJECTED) {
         fail("tampered chunk not rejected");
         goto cleanup;
@@ -195,7 +190,7 @@ main(void)
     for (i = 0; i < k; i++) {
         size_t idx = pick[i];
         if (voleith_rs_retriever_offer(&r, codeword + idx * cb, cb, &certs[idx],
-                                       idx, NULL, &disp) != 0 ||
+                                       idx, NULL, &disp, NULL) != 0 ||
             disp != VOLEITH_RS_CHUNK_ACCEPTED) {
             fail("genuine chunk not accepted");
             goto cleanup;
@@ -204,7 +199,7 @@ main(void)
 
     /* Re-offering chunk 2 is a duplicate and does not advance the count. */
     if (voleith_rs_retriever_offer(&r, codeword + 2 * cb, cb, &certs[2], 2,
-                                   NULL, &disp) != 0 ||
+                                   NULL, &disp, NULL) != 0 ||
         disp != VOLEITH_RS_CHUNK_DUPLICATE) {
         fail("re-offered chunk not a duplicate");
         goto cleanup;

@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../core/ct_mask.h"
+
 static int
 is_power_of_two(size_t n)
 {
@@ -29,7 +31,9 @@ is_power_of_two(size_t n)
  * ping-pong (cur, next) pair of node-buffers and applies vt->inode_hash
  * across consecutive pairs at each level.  If siblings_out is non-NULL,
  * emits the sibling node along the path from leaf_index (LSB first)
- * before each compression step.
+ * before each compression step.  Nothing here branches on leaf_index or
+ * reads from an address it chose: every node of every level is hashed and
+ * read whatever the index is.
  */
 static int
 walk_tree(const voleith_node_hash_vt *vt, const uint8_t *leaf_nodes,
@@ -58,8 +62,14 @@ walk_tree(const voleith_node_hash_vt *vt, const uint8_t *leaf_nodes,
 
     while (cur_n > 1) {
         if (siblings_out != NULL) {
-            size_t sib_idx = cur_idx ^ 1u;
-            memcpy(siblings_out + level * W, cur + sib_idx * W, W);
+            /*
+             * The leaf index is a secret of the caller (which ring member,
+             * which chunk, which gap of a revocation list): the sibling is
+             * selected under a mask out of the whole level, not read from
+             * an address the index chose (core/ct_mask.h).
+             */
+            voleith_ct_select_node(siblings_out + level * W, cur, cur_n, W,
+                                   cur_idx ^ 1u);
         }
 
         size_t next_n = cur_n >> 1;
@@ -93,7 +103,8 @@ voleith_merkle_vt_build(const voleith_node_hash_vt *vt,
         return -1;
     if (!is_power_of_two(n_leaves))
         return -1;
-    if (vt->node_bytes == 0 || vt->node_bytes > MERKLE_VT_MAX_NODE_BYTES)
+    if (vt->node_bytes == 0 ||
+        vt->node_bytes > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
     if (vt->inode_hash == NULL)
         return -1;
@@ -112,7 +123,8 @@ voleith_merkle_vt_compute_path(const voleith_node_hash_vt *vt,
         return -1;
     if (leaf_index >= n_leaves)
         return -1;
-    if (vt->node_bytes == 0 || vt->node_bytes > MERKLE_VT_MAX_NODE_BYTES)
+    if (vt->node_bytes == 0 ||
+        vt->node_bytes > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
     if (vt->inode_hash == NULL)
         return -1;
@@ -123,7 +135,7 @@ voleith_merkle_vt_compute_path(const voleith_node_hash_vt *vt,
      * The walker writes a root we don't expose.  Sized to the vt's
      * compile-time maximum so the stack scratch fits any in-tree vt.
      */
-    uint8_t root_scratch[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root_scratch[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     return walk_tree(vt, leaf_nodes, n_leaves, leaf_index, root_scratch,
                      siblings_out);
 }

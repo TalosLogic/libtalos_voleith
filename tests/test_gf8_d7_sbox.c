@@ -7,10 +7,9 @@
  * Covers the cipher-agnostic d7 S-box core voleith_gf8_assert_d7_sbox:
  *   - exhaustive in-the-clear eval == standard AES S-box over all 256 inputs,
  *   - qs_degree == 7,
- *   - full two-phase round trip under BOTH the v2 and the v3 (CRT) provers
- *     (closing gf8-high-degree x v3, which the other gf8 CRT tests do not
- *     exercise above degree 2), with tamper / wrong-seed / wrong-witness
- *     rejection.
+ *   - full round trip on v3 sets, with tamper / wrong-seed / wrong-witness
+ *     rejection.  A v2 set does not prove a degree-7 circuit
+ *     (test_v2_degree_limit).
  */
 
 #include "gf8_circuit.h"
@@ -65,7 +64,7 @@ static voleith_gf8_circuit_t *
 build_d7_circuit(unsigned int n)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *in, *out;
+    voleith_gf8_wire_id *in, *out;
     unsigned int i;
 
     if (!c)
@@ -151,11 +150,14 @@ test_roundtrip(const voleith_params_t *params, const char *label)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    CHECK(voleith_gf8_prove(&proof, params, c, witness, NULL, fs_seed,
-                            sizeof(fs_seed)) == 0,
+    CHECK(voleith_gf8_prove(&proof, params, c, witness,
+                            voleith_gf8_circuit_witness_byte_len(c), NULL,
+                            voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+                            sizeof(fs_seed), NULL, NULL) == 0,
           "prove ok (valid witness)");
-    CHECK(voleith_gf8_verify(&proof, params, c, NULL, fs_seed,
-                             sizeof(fs_seed)) == 0,
+    CHECK(voleith_gf8_verify(&proof, params, c, NULL,
+                             voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+                             sizeof(fs_seed), NULL) == 0,
           "verify accepts valid degree-7 proof");
 
     /* Tamper: a strided sample of flipped bytes must each break verification. */
@@ -164,8 +166,9 @@ test_roundtrip(const voleith_params_t *params, const char *label)
         size_t step = proof.len / 24u + 1u;
         for (size_t i = 0; i < proof.len; i += step) {
             proof.data[i] ^= 0x01u;
-            if (voleith_gf8_verify(&proof, params, c, NULL, fs_seed,
-                                   sizeof(fs_seed)) == 0)
+            if (voleith_gf8_verify(&proof, params, c, NULL,
+                                   voleith_gf8_circuit_instance_byte_len(c),
+                                   fs_seed, sizeof(fs_seed), NULL) == 0)
                 all_rejected = 0;
             proof.data[i] ^= 0x01u;
         }
@@ -176,8 +179,9 @@ test_roundtrip(const voleith_params_t *params, const char *label)
     {
         uint8_t bad_seed[16];
         memset(bad_seed, 0x99, sizeof(bad_seed));
-        CHECK(voleith_gf8_verify(&proof, params, c, NULL, bad_seed,
-                                 sizeof(bad_seed)) != 0,
+        CHECK(voleith_gf8_verify(&proof, params, c, NULL,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 bad_seed, sizeof(bad_seed), NULL) != 0,
               "verify rejects wrong FS seed");
     }
     voleith_proof_free(&proof);
@@ -190,8 +194,10 @@ test_roundtrip(const voleith_params_t *params, const char *label)
         bad[n] ^= 0x01u; /* corrupt out[0] */
         voleith_proof_t bp;
         memset(&bp, 0, sizeof(bp));
-        CHECK(voleith_gf8_prove(&bp, params, c2, bad, NULL, fs_seed,
-                                sizeof(fs_seed)) != 0,
+        CHECK(voleith_gf8_prove(&bp, params, c2, bad,
+                                voleith_gf8_circuit_witness_byte_len(c2), NULL,
+                                voleith_gf8_circuit_instance_byte_len(c2),
+                                fs_seed, sizeof(fs_seed), NULL, NULL) != 0,
               "prove refuses witness with out != Sbox(in)");
         voleith_proof_free(&bp);
         free(bad);
@@ -209,8 +215,6 @@ main(void)
 
     test_exhaustive_eval();
     test_qs_degree();
-    test_roundtrip(&voleith_params_em_128f, "em_128f (v2)");
-    test_roundtrip(&voleith_params_em_256f, "em_256f (v2)");
     test_roundtrip(&voleith_params_em_128f_v3, "em_128f_v3");
     test_roundtrip(&voleith_params_em_256f_v3, "em_256f_v3");
 

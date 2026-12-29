@@ -3,25 +3,27 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * test_grostl_fixed_node_circuit.c - Tests for the fixed-input
- * single-compression Grøstl node circuits (grostl{256,512}_gf8_node_*).
+ * single-compression Grøstl node circuits, norm form
+ * (grostl{256,512}_norm_gf8_node_*).
  *
  * Validates (T2.1 of the Grøstl fixed-input node hash plan):
  *   - Circuit-eval output equals the software oracle
  *     voleith_grostl{256,512}_compress_node (core/grostl.c), for both
  *     a leaf-shaped block (payload zero-padded) and an inode-shaped
  *     block (full block of children), and for distinct IVs.
- *   - The realized S-box / VOLE-slot count is 1,920 (256) / 5,376
- *     (512), with no add_mul gates (the Grøstl S-box uses Prop 6.4
- *     assert_product, so the cost lives in the witness count, matching
+ *   - The realized VOLE-slot count is 1,440 (256) / 4,032 (512), with
+ *     no add_mul gates (the cost lives in the witness count, matching
  *     test_grostl_gf8_circuit.c).
  *
  * Witness layout for one node circuit: the caller declares the block
- * input wires first (block_bytes of them), then grostl*_gf8_node_circuit
- * adds the inv_in wires internally.  So the full witness array is
- * [block bytes] followed by grostl*_gf8_node_build_witness output.
+ * input wires first (block_bytes of them), then
+ * grostl*_norm_gf8_node_circuit adds its witness wires internally.  So
+ * the full witness array is [block bytes] followed by
+ * grostl*_norm_gf8_node_build_witness output.
  */
 
-#include "../circuits/grostl_gf8_circuit.h"
+#include "../circuits/grostl_norm_gf8_circuit.h"
+#include "../circuits/grostl_gf8_node_internal.h" /* internal */
 #include "../circuits/merkle_vt_gf8_circuit.h"
 #include "../circuits/node_hash_vt.h"
 #include "../core/grostl.h"
@@ -69,21 +71,21 @@ eval_node_256(const uint8_t iv[64], const uint8_t block[64], uint8_t out[32],
               size_t *n_sboxes, size_t *n_mul)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id block_wires[64];
+    voleith_gf8_wire_id block_wires[64];
     for (int i = 0; i < 64; i++)
         block_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id outw[32];
-    grostl256_gf8_node_circuit(c, iv, block_wires, outw);
+    voleith_gf8_wire_id outw[32];
+    voleith_grostl256_norm_gf8_node_circuit(c, iv, block_wires, outw);
 
-    size_t wbytes = 64 + grostl256_gf8_node_invin_bytes();
+    size_t wbytes = 64 + voleith_grostl256_norm_gf8_node_invin_bytes();
     uint8_t *witness = malloc(wbytes);
     if (!witness) {
         voleith_gf8_circuit_free(c);
         return -1;
     }
     memcpy(witness, block, 64);
-    grostl256_gf8_node_build_witness(iv, block, witness + 64);
+    voleith_grostl256_norm_gf8_node_build_witness(iv, block, witness + 64);
 
     size_t n_wires = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n_wires, 1);
@@ -112,21 +114,21 @@ eval_node_512(const uint8_t iv[128], const uint8_t block[128], uint8_t out[64],
               size_t *n_sboxes, size_t *n_mul)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id block_wires[128];
+    voleith_gf8_wire_id block_wires[128];
     for (int i = 0; i < 128; i++)
         block_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id outw[64];
-    grostl512_gf8_node_circuit(c, iv, block_wires, outw);
+    voleith_gf8_wire_id outw[64];
+    voleith_grostl512_norm_gf8_node_circuit(c, iv, block_wires, outw);
 
-    size_t wbytes = 128 + grostl512_gf8_node_invin_bytes();
+    size_t wbytes = 128 + voleith_grostl512_norm_gf8_node_invin_bytes();
     uint8_t *witness = malloc(wbytes);
     if (!witness) {
         voleith_gf8_circuit_free(c);
         return -1;
     }
     memcpy(witness, block, 128);
-    grostl512_gf8_node_build_witness(iv, block, witness + 128);
+    voleith_grostl512_norm_gf8_node_build_witness(iv, block, witness + 128);
 
     size_t n_wires = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n_wires, 1);
@@ -269,9 +271,9 @@ test_circuit_vs_oracle_512(void)
 }
 
 /* ================================================================
- * S-box / VOLE-slot counts.  One compression (P + Q) plus the output
- * transform's P, no padding block: 1,920 (256) / 5,376 (512).  No
- * add_mul gates (Prop 6.4 S-box gadget).
+ * VOLE-slot counts.  One compression (P + Q) plus the output
+ * transform's P, no padding block: 1,440 (256) / 4,032 (512).  No
+ * add_mul gates.
  * ================================================================ */
 
 static void
@@ -285,12 +287,12 @@ test_sbox_count(void)
     uint8_t out256[32];
     size_t sb256 = 0, mul256 = 0;
 
-    TEST("grostl256 node: 1920 S-boxes, 0 add_mul");
+    TEST("grostl256 node: 1440 slots, 0 add_mul");
     int ok = eval_node_256(iv256, block256, out256, &sb256, &mul256);
-    if (ok == 1 && sb256 == 1920u && mul256 == 0u) {
+    if (ok == 1 && sb256 == 1440u && mul256 == 0u) {
         PASS();
     } else {
-        printf("FAIL: ok=%d n_sboxes=%zu (want 1920) n_mul=%zu (want 0)\n", ok,
+        printf("FAIL: ok=%d n_slots=%zu (want 1440) n_mul=%zu (want 0)\n", ok,
                sb256, mul256);
     }
 
@@ -302,12 +304,12 @@ test_sbox_count(void)
     uint8_t out512[64];
     size_t sb512 = 0, mul512 = 0;
 
-    TEST("grostl512 node: 5376 S-boxes, 0 add_mul");
+    TEST("grostl512 node: 4032 slots, 0 add_mul");
     ok = eval_node_512(iv512, block512, out512, &sb512, &mul512);
-    if (ok == 1 && sb512 == 5376u && mul512 == 0u) {
+    if (ok == 1 && sb512 == 4032u && mul512 == 0u) {
         PASS();
     } else {
-        printf("FAIL: ok=%d n_sboxes=%zu (want 5376) n_mul=%zu (want 0)\n", ok,
+        printf("FAIL: ok=%d n_slots=%zu (want 4032) n_mul=%zu (want 0)\n", ok,
                sb512, mul512);
     }
 }
@@ -316,20 +318,20 @@ test_sbox_count(void)
 static void
 test_invin_bytes(void)
 {
-    TEST("node_invin_bytes accessors: 1920 / 5376");
-    if (grostl256_gf8_node_invin_bytes() == 1920u &&
-        grostl512_gf8_node_invin_bytes() == 5376u) {
+    TEST("node_invin_bytes accessors: 1440 / 4032");
+    if (voleith_grostl256_norm_gf8_node_invin_bytes() == 1440u &&
+        voleith_grostl512_norm_gf8_node_invin_bytes() == 4032u) {
         PASS();
     } else {
-        printf("FAIL: 256=%zu (want 1920) 512=%zu (want 5376)\n",
-               grostl256_gf8_node_invin_bytes(),
-               grostl512_gf8_node_invin_bytes());
+        printf("FAIL: 256=%zu (want 1440) 512=%zu (want 4032)\n",
+               voleith_grostl256_norm_gf8_node_invin_bytes(),
+               voleith_grostl512_norm_gf8_node_invin_bytes());
     }
 }
 
 /* ================================================================
  * Depth-3 Merkle path: full prove + verify + tamper soundness,
- * through the vt-driven merkle_vt_gf8_path_circuit (T2.3).
+ * through the vt-driven voleith_merkle_vt_gf8_path_circuit (T2.3).
  *
  * Drives the fixed-input vts (leaf width = node width: 32 for
  * grostl256_fixed, 64 for grostl512_fixed) end to end: build a tree in
@@ -383,18 +385,19 @@ test_path_e2e(const voleith_node_hash_vt *h, const char *label)
 
     /* Circuit: leaf wires | sibling wires | path circuit | root instance. */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id leaf_w[E2E_MAX_NODE];
+    voleith_gf8_wire_id leaf_w[E2E_MAX_NODE];
     for (size_t i = 0; i < lb; i++)
         leaf_w[i] = voleith_gf8_add_witness(c);
-    gf8_wire_id *node_w = malloc((size_t)E2E_DEPTH * W * sizeof(*node_w));
+    voleith_gf8_wire_id *node_w =
+        malloc((size_t)E2E_DEPTH * W * sizeof(*node_w));
     for (size_t i = 0; i < (size_t)E2E_DEPTH * W; i++)
         node_w[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_w[E2E_MAX_NODE];
-    int crc = merkle_vt_gf8_path_circuit(c, h, leaf_w, lb, node_w, dirs,
-                                         E2E_DEPTH, root_w);
+    voleith_gf8_wire_id root_w[E2E_MAX_NODE];
+    int crc = voleith_merkle_vt_gf8_path_circuit(c, h, leaf_w, lb, node_w, dirs,
+                                                 E2E_DEPTH, root_w);
     for (size_t i = 0; i < W; i++) {
-        gf8_wire_id ri = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id ri = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, root_w[i], ri);
     }
 
@@ -438,11 +441,11 @@ test_path_e2e(const voleith_node_hash_vt *h, const char *label)
     if (crc != 0) {
         FAIL("path circuit build failed");
     } else {
-        prc = voleith_gf8_prove_v2(&p, params, c, witness, wit_len, root,
-                                   inst_len, ds, strlen(ds));
+        prc = voleith_gf8_prove(&p, params, c, witness, wit_len, root, inst_len,
+                                ds, strlen(ds), NULL, NULL);
         if (prc == 0)
-            vrc = voleith_gf8_verify_v2(&p, params, c, root, inst_len, ds,
-                                        strlen(ds));
+            vrc = voleith_gf8_verify(&p, params, c, root, inst_len, ds,
+                                     strlen(ds), NULL);
         if (prc == 0 && vrc == 0)
             PASS();
         else
@@ -456,8 +459,8 @@ test_path_e2e(const voleith_node_hash_vt *h, const char *label)
         uint8_t bad_root[E2E_MAX_NODE];
         memcpy(bad_root, root, W);
         bad_root[0] ^= 0x01;
-        int brc = voleith_gf8_verify_v2(&p, params, c, bad_root, inst_len, ds,
-                                        strlen(ds));
+        int brc = voleith_gf8_verify(&p, params, c, bad_root, inst_len, ds,
+                                     strlen(ds), NULL);
         if (brc != 0)
             PASS();
         else
@@ -474,8 +477,8 @@ test_path_e2e(const voleith_node_hash_vt *h, const char *label)
     TEST(name);
     witness[lb] ^= 0x01;
     voleith_proof_t p2 = {0};
-    int trc = voleith_gf8_prove_v2(&p2, params, c, witness, wit_len, root,
-                                   inst_len, ds, strlen(ds));
+    int trc = voleith_gf8_prove(&p2, params, c, witness, wit_len, root,
+                                inst_len, ds, strlen(ds), NULL, NULL);
     if (trc != 0) {
         PASS();
     } else {
@@ -550,13 +553,13 @@ main(void)
     test_circuit_vs_oracle_512();
 
     printf("\n  Depth-3 Merkle path: prove + verify + tamper\n");
-    test_path_e2e(&voleith_node_hash_grostl256_fixed, "grostl256_fixed");
-    test_path_e2e(&voleith_node_hash_grostl512_fixed, "grostl512_fixed");
+    test_path_e2e(&voleith_node_hash_grostl256_fixed_norm, "grostl256_fixed");
+    test_path_e2e(&voleith_node_hash_grostl512_fixed_norm, "grostl512_fixed");
 
     printf("\n  Oversize leaf preimage rejected (not clamped)\n");
-    test_leaf_rejects_oversize(&voleith_node_hash_grostl256_fixed,
+    test_leaf_rejects_oversize(&voleith_node_hash_grostl256_fixed_norm,
                                "grostl256_fixed");
-    test_leaf_rejects_oversize(&voleith_node_hash_grostl512_fixed,
+    test_leaf_rejects_oversize(&voleith_node_hash_grostl512_fixed_norm,
                                "grostl512_fixed");
 
     printf("\n%d/%d tests passed\n", tests_passed, tests_run);

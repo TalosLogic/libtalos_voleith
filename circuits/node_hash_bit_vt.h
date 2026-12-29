@@ -6,8 +6,8 @@
  *
  * The base-GF(2) analogue of the GF(2^8) voleith_node_hash_vt
  * (node_hash_vt.h).  Where that vt is typed on voleith_gf8_circuit_t /
- * gf8_wire_id (one byte per wire) and carries the AES / Grostl / Hirose
- * node hashes, this vt is typed on voleith_circuit_t / wire_id (one bit
+ * voleith_gf8_wire_id (one byte per wire) and carries the AES / Grostl / Hirose
+ * node hashes, this vt is typed on voleith_circuit_t / voleith_wire_id (one bit
  * per wire) and carries the FIPS 202 SHAKE / SHA-3 node hashes built on
  * the K2 Keccak sponge circuit (keccak_sponge_circuit.h).
  *
@@ -28,7 +28,7 @@
  * below, and for a leaf they are the caller-supplied leaf-data wires
  * (added by the membership-proof builder, external-first).  The domain
  * suffix byte is a const.  So the only witness a node hash adds is the
- * committed Keccak permutation states (KECCAK_PERM_WITNESS_BYTES per
+ * committed Keccak permutation states (VOLEITH_KECCAK_PERM_WITNESS_BYTES per
  * permutation).  Accordingly leaf_invin_bytes / inode_invin_bytes count
  * ONLY those committed states (the sponge's external message prefix is
  * excluded), and leaf_build_witness / inode_build_witness emit ONLY those
@@ -48,10 +48,11 @@
  * Upper bound on node_bytes across every shipped bit vt, for fixed-size
  * stack wire buffers in the walk circuits.  The widest node is the
  * SHAKE256-512b node (64 bytes = 512 bits).  Bit-wire buffers are sized
- * NODE_HASH_BIT_VT_MAX_NODE_BYTES * 8.
+ * VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES * 8.
  */
-#define NODE_HASH_BIT_VT_MAX_NODE_BYTES 64u
-#define NODE_HASH_BIT_VT_MAX_NODE_BITS (NODE_HASH_BIT_VT_MAX_NODE_BYTES * 8u)
+#define VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES 64u
+#define VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS                                 \
+    (VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES * 8u)
 
 typedef struct {
     /* identity */
@@ -80,14 +81,15 @@ typedef struct {
     size_t (*inode_invin_bytes)(void);
 
     /* in-circuit */
-    void (*leaf_circuit)(voleith_circuit_t *c, const wire_id *leaf_data,
+    void (*leaf_circuit)(voleith_circuit_t *c, const voleith_wire_id *leaf_data,
                          size_t leaf_data_bits,
-                         wire_id *out_node); /* node_bytes * 8 wires */
+                         voleith_wire_id *out_node); /* node_bytes * 8 wires */
 
-    void (*inode_circuit)(voleith_circuit_t *c,
-                          const wire_id *left,  /* node_bytes * 8 wires */
-                          const wire_id *right, /* node_bytes * 8 wires */
-                          wire_id *out_node);   /* node_bytes * 8 wires */
+    void (*inode_circuit)(
+        voleith_circuit_t *c,
+        const voleith_wire_id *left,  /* node_bytes * 8 wires */
+        const voleith_wire_id *right, /* node_bytes * 8 wires */
+        voleith_wire_id *out_node);   /* node_bytes * 8 wires */
 
     /*
      * Witness builders (out-of-circuit committed-state computation).

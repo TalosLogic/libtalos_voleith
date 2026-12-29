@@ -75,19 +75,28 @@ typedef struct {
                        VOLEITH_RS_EPOCH_SEED_MAX_BYTES];
 
     /*
-     * EP.KEYGEN additions.  The epoch tree (public) plus the leaf salt
-     * (secret).  A state produced by voleith_rs_epoch_state_init alone
-     * (EP.GGM key schedule only) leaves these zero/NULL; voleith_rs_epoch_
-     * keygen populates them.
+     * EP.KEYGEN additions.  The epoch tree plus the leaf salt (secret).  A
+     * state produced by voleith_rs_epoch_state_init alone (EP.GGM key
+     * schedule only) leaves these zero/NULL; voleith_rs_epoch_keygen
+     * populates them.
+     *
+     * The tree's nodes are hashes, not keys: nobody signs or derives an
+     * sk_t with them, and that is all the name public_nodes means.  They
+     * are not for publication.  They determine epoch_root, which is the
+     * member's leaf in the ring (with attributes, the first part of that
+     * leaf's preimage), so whoever holds them can tell which member signs.
+     * A signature takes the sibling nodes as witness and shows them to no
+     * verifier.  Keep them with the state; clear wipes them.
      */
     const voleith_node_hash_vt *epoch_hash; /* leaf/inode hash for the tree */
     size_t node_bytes;                      /* epoch_hash->node_bytes */
     uint8_t *public_nodes;   /* heap: (2T-1) * node_bytes, level-major,
-                              * leaves first, root last (public, not secret) */
+                              * leaves first, root last (hashes, not keys;
+                              * they identify the signer, see above) */
     size_t public_nodes_len; /* byte length of public_nodes */
-    uint8_t epoch_root[MERKLE_VT_MAX_NODE_BYTES];       /* node_bytes wide */
-    size_t leaf_salt_bytes;                             /* 0 = no salt */
-    uint8_t leaf_salt[VOLEITH_RS_EPOCH_SALT_MAX_BYTES]; /* secret */
+    uint8_t epoch_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES]; /* node_bytes wide */
+    size_t leaf_salt_bytes;                               /* 0 = no salt */
+    uint8_t leaf_salt[VOLEITH_RS_EPOCH_SALT_MAX_BYTES];   /* secret */
 
     /* cfg binding: the config fingerprint this state was built under
      * (voleith_rs_config_fingerprint), set by keygen / load. */
@@ -129,6 +138,11 @@ int voleith_rs_epoch_state_advance(voleith_rs_epoch_state_t *st,
  * t must be covered (st->t <= t < T); the seed is produced by a PRG walk
  * down from the covering block to leaf t.  sk_out is seed_bytes wide.
  *
+ * Timing: the search of the cover and the number of PRG levels follow
+ * st->t and t, not a seed.  Both are public (the epoch is in the instance,
+ * st->t is stored in the clear), so the time of this call shows how far the
+ * state lags behind the epoch it derives for, and nothing about a key.
+ *
  * Returns 0 on success, -1 on NULL argument or an uncovered t (already
  * retired, i.e. t < st->t, or t >= T).
  */
@@ -154,11 +168,11 @@ void voleith_rs_epoch_state_clear(voleith_rs_epoch_state_t *st);
  *   1. GGM-expands master_seed to T = 2^depth_e leaf seeds sk_0..sk_{T-1},
  *   2. hashes each h_t = epoch_hash->leaf_hash(sk_t),
  *   3. builds the epoch Merkle tree over h_0..h_{T-1}, keeping ALL 2T-1
- *      public node hashes in state_out (so sign-time sibling extraction is
+ *      tree node hashes in state_out (so sign-time sibling extraction is
  *      O(depth) index arithmetic; see voleith_rs_epoch_path),
  *   4. writes the root to epoch_root_out (the member's ring leaf value),
  *   5. initializes the forward-secure state at epoch 0 (cover = root seed,
- *      public nodes, leaf salt when configured, cfg binding),
+ *      tree nodes, leaf salt when configured, cfg binding),
  *   6. zeroizes the transient full seed expansion.
  *
  * cfg must validate (voleith_rs_config_validate) with the epoch module on
@@ -181,14 +195,18 @@ int voleith_rs_epoch_keygen(const voleith_rs_config_t *cfg,
 
 /*
  * voleith_rs_epoch_path - extract the epoch authentication path for epoch
- * t from the stored public nodes.
+ * t from the stored tree nodes.
+ *
+ * The siblings it writes identify the signer: with the epoch leaf they
+ * give epoch_root, which is the member's ring leaf.  They are witness
+ * inputs of a signature and are not for a verifier; wipe them after use.
  *
  * Writes depth_e * node_bytes sibling bytes to siblings_out, leaf level
  * first, matching the secret-dir / public-dir Merkle path convention
  * (sibling at level k is the node at position (t >> k) ^ 1 within level
  * k).  Directions are the bits of t; the caller derives them (the sign
  * layer does this internally).  Pure O(depth) index arithmetic over the
- * public node store; t may be any epoch in [0, T).
+ * node store; t may be any epoch in [0, T).
  *
  * Returns 0 on success, -1 on NULL argument, a state without a built tree
  * (public_nodes == NULL), or t >= T.
@@ -212,11 +230,11 @@ int voleith_rs_epoch_path(const voleith_rs_epoch_state_t *st, uint64_t t,
  *       37  cover_count *   (node_index_be8 || seed[seed_bytes])
  *           (8+seed_bytes)
  *          ...  leaf_salt_bytes   leaf salt (present iff cfg configures it)
- *          ...  (2T-1)*node_bytes public node hashes (level-major)
+ *          ...  (2T-1)*node_bytes tree node hashes (level-major)
  *
  * seed_bytes, leaf_salt_bytes, node_bytes, and T are recovered from the
  * caller-supplied cfg at load time (the cfg_fingerprint pins them), so
- * they are not stored again.  The epoch root is the last public node, so
+ * they are not stored again.  The epoch root is the last tree node, so
  * it is not stored separately either.
  *
  * WARNING (backup semantics): every copy of a serialized state is a copy
@@ -263,7 +281,17 @@ int voleith_rs_epoch_state_serialize(const voleith_rs_epoch_state_t *st,
  * against cfg), the cover structure (must match the tiling implied by the
  * stored t), and the exact buffer length (rejects truncation and trailing
  * bytes).  seed_bytes / node_bytes / T / leaf_salt_bytes are taken from
- * cfg; the epoch root is recovered from the last public node.
+ * cfg; the epoch root is recovered from the last tree node.
+ *
+ * The check is of structure, not of content: the cover seeds and the public
+ * nodes are not compared with each other or with the epoch root.  A file
+ * changed in a seed or node on the path of the epoch being signed makes
+ * signing fail (the witness no longer satisfies the circuit; no signature is
+ * produced).  A file changed elsewhere loads and signs, and the damage shows
+ * only when that epoch is reached.  The format has no integrity tag: store
+ * the file with integrity protection of your own.  No change to the file
+ * gives back a retired epoch; restoring an older copy of the whole file does
+ * (see the WARNING above).
  *
  * On success state_out owns a heap allocation; release it (and zeroize the
  * loaded secret sections) with voleith_rs_epoch_state_clear.  Returns 0 on
@@ -295,6 +323,12 @@ int voleith_rs_epoch_state_load(voleith_rs_epoch_state_t *state_out,
  * voleith_rs_sign entry stays primary.  sk is NULL (V6 has no static
  * membership sk).
  *
+ * opts and seed are forwarded to voleith_rs_sign unchanged: opts NULL is
+ * single-threaded, and seed is the optional params->lambda / 8 bytes of
+ * caller randomness.  With seed == NULL the signature is deterministic in
+ * (state, cfg, params, attrs, path, pub, m); see "Randomness" on
+ * voleith_rs_sign.
+ *
  * Returns 0 on success, -1 on NULL / invalid argument, a state/cfg
  * mismatch, an uncovered epoch, or a propagated sign failure.
  */
@@ -304,6 +338,7 @@ int voleith_rs_epoch_sign(voleith_rs_sig_t *sig_out,
                           const voleith_params_t *params, const uint8_t *attrs,
                           const voleith_rs_path_t *path,
                           const voleith_rs_public_t *pub, const uint8_t *m,
-                          size_t m_len);
+                          size_t m_len, const voleith_threading_opts_t *opts,
+                          const uint8_t *seed);
 
 #endif /* VOLEITH_RS_EPOCH_GF8_H */

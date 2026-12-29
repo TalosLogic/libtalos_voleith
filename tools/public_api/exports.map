@@ -1,0 +1,19 @@
+/*
+ * Copyright (c) 2026 Jason Crawford
+ * SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Symbols the shared library exports (GNU ld / lld version script).  Every
+ * function and object of the library is named voleith_* or VOLEITH_*
+ * (tools/public_api/public_api.py --check enforces it).  ichor_* is exported
+ * because the public headers name ichor functions and types directly
+ * (core/hash.h, core/cpu.h, the thread pool in voleith_threading_opts_t).
+ * Which of the exported names are public API is docs/PUBLIC_API.md.
+ */
+{
+    global:
+        voleith_*;
+        VOLEITH_*;
+        ichor_*;
+    local:
+        *;
+};

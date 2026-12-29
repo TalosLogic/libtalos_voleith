@@ -5,11 +5,12 @@
  * test_shipshape_witgen_bench.c - W8.4 performance sanity check for the Tier 2a
  * interleaved-skip witness dispatch (labelled "slow").
  *
- * Generates the full witness for an AES-heavy circuit many times two ways:
+ * Generates the full witness for a key-schedule-heavy circuit many times two
+ * ways:
  *   (a) no backend registered: the generic Tier 1 evaluator runs the
  *       brute-force voleith_gf8_inv per S-box internal witness.
- *   (b) the AES and CMAC backends registered: the skip is active, so the
- *       backends fill the witness span natively and the generic pass skips the
+ *   (b) the AES backends registered: the skip is active, so the backends
+ *       fill the witness span natively and the generic pass skips the
  *       inverse for those slots.
  *
  * The only HARD assertion is that the two witnesses are byte-identical (the
@@ -20,7 +21,6 @@
 
 #include "shipshape.h"
 #include "shipshape_witgen_aes.h"
-#include "shipshape_witgen_cmac_grostl.h"
 #include "shipshape_witgen_dispatch.h"
 #include "shipshape_witness.h"
 #include "util.h"
@@ -47,18 +47,39 @@ check(const char *name, int cond)
 }
 
 /*
- * cmac/aes_128 over a 256-byte message: 16 CBC blocks plus the subkey block,
- * each an AES-128 encryption (200 S-box inverses), so the witness has many
- * thousands of brute-force inverses on the generic path.
+ * N_CALLS calls to aes/keyschedule_128, each over its own 16-byte key: 40
+ * S-box inverses per call, all brute-force on the generic path.  The source
+ * is written at run time.
  */
-#define MSG_LEN 256
-#define BENCH_SRC                                                              \
-    ".shipshape 1\n"                                                           \
-    "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v1\n"                                                       \
-    "WITNESS -> %key : byte[16]\n"                                             \
-    "WITNESS -> %msg : byte[256]\n"                                            \
-    "stdlib/crypto/cmac/aes_128(%key, %msg) -> %tag\n"
+#define N_CALLS 128
+#define SRC_CAP (256 + N_CALLS * 128)
+
+static const char BENCH_HDR[] = ".shipshape 2\n"
+                                "field GF(2^8) irreducible 0x11B\n"
+                                "stdlib crypto-v1\n";
+
+/* Write the benchmark source into buf; returns 0, or -1 if it does not fit. */
+static int
+build_src(char *buf, size_t cap)
+{
+    size_t off;
+    int n, i;
+
+    n = snprintf(buf, cap, "%s", BENCH_HDR);
+    if (n < 0 || (size_t)n >= cap)
+        return -1;
+    off = (size_t)n;
+    for (i = 0; i < N_CALLS; i++) {
+        n = snprintf(buf + off, cap - off,
+                     "WITNESS -> %%key%d : byte[16]\n"
+                     "stdlib/crypto/aes/keyschedule_128(%%key%d) -> %%rk%d\n",
+                     i, i, i);
+        if (n < 0 || (size_t)n >= cap - off)
+            return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
 
 /* Generate the witness ITERS times; return total wall-ish CPU seconds. */
 static double
@@ -101,7 +122,8 @@ int
 main(void)
 {
     voleith_shipshape_parsed_t p = {0};
-    uint8_t ext[16 + MSG_LEN];
+    static char src[SRC_CAP];
+    uint8_t ext[16 * N_CALLS];
     uint8_t *generic = NULL, *dispatched = NULL;
     size_t generic_len = 0, dispatched_len = 0;
     double t_generic, t_dispatched;
@@ -114,7 +136,8 @@ main(void)
     for (i = 0; i < sizeof(ext); i++)
         ext[i] = (uint8_t)(i & 0xff);
 
-    r = voleith_shipshape_parse_buffer(&p, BENCH_SRC, 0, NULL);
+    check("bench: source fits", build_src(src, sizeof(src)) == 0);
+    r = voleith_shipshape_parse_buffer(&p, src, 0, NULL);
     check("bench: parses", r == 0 && p.circuit != NULL);
     if (r != 0 || p.circuit == NULL) {
         voleith_shipshape_parsed_free(&p);
@@ -128,12 +151,10 @@ main(void)
         time_witgen(&p, ext, sizeof(ext), iters, &generic, &generic_len);
     check("bench: generic gen succeeds", t_generic >= 0.0 && generic != NULL);
 
-    /* (b) dispatched: AES and CMAC backends registered. */
+    /* (b) dispatched: AES backends registered. */
     voleith_shipshape_witgen_reset();
     check("bench: register AES backends",
           voleith_shipshape_witgen_register_aes() == 0);
-    check("bench: register CMAC backends",
-          voleith_shipshape_witgen_register_cmac() == 0);
     t_dispatched =
         time_witgen(&p, ext, sizeof(ext), iters, &dispatched, &dispatched_len);
     check("bench: dispatched gen succeeds",

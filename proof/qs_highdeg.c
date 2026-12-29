@@ -8,6 +8,7 @@
 
 #include "qs_highdeg.h"
 #include "../core/field.h"
+#include "../core/util.h" /* voleith_secure_zero */
 
 #include <string.h>
 
@@ -72,6 +73,8 @@ voleith_qs_poly_mul(uint8_t out[][32], const uint8_t a[][32], unsigned int da,
             for (unsigned int k = 0; k < nb; k++)
                 out[i + j][k] ^= tmp[k];
         }
+    /* The prover's coefficients are tags and wire values. */
+    voleith_secure_zero(tmp, sizeof(tmp));
 }
 
 void

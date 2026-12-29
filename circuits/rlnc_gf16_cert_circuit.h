@@ -33,22 +33,19 @@
  *   n_mul     = m^3
  *   ell       = 2*m*m + m^3
  *
- * Generation binding (a SEPARATE, ADDITIVE capability, delivered as Phase P8;
- * this cert ships standalone with NO instance wires and that does not change):
- * the core relation certifies decodability but does not by itself pin WHICH
- * generation C belongs to, nor that C is the coding matrix of the packets a
- * holder actually received.  Binding closes that via a Fiat-Shamir-derived linear
- * projection w = r^T C with r drawn from a POST-COMMIT transcript point (so a
- * cheating prover cannot adapt C to r; Freivalds-style, ~1/2^16 per check).
- *
- * Crucially the binding is a PROOF-LAYER opening, NOT in-circuit: the gf16 proof
- * freezes the circuit at prove_commit and r only exists after chall_1, so the
- * projection cannot be circuit gates or instance wires (an in-circuit build-time r
- * would be insecure).  It is emitted in prove_respond over the committed witness,
- * riding the gf16_proof two-phase split, and so is ADDITIVE: it does NOT change
- * this circuit's fingerprint.  P8 also adds a data-blind membership circuit
- * (Y = c . X, both secret) as the anchor linking a hidden c to a real packet.
- * See docs/ERASURE_CODES_DESIGN.md sections 6.11 and 9.2.
+ * Generation binding is NOT provided.  This circuit has no instance wires: it
+ * certifies that the prover knows SOME invertible m x m matrix C.  It does not
+ * pin which generation C belongs to, nor that C is the coding matrix of the
+ * packets a holder received.  The library has no mechanism that ties the C of
+ * this proof to the coding vectors of separate, independently finalized
+ * membership proofs (an earlier proof-layer opening for that purpose was
+ * unsound and has been removed).  A statement about decodability of specific
+ * packets needs C and the packets in ONE circuit: the confidential RLNC circuit
+ * (rlnc_confidential_gf16_circuit.h) calls this builder over the same
+ * coefficient wires that produce its public output.  The data-blind
+ * membership circuit (Y = c . X, both secret; rlnc_gf16_circuit.h) is likewise
+ * sound on its own and unbound to this one.  See
+ * docs/ERASURE_CODES_DESIGN.md, "Generation binding (out of scope)".
  */
 
 #ifndef VOLEITH_RLNC_GF16_CERT_CIRCUIT_H
@@ -89,12 +86,13 @@ voleith_rlnc_gf16_cert_n_mul(size_t m)
  *   m:          matrix dimension (> 0).
  *
  * For each (i, j) asserts (C . Cinv)[i][j] == [i == j], i.e. 1 on the diagonal
- * and 0 off it.  Adds m^3 MUL gates.  Errors (allocation / limits) surface via
- * voleith_gf16_circuit_ok().
+ * and 0 off it.  Adds m^3 MUL gates.  Errors (an invalid argument, allocation,
+ * limits) surface via voleith_gf16_circuit_ok().
  */
 void voleith_rlnc_gf16_cert_circuit(voleith_gf16_circuit_t *c,
-                                    const gf16_wire_id *c_wires,
-                                    const gf16_wire_id *cinv_wires, size_t m);
+                                    const voleith_gf16_wire_id *c_wires,
+                                    const voleith_gf16_wire_id *cinv_wires,
+                                    size_t m);
 
 /*
  * Build the witness array [C | Cinv] (2*m*m elements, row-major each) for a

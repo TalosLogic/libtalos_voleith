@@ -16,12 +16,8 @@
  * public matrix M so it is self-contained (no trapdoor keygen needed to show
  * the circuit side); a real deployment supplies M from the opener's key.
  */
-
-#include "rs_bit.h"
-#include "node_hash_bit_vt.h"
-#include "proof.h"
-#include "rs_opener_argus_gf8.h"
-#include "rs_opener_shake.h"
+#include "voleith.h"
+#include "voleith_gf8.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -122,15 +118,15 @@ main(void)
 
     if (voleith_rs_bit_sign(&sig, &cfg, params, sks + signer * 16u, NULL,
                             &paths[signer], ids + signer * op->key_bytes, NULL,
-                            &pub, msg, sizeof(msg) - 1u) != 0) {
+                            &pub, msg, sizeof(msg) - 1u, NULL, NULL) != 0) {
         fprintf(stderr, "sign failed\n");
         goto out;
     }
     printf("  signed as member %zu (index hidden); proof %zu bytes\n", signer,
            sig.len);
 
-    if (voleith_rs_bit_verify(&sig, &cfg, params, &pub, msg,
-                              sizeof(msg) - 1u) != 0) {
+    if (voleith_rs_bit_verify(&sig, &cfg, params, &pub, msg, sizeof(msg) - 1u,
+                              NULL) != 0) {
         fprintf(stderr, "verify failed\n");
         goto out;
     }

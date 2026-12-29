@@ -18,13 +18,17 @@
  * sends that reveals information about the witness - the Fiat-Shamir
  * challenge delta must be derived AFTER committing d to the transcript.
  *
- * The (a0_tilde, a1_tilde, a2_tilde) triple encodes the degree-0, degree-1,
- * and degree-2 coefficients of the QuickSilver multiplication check,
- * accumulated across all AND gates and assert_zero constraints.
+ * The (a0_tilde, a1_tilde, a2_tilde) triple holds the hashed coefficients of
+ * delta^0, delta^1 and delta^2 of the constraint polynomials, accumulated
+ * across all AND gates and assert_zero constraints.  Every constraint is
+ * raised to degree 3 (FAEST v2.0 Fig. 6.23); its delta^3 coefficient is the
+ * value of the constraint and is never sent.  See the header of prover.c.
  *
  * Verification check (verifier reconstructs a0_tilde from Q, d, delta):
  *   a0_tilde_verifier = q_tilde + delta*a1_tilde + delta^2*a2_tilde
- * If this matches the prover's a0_tilde, the circuit is satisfied.
+ * This matches the prover's a0_tilde only if the hashed delta^3 coefficient
+ * is zero (up to the soundness error of the check), i.e. the circuit is
+ * satisfied.
  *
  * chall_2 format (4*lambda/8 + 8 bytes):
  *   [0..lambda/8-1]:         r0 (GF(2^lambda) hash key)
@@ -42,13 +46,6 @@
 #include "proof.h"
 
 /*
- * Compute ell = witness_count + and_gate_count for a circuit.
- *
- * This is the number of VOLE slots needed by the QuickSilver prover.
- */
-size_t voleith_qs_ell(const voleith_circuit_t *circuit);
-
-/*
  * Compute ellhat = ell + (d + 1)*lambda + UNIVERSAL_HASH_B_BITS, d the
  * circuit QuickSilver degree (the FAEST v2 VOLE layout, in bits).
  *
@@ -59,7 +56,7 @@ size_t voleith_qs_ellhat(const voleith_circuit_t *circuit, unsigned int lambda);
 /*
  * ellhat (in bits) for the VOLE kind selected by `params`.  v2 (default):
  * voleith_qs_ellhat(circuit, params->lambda).  v3 (CRT): ell + nmask*d0
- * (spec Fig 6.1), nmask = circuit QuickSilver degree + 3 (zero-form, d_zk + 3 =
+ * (spec Fig 6.1), nmask = circuit QuickSilver degree + 3 (d_zk + 3 =
  * (d_zk - 1) response masks + 4 KOS-check masks, FAEST_V3_MIGRATION_DESIGN.md
  * 3c/3d), d0 = voleith_crt_d0(params).  The proof layer calls this; the
  * two-argument form above stays the v2 sizing primitive the tests exercise
@@ -112,12 +109,13 @@ int voleith_qs_prove_ex(const voleith_circuit_t *circuit,
 /*
  * FAEST v3 (CRT) QuickSilver prove (base GF(2)).  As voleith_qs_prove, but the
  * response masks come from the CRT mask field elements ubar/vbar (the nmask
- * masks from VOLECommit; zero-form: first d-1 response, last 4
+ * masks from VOLECommit: first d-1 response, last 4
  * consistency-check) rather than the VOLE correction columns, and the ell
  * committed-bit bit-ness constraints are prepended (spec Figs 7.18/7.19).  V
  * carries only the ell witness+and bit-columns (CRT-lifted tags).  ubar/vbar
  * are nmask*(lambda/8) bytes.  a_out is the degree-generic opening vector:
- * a_out[0..d] receive a_0..a_d; the degree-d zero error a_out[d] is 0.
+ * a_out[0..d] receive a_0..a_d.  a_out[d] is the hash of the constraint
+ * values: zero when the witness satisfies the circuit, and never sent.
  */
 int voleith_qs_prove_crt(const voleith_circuit_t *circuit,
                          const uint8_t *witness, const uint8_t *instance,
@@ -131,13 +129,16 @@ int voleith_qs_prove_crt(const voleith_circuit_t *circuit,
  * single-worker pool = the serial voleith_qs_prove_crt).  The opened
  * coefficients are byte-identical to the serial path at any worker count.
  */
+/* ell_pfx: S8 (SEC-6) derived-prefix rows prepended to the committed vector
+ * (lambda on the v3 proof path, 0 for a prefix-free committed vector); u / V /
+ * d must be sized for ell_pfx + the circuit's committed rows. */
 int voleith_qs_prove_crt_ex(const voleith_circuit_t *circuit,
                             const uint8_t *witness, const uint8_t *instance,
                             unsigned int lambda, const uint8_t *u,
                             const uint8_t **V, const uint8_t *ubar,
                             const uint8_t *vbar, const uint8_t *chall_2,
                             uint8_t *d_out, uint8_t *const *a_out,
-                            struct ichor_pool *pool);
+                            struct ichor_pool *pool, size_t ell_pfx);
 
 /*
  * Compute only the VOLE correction d, without the full QuickSilver hash.
@@ -153,11 +154,16 @@ int voleith_qs_prove_crt_ex(const voleith_circuit_t *circuit,
  * instance: bit-packed instance (instance_count bits, LE bit order)
  * u:        VOLE u vector, ceil(ellhat/8) bytes
  * d_out:    output: VOLE correction bits, ceil(ell/8) bytes; caller zeros first
+ * ell_pfx:  S8 (SEC-6) derived-prefix rows prepended to the committed vector
+ *           (lambda on v3, 0 on v2); circuit slots shift up by ell_pfx and
+ *           ell = ell_pfx + witness_count + and_count.
+ * prefix:   ell_pfx derived secret bits (bit-packed), or NULL when ell_pfx = 0.
  *
  * Returns 0 on success, -1 on allocation failure or invalid parameters.
  */
 int voleith_qs_compute_d(const voleith_circuit_t *circuit,
                          const uint8_t *witness, const uint8_t *instance,
-                         const uint8_t *u, uint8_t *d_out);
+                         const uint8_t *u, uint8_t *d_out, size_t ell_pfx,
+                         const uint8_t *prefix);
 
 #endif /* VOLEITH_PROVER_H */

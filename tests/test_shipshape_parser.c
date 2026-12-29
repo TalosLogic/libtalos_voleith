@@ -28,14 +28,20 @@
  *   Group K: Gates, assertions, sugar, canonicalization (W3.5).
  *   Group L: Subcircuits, inlining, regions (W3.6).
  *   Group M: Tier 2a registry calls (W3.7).
+ *   Group N: The seven opcodes and the vector operands that major 2
+ *            adds: each parses under `.shipshape 2`; their type and arity
+ *            rules; the `bit` parameter rule.
  */
 
 #define _POSIX_C_SOURCE 200809L
 
-#include "aes_cmac_gf8_circuit.h"
-#include "aes_gf8_circuit.h"
+#include "aes_cmac_norm_gf8_circuit.h"
+#include "aes_d7_gf8_circuit.h"
+#include "aes_key_schedule_gf8_circuit.h"
+#include "aes_norm_gf8_circuit.h"
 #include "gf8_circuit_fingerprint.h"
-#include "grostl_gf8_circuit.h"
+#include "grostl_d7_gf8_circuit.h"
+#include "grostl_norm_gf8_circuit.h"
 #include "shipshape.h"
 #include "shipshape_internal.h"
 #include "shipshape_registry.h"
@@ -67,7 +73,7 @@ check(const char *name, int cond)
  * entry / limit / header logic let input through use this prefix and expect
  * success.
  */
-static const char VALID_HEADER[] = ".shipshape 1\n"
+static const char VALID_HEADER[] = ".shipshape 2\n"
                                    "field GF(2^8) irreducible 0x11B\n"
                                    "stdlib crypto-v1\n";
 
@@ -159,7 +165,7 @@ test_buffer_entry(void)
      * by the size gate itself.
      */
     memset(big, 'A', sizeof(big));
-    limits = (voleith_shipshape_limits_t){0, 0, 8, 0};
+    limits = (voleith_shipshape_limits_t){0, 0, 8, 0, 0, 0, 0, 0};
     r = voleith_shipshape_parse_buffer(&p, big, 8, &limits);
     check("buffer: len == limit passes size gate",
           r != VOLEITH_SHIPSHAPE_ERR_FILE_TOO_BIG);
@@ -207,7 +213,7 @@ test_file_entry(void)
     /* Oversized file: 16 bytes against a 4-byte limit => FILE_TOO_BIG. */
     memset(data, 'A', sizeof(data));
     if (write_temp(data, sizeof(data), path, sizeof(path)) == 0) {
-        limits = (voleith_shipshape_limits_t){0, 0, 4, 0};
+        limits = (voleith_shipshape_limits_t){0, 0, 4, 0, 0, 0, 0, 0};
         r = voleith_shipshape_parse_file(&p, path, &limits);
         check("file: oversized => FILE_TOO_BIG",
               r == VOLEITH_SHIPSHAPE_ERR_FILE_TOO_BIG);
@@ -241,7 +247,7 @@ static void
 test_zeroing_and_free(void)
 {
     /* A header + a malformed declaration; the failure must zero *out. */
-    static const char bad_decl[] = ".shipshape 1\n"
+    static const char bad_decl[] = ".shipshape 2\n"
                                    "field GF(2^8) irreducible 0x11B\n"
                                    "stdlib crypto-v1\n"
                                    "WITNESS\n"; /* missing -> %w : type */
@@ -285,7 +291,7 @@ test_limit_clamping(void)
     voleith_shipshape_parsed_free(&p);
 
     /* All-zero fields are equivalent to NULL limits (each field => ceiling). */
-    limits = (voleith_shipshape_limits_t){0, 0, 0, 0};
+    limits = (voleith_shipshape_limits_t){0, 0, 0, 0, 0, 0, 0, 0};
     r = voleith_shipshape_parse_buffer(&p, VALID_HEADER,
                                        sizeof(VALID_HEADER) - 1, &limits);
     check("clamp: zero fields use ceiling", r == 0);
@@ -298,7 +304,7 @@ test_limit_clamping(void)
      * allocating a 64-MiB buffer.
      */
     limits = (voleith_shipshape_limits_t){
-        0, 0, VOLEITH_SHIPSHAPE_MAX_FILE_BYTES + 1000, 0};
+        0, 0, VOLEITH_SHIPSHAPE_MAX_FILE_BYTES + 1000, 0, 0, 0, 0, 0};
     r = voleith_shipshape_parse_buffer(&p, VALID_HEADER,
                                        sizeof(VALID_HEADER) - 1, &limits);
     check("clamp: over-ceiling file limit clamped", r == 0);
@@ -579,7 +585,7 @@ test_line_layer(void)
 static void
 test_line_layer_public(void)
 {
-    const char clean[] = ".shipshape 1\n"
+    const char clean[] = ".shipshape 2\n"
                          "field GF(2^8) irreducible 0x11B\n"
                          "stdlib crypto-v1\n";
     voleith_shipshape_parsed_t p;
@@ -597,7 +603,7 @@ test_line_layer_public(void)
           r == VOLEITH_SHIPSHAPE_ERR_CHARSET);
 
     /* A line over the caller's MAX_LINE_BYTES fails with LINE_TOO_LONG. */
-    limits = (voleith_shipshape_limits_t){0, 0, 0, 8};
+    limits = (voleith_shipshape_limits_t){0, 0, 0, 8, 0, 0, 0, 0};
     r = voleith_shipshape_parse_buffer(&p, "123456789\n", 0, &limits);
     check("public: over-long line => LINE_TOO_LONG",
           r == VOLEITH_SHIPSHAPE_ERR_LINE_TOO_LONG);
@@ -625,7 +631,7 @@ test_header(void)
     check("hdr: comments and blanks between lines",
           parse_str("# leading comment\n"
                     "\n"
-                    ".shipshape 1\n"
+                    ".shipshape 2\n"
                     "   # between version and field\n"
                     "\n"
                     "field GF(2^8) irreducible 0x11B\n"
@@ -633,66 +639,83 @@ test_header(void)
 
     /* A trailing comment on a header line is accepted. */
     check("hdr: trailing comments",
-          parse_str(".shipshape 1 # version\n"
+          parse_str(".shipshape 2 # version\n"
                     "field GF(2^8) irreducible 0x11B # field\n"
                     "stdlib crypto-v1 # std\n") == 0);
 
     /* Surrounding and inter-token whitespace (spaces and tabs) accepted. */
     check("hdr: extra whitespace",
-          parse_str("   .shipshape\t1   \n"
+          parse_str("   .shipshape\t2   \n"
                     "field\tGF(2^8)  irreducible   0x11B\n"
                     "  stdlib crypto-v1\t\n") == 0);
 
     /* Wrong version line. */
     check("hdr: magic missing dot",
-          parse_str("shipshape 1\n"
+          parse_str("shipshape 2\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: magic wrong spelling",
-          parse_str(".ship 1\n"
+          parse_str(".ship 2\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: magic wrong case",
-          parse_str(".Shipshape 1\n"
+          parse_str(".Shipshape 2\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
-    check("hdr: wrong version number",
-          parse_str(".shipshape 2\n"
+    check("hdr: unsupported major 3",
+          parse_str(".shipshape 3\n"
+                    "field GF(2^8) irreducible 0x11B\n"
+                    "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    /* Format major 1 (libtalos_voleith 1.x) is rejected at the header. */
+    check("hdr: format major 1 rejected",
+          parse_str(".shipshape 1\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
 
     /* Wrong field line. */
     check("hdr: wrong field",
-          parse_str(".shipshape 1\n"
+          parse_str(".shipshape 2\n"
                     "field GF(2^16) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: wrong irreducible keyword",
-          parse_str(".shipshape 1\n"
+          parse_str(".shipshape 2\n"
                     "field GF(2^8) irred 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: wrong polynomial",
-          parse_str(".shipshape 1\n"
+          parse_str(".shipshape 2\n"
                     "field GF(2^8) irreducible 0x87\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: polynomial wrong case",
-          parse_str(".shipshape 1\n"
+          parse_str(".shipshape 2\n"
                     "field GF(2^8) irreducible 0x11b\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
 
-    /* Wrong stdlib line (crypto-v5 is not a defined version; crypto-v1,
-     * crypto-v2, crypto-v3, and crypto-v4 are the only accepted spellings). */
-    check("hdr: wrong stdlib version",
-          parse_str(".shipshape 1\n"
+    /* Wrong stdlib line: format major 2 has one stdlib version, crypto-v1.
+     * The crypto-v2, -v3 and -v4 lines of major 1 are not accepted. */
+    check("hdr: stdlib crypto-v2 rejected",
+          parse_str(".shipshape 2\n"
                     "field GF(2^8) irreducible 0x11B\n"
-                    "stdlib crypto-v5\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+                    "stdlib crypto-v2\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    check("hdr: stdlib crypto-v3 rejected",
+          parse_str(".shipshape 2\n"
+                    "field GF(2^8) irreducible 0x11B\n"
+                    "stdlib crypto-v3\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    check("hdr: stdlib crypto-v4 rejected",
+          parse_str(".shipshape 2\n"
+                    "field GF(2^8) irreducible 0x11B\n"
+                    "stdlib crypto-v4\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    check("hdr: stdlib crypto-v0 rejected",
+          parse_str(".shipshape 2\n"
+                    "field GF(2^8) irreducible 0x11B\n"
+                    "stdlib crypto-v0\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
 
     /* Extra token on a header line. */
     check("hdr: extra token on version",
-          parse_str(".shipshape 1 extra\n"
+          parse_str(".shipshape 2 extra\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: extra token on stdlib",
-          parse_str(".shipshape 1\n"
+          parse_str(".shipshape 2\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1 extra\n") ==
               VOLEITH_SHIPSHAPE_ERR_HEADER);
@@ -703,13 +726,13 @@ test_header(void)
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: truncated field line",
-          parse_str(".shipshape 1\n"
+          parse_str(".shipshape 2\n"
                     "field GF(2^8) irreducible\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
 
     /* A missing header line entirely. */
     check("hdr: missing stdlib line",
-          parse_str(".shipshape 1\n"
+          parse_str(".shipshape 2\n"
                     "field GF(2^8) irreducible 0x11B\n") ==
               VOLEITH_SHIPSHAPE_ERR_HEADER);
     check("hdr: comments only => missing header",
@@ -718,59 +741,69 @@ test_header(void)
     /* Reordered header. */
     check("hdr: field before version",
           parse_str("field GF(2^8) irreducible 0x11B\n"
-                    ".shipshape 1\n"
+                    ".shipshape 2\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
 
     /* Duplicated header line. */
     check("hdr: duplicate version line",
-          parse_str(".shipshape 1\n"
-                    ".shipshape 1\n"
+          parse_str(".shipshape 2\n"
+                    ".shipshape 2\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
 
-    /* Format semver (SHIPSHAPE_FORMAT_VERSIONING.md): bare MAJOR == MAJOR.0,
-     * so `.shipshape 1.0` is the same as `.shipshape 1`. */
-    check("hdr: format 1.0 == 1", parse_str(".shipshape 1.0\n"
+    /* Format semver: bare MAJOR == MAJOR.0, so `.shipshape 2.0` is the same
+     * as `.shipshape 2`. */
+    check("hdr: format 2.0 == 2", parse_str(".shipshape 2.0\n"
                                             "field GF(2^8) irreducible 0x11B\n"
                                             "stdlib crypto-v1\n") == 0);
-    /* Minor up to the parser's max (1) is accepted. */
-    check("hdr: format 1.1 accepted",
-          parse_str(".shipshape 1.1\n"
-                    "field GF(2^8) irreducible 0x11B\n"
-                    "stdlib crypto-v1\n") == 0);
-    /* A minor newer than the parser is ERR_HEADER. */
-    check("hdr: format 1.2 too new",
-          parse_str(".shipshape 1.2\n"
+    /* A minor newer than the parser's max (0) is ERR_HEADER. */
+    check("hdr: format 2.1 too new",
+          parse_str(".shipshape 2.1\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
-    /* An unsupported major is ERR_HEADER (even at minor 0). */
-    check("hdr: format 2.0 unsupported major",
-          parse_str(".shipshape 2.0\n"
+    check("hdr: format 2.10 too new",
+          parse_str(".shipshape 2.10\n"
+                    "field GF(2^8) irreducible 0x11B\n"
+                    "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    /* An unsupported major is ERR_HEADER at any minor: 1.0 and 1.1 are the
+     * two versions of format major 1. */
+    check("hdr: format 1.0 unsupported major",
+          parse_str(".shipshape 1.0\n"
+                    "field GF(2^8) irreducible 0x11B\n"
+                    "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    check("hdr: format 1.1 unsupported major",
+          parse_str(".shipshape 1.1\n"
+                    "field GF(2^8) irreducible 0x11B\n"
+                    "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    check("hdr: format 3.0 unsupported major",
+          parse_str(".shipshape 3.0\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     /* A leading zero in a version component is malformed. */
-    check("hdr: format 1.01 leading zero",
-          parse_str(".shipshape 1.01\n"
+    check("hdr: format 2.00 leading zero",
+          parse_str(".shipshape 2.00\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
-    check("hdr: format 01.0 leading zero major",
-          parse_str(".shipshape 01.0\n"
+    check("hdr: format 02.0 leading zero major",
+          parse_str(".shipshape 02.0\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     /* An empty minor after the dot is malformed. */
-    check("hdr: format 1. empty minor",
-          parse_str(".shipshape 1.\n"
+    check("hdr: format 2. empty minor",
+          parse_str(".shipshape 2.\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
     /* A non-numeric version is malformed. */
-    check("hdr: format 1.x non-numeric",
-          parse_str(".shipshape 1.x\n"
+    check("hdr: format 2.x non-numeric",
+          parse_str(".shipshape 2.x\n"
                     "field GF(2^8) irreducible 0x11B\n"
                     "stdlib crypto-v1\n") == VOLEITH_SHIPSHAPE_ERR_HEADER);
 }
 
 /* ================================================================
- * Group H2: SCALE_INSTANCE, the first minor-1 opcode (1.10.0 / EP.SHIP).
+ * Group H2: SCALE_INSTANCE.  The opcode entered format major 1 at minor 1;
+ * in format major 2 it is available from minor 0, so no minor gate applies
+ * to it and a major 1 header is rejected before the body is read.
  * ================================================================ */
 
 static void
@@ -783,23 +816,21 @@ test_scale_instance(void)
                                "INSTANCE -> %pub : byte\n"
                                "SCALE_INSTANCE %a %pub -> %c\n";
 
-    /* Full 1.1 program with the opcode lowers cleanly. */
+    /* The program lowers cleanly at 2.0 and at bare 2. */
+    {
+        char buf[512];
+        snprintf(buf, sizeof(buf), ".shipshape 2.0\n%s", body);
+        check("scale_instance: 2.0 program parses", parse_str(buf) == 0);
+        snprintf(buf, sizeof(buf), ".shipshape 2\n%s", body);
+        check("scale_instance: bare 2 program parses", parse_str(buf) == 0);
+    }
+
+    /* The same program under a format major 1 header is ERR_HEADER. */
     {
         char buf[512];
         snprintf(buf, sizeof(buf), ".shipshape 1.1\n%s", body);
-        check("scale_instance: 1.1 program parses", parse_str(buf) == 0);
-    }
-
-    /* The same program under 1.0 (or bare 1) is ERR_OPCODE_VERSION: the
-     * opcode's introduced-minor (1) exceeds the declared minor (0). */
-    {
-        char buf[512];
-        snprintf(buf, sizeof(buf), ".shipshape 1.0\n%s", body);
-        check("scale_instance: rejected at 1.0",
-              parse_str(buf) == VOLEITH_SHIPSHAPE_ERR_OPCODE_VERSION);
-        snprintf(buf, sizeof(buf), ".shipshape 1\n%s", body);
-        check("scale_instance: rejected at bare 1",
-              parse_str(buf) == VOLEITH_SHIPSHAPE_ERR_OPCODE_VERSION);
+        check("scale_instance: major 1 header => HEADER",
+              parse_str(buf) == VOLEITH_SHIPSHAPE_ERR_HEADER);
     }
 
     /* The multiplier %b must be an INSTANCE wire; a WITNESS multiplier is a
@@ -807,7 +838,7 @@ test_scale_instance(void)
     {
         char buf[512];
         snprintf(buf, sizeof(buf),
-                 ".shipshape 1.1\n"
+                 ".shipshape 2\n"
                  "field GF(2^8) irreducible 0x11B\n"
                  "stdlib crypto-v1\n"
                  "WITNESS -> %%a : byte\n"
@@ -824,7 +855,7 @@ test_scale_instance(void)
 
 /* Header prefix shared by the declaration sources below. */
 #define HDR                                                                    \
-    ".shipshape 1\n"                                                           \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"
 
@@ -971,7 +1002,8 @@ test_declarations(void)
 
     /* A stdlib/crypto call (Tier 2a, W3.7) resolves its name in the
      * registry, then its operands like any call: %k is undefined here. */
-    r = parse_decls(HDR "stdlib/crypto/aes/encrypt_128 ( %k ) -> %o\n", &p);
+    r = parse_decls(HDR "stdlib/crypto/aes/encrypt_128_norm ( %k ) -> %o\n",
+                    &p);
     check("decl: stdlib/crypto call resolves operands => UNDEF",
           r == VOLEITH_SHIPSHAPE_ERR_UNDEF);
 
@@ -1026,7 +1058,7 @@ test_gates(void)
 {
     voleith_shipshape_parsed_t p;
     voleith_gf8_circuit_t *c;
-    gf8_wire_id a, b, cc;
+    voleith_gf8_wire_id a, b, cc;
     int r;
 
     /* A mixed gate / assertion circuit matches its hand-built equivalent. */
@@ -1054,7 +1086,7 @@ test_gates(void)
     b = voleith_gf8_add_witness(c);
     cc = voleith_gf8_add_witness(c);
     {
-        gf8_wire_id acc = voleith_gf8_add_xor(c, a, b);
+        voleith_gf8_wire_id acc = voleith_gf8_add_xor(c, a, b);
         voleith_gf8_add_xor(c, acc, cc);
     }
     check_lowers_to("gate: SUM expands to chained ADD",
@@ -1068,7 +1100,7 @@ test_gates(void)
     c = voleith_gf8_circuit_new();
     a = voleith_gf8_add_witness(c);
     {
-        gf8_wire_id x = voleith_gf8_add_square(c, a);
+        voleith_gf8_wire_id x = voleith_gf8_add_square(c, a);
         x = voleith_gf8_add_square(c, x);
         voleith_gf8_add_square(c, x);
     }
@@ -1104,10 +1136,10 @@ test_gates(void)
     c = voleith_gf8_circuit_new();
     a = voleith_gf8_add_witness(c); /* %a */
     {
-        gf8_wire_id ci = voleith_gf8_add_witness(c); /* INV output */
-        gf8_wire_id a2 = voleith_gf8_add_square(c, a);
+        voleith_gf8_wire_id ci = voleith_gf8_add_witness(c); /* INV output */
+        voleith_gf8_wire_id a2 = voleith_gf8_add_square(c, a);
         voleith_gf8_assert_product(c, a2, ci, a);
-        gf8_wire_id c2 = voleith_gf8_add_square(c, ci);
+        voleith_gf8_wire_id c2 = voleith_gf8_add_square(c, ci);
         voleith_gf8_assert_product(c, a, c2, ci);
     }
     check_lowers_to("gate: INV canonical gadget fingerprint",
@@ -1141,7 +1173,7 @@ test_gates(void)
     c = voleith_gf8_circuit_new();
     a = voleith_gf8_add_witness(c);
     {
-        gf8_wire_id t = voleith_gf8_add_xor_const(c, a, 0x63);
+        voleith_gf8_wire_id t = voleith_gf8_add_xor_const(c, a, 0x63);
         voleith_gf8_assert_zero(c, t);
     }
     check_lowers_to("gate: ASSERT_CONST sugar",
@@ -1200,12 +1232,22 @@ test_gate_types_and_errors(void)
                     &p);
     check("gate: undefined operand => UNDEF", r == VOLEITH_SHIPSHAPE_ERR_UNDEF);
 
-    /* Scalarity (S5): an unindexed vector in an operand position => TYPE. */
+    /* Scalarity (S5): an unindexed vector in a scalar operand position =>
+     * TYPE. */
+    r = parse_decls(HDR "WITNESS -> %v : byte[4]\n"
+                        "WITNESS -> %a : byte\n"
+                        "MUL %v %a -> %c\n",
+                    &p);
+    check("gate: bare vector operand => TYPE", r == VOLEITH_SHIPSHAPE_ERR_TYPE);
+
+    /* ADD takes vector operands, of equal length: a vector with a scalar is
+     * a length mismatch (Group N covers the vector forms). */
     r = parse_decls(HDR "WITNESS -> %v : byte[4]\n"
                         "WITNESS -> %a : byte\n"
                         "ADD %v %a -> %c\n",
                     &p);
-    check("gate: bare vector operand => TYPE", r == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("gate: ADD of a vector and a scalar => TYPE",
+          r == VOLEITH_SHIPSHAPE_ERR_TYPE);
 
     /* An indexed vector element is a valid scalar operand. */
     r = parse_decls(HDR "WITNESS -> %v : byte[4]\n"
@@ -1278,7 +1320,7 @@ test_subcircuits(void)
 {
     voleith_shipshape_parsed_t p;
     voleith_gf8_circuit_t *c;
-    gf8_wire_id a, b;
+    voleith_gf8_wire_id a, b;
     int r;
 
     /* A user/<...> call inlines its body: the circuit equals the hand-built one. */
@@ -1422,6 +1464,49 @@ test_subcircuit_errors(void)
                     &p);
     check("subckt: duplicate def => REDEF", r == VOLEITH_SHIPSHAPE_ERR_REDEF);
 
+    /*
+     * A name appears once in a parameter list and once in an output list
+     * (S1).  The definition is refused where it stands, called or not: the
+     * body could not name the second parameter, and a call would bind its
+     * argument to nothing.
+     */
+    r = parse_decls(HDR "subcircuit user/f (%x : byte, %x : byte) -> "
+                        "(%y : byte) {\n"
+                        "SQUARE %x -> %y\n"
+                        "}\n",
+                    &p);
+    check("subckt: parameter name twice => REDEF",
+          r == VOLEITH_SHIPSHAPE_ERR_REDEF && p.circuit == NULL);
+    r = parse_decls(HDR "subcircuit user/f (%x : byte, %v : byte[4], "
+                        "%x : bit) {\n"
+                        "}\n",
+                    &p);
+    check("subckt: parameter name twice, other type, not adjacent => REDEF",
+          r == VOLEITH_SHIPSHAPE_ERR_REDEF);
+    r = parse_decls(HDR "subcircuit user/f (%x : byte) -> "
+                        "(%y : byte, %y : byte) {\n"
+                        "SQUARE %x -> %y\n"
+                        "}\n",
+                    &p);
+    check("subckt: output name twice => REDEF",
+          r == VOLEITH_SHIPSHAPE_ERR_REDEF);
+    /* The duplicate is the first error of its line: it is reported before
+     * the missing '{' after it. */
+    r = parse_decls(HDR "subcircuit user/f (%x : byte, %x : byte)\n", &p);
+    check("subckt: parameter name twice, then no '{' => REDEF",
+          r == VOLEITH_SHIPSHAPE_ERR_REDEF);
+    /* The two lists are separate: an output may carry a parameter's name,
+     * and is then the argument (the body cannot define the name again). */
+    r = parse_decls(HDR "subcircuit user/id (%x : byte) -> (%x : byte) {\n"
+                        "}\n"
+                        "WITNESS -> %a : byte\n"
+                        "user/id(%a) -> %b\n"
+                        "ASSERT_EQUAL %a %b\n",
+                    &p);
+    check("subckt: output named as a parameter accepted", r == 0);
+    if (r == 0)
+        voleith_shipshape_parsed_free(&p);
+
     /* An argument whose length differs from the parameter's is a type error. */
     r = parse_decls(HDR "subcircuit user/f (%v : byte[2]) -> (%y : byte) {\n"
                         "MUL %v[0] %v[1] -> %y\n"
@@ -1513,7 +1598,8 @@ test_subcircuit_bombs(void)
             i, i - 1, i - 1);
     off += (size_t)snprintf(buf + off, sizeof(buf) - off,
                             "WITNESS -> %%a : byte\nuser/d25(%%a) -> %%b\n");
-    limits = (voleith_shipshape_limits_t){10000, 0, 0, 0}; /* small max_wires */
+    /* A small max_wires. */
+    limits = (voleith_shipshape_limits_t){10000, 0, 0, 0, 0, 0, 0, 0};
     r = voleith_shipshape_parse_buffer(&p, buf, 0, &limits);
     check("subckt: amplification bomb => LIMIT",
           r == VOLEITH_SHIPSHAPE_ERR_LIMIT);
@@ -1539,10 +1625,10 @@ test_registry_table(void)
     size_t n = voleith_shipshape_registry_count;
     int ok;
 
-    /* 29 entries (13 crypto-v1/v2 + 10 crypto-v3 norm + 6 crypto-v4 d7),
-     * frozen and live in lockstep (the Shipshape spec 7.2, 7.8; canonical
-     * order). */
-    ok = (n == 29) && (voleith_shipshape_registry_descriptor_count() == n);
+    /* 23 entries (3 helper gadgets, 8 norm, 8 d7, 4 with a selector), frozen
+     * and live in
+     * lockstep (the Shipshape spec 7.2; canonical order). */
+    ok = (n == 23) && (voleith_shipshape_registry_descriptor_count() == n);
     for (size_t i = 0; ok && i < n; i++) {
         const char *fqn = NULL;
         voleith_shipshape_reg_kind_t kind;
@@ -1576,12 +1662,13 @@ cost_matches_standalone(const char *fqn, uint32_t param)
         return 0;
     if (voleith_shipshape_registry_signature((size_t)idx, &n_inputs, in_len,
                                              NULL, NULL) != 0 ||
-        voleith_shipshape_registry_cost((size_t)idx, param, NULL, &invs) != 0)
+        voleith_shipshape_registry_cost((size_t)idx, param, NULL, NULL,
+                                        &invs) != 0)
         return 0;
     for (size_t i = 0; i < n_inputs; i++)
         n_in += (in_len[i] == VOLEITH_SHIPSHAPE_REGISTRY_PARAM_LEN) ? param
                                                                     : in_len[i];
-    c = voleith_shipshape_registry_build_standalone((size_t)idx, param);
+    c = voleith_shipshape_registry_build_standalone((size_t)idx, param, NULL);
     if (c == NULL)
         return 0;
     ok = voleith_gf8_circuit_witness_count(c) == n_in + invs;
@@ -1595,12 +1682,22 @@ test_registry_cost(void)
     check(
         "registry: cost invs == standalone witness growth",
         cost_matches_standalone("stdlib/crypto/aes/sbox", 0) &&
-            cost_matches_standalone("stdlib/crypto/aes/encrypt_128", 0) &&
-            cost_matches_standalone("stdlib/crypto/cmac/aes_128", 0) &&
-            cost_matches_standalone("stdlib/crypto/cmac/aes_128", 17) &&
-            cost_matches_standalone("stdlib/crypto/grostl/hash_256", 0) &&
-            cost_matches_standalone("stdlib/crypto/grostl/hash_256_t27", 56) &&
-            cost_matches_standalone("stdlib/crypto/grostl/hash_512", 0));
+            cost_matches_standalone("stdlib/crypto/aes/keyschedule_128", 0) &&
+            cost_matches_standalone("stdlib/crypto/aes/keyschedule_256", 0) &&
+            cost_matches_standalone("stdlib/crypto/aes/encrypt_128_norm", 0) &&
+            cost_matches_standalone("stdlib/crypto/aes/encrypt_256_norm", 0) &&
+            cost_matches_standalone("stdlib/crypto/aes/encrypt_128_d7", 0) &&
+            cost_matches_standalone("stdlib/crypto/aes/encrypt_256_d7", 0) &&
+            cost_matches_standalone("stdlib/crypto/cmac/aes_128_norm", 0) &&
+            cost_matches_standalone("stdlib/crypto/cmac/aes_128_norm", 17) &&
+            cost_matches_standalone("stdlib/crypto/cmac/aes_128_d7", 17) &&
+            cost_matches_standalone("stdlib/crypto/grostl/hash_256_norm", 0) &&
+            cost_matches_standalone("stdlib/crypto/grostl/hash_256_norm", 56) &&
+            cost_matches_standalone("stdlib/crypto/grostl/hash_512_norm", 0) &&
+            cost_matches_standalone("stdlib/crypto/grostl/hash_256_d7", 0) &&
+            cost_matches_standalone("stdlib/crypto/grostl/hash_256_d7", 56) &&
+            cost_matches_standalone("stdlib/crypto/grostl/hash_512_d7", 0) &&
+            cost_matches_standalone("stdlib/crypto/grostl/hash_512_d7", 120));
 }
 
 static void
@@ -1608,15 +1705,15 @@ test_registry_calls(void)
 {
     voleith_shipshape_parsed_t p;
     voleith_gf8_circuit_t *c;
-    gf8_wire_id key[32], pt[16], msg[40], ct[16], tag[16], out32[32];
-    gf8_wire_id rk[11][16];
-    gf8_wire_id a;
+    voleith_gf8_wire_id key[32], pt[16], msg[40], ct[16], tag[16], out32[32];
+    voleith_gf8_wire_id rk[11][16];
+    voleith_gf8_wire_id a;
     int r;
 
     /* A FIXED call inlines the C builder's gate sequence (Goal 2 iii). */
     c = voleith_gf8_circuit_new();
     a = voleith_gf8_add_witness(c);
-    (void)aes_gf8_sbox(c, a);
+    (void)voleith_aes_gf8_sbox(c, a);
     check_lowers_to("registry: sbox call lowers to C builder",
                     HDR "WITNESS -> %x : byte\n"
                         "stdlib/crypto/aes/sbox(%x) -> %y\n",
@@ -1628,11 +1725,25 @@ test_registry_calls(void)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_witness(c);
-    aes128_gf8_circuit(c, key, pt, ct);
-    check_lowers_to("registry: encrypt_128 lowers to C builder",
+    voleith_aes128_norm_gf8_circuit(c, key, pt, ct);
+    check_lowers_to("registry: encrypt_128_norm lowers to C builder",
+                    HDR
+                    "WITNESS -> %key : byte[16]\n"
+                    "WITNESS -> %pt : byte[16]\n"
+                    "stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct\n",
+                    c);
+
+    /* The d7 entry of the same name lowers to the d7 builder. */
+    c = voleith_gf8_circuit_new();
+    for (int i = 0; i < 16; i++)
+        key[i] = voleith_gf8_add_witness(c);
+    for (int i = 0; i < 16; i++)
+        pt[i] = voleith_gf8_add_witness(c);
+    voleith_aes128_d7_gf8_circuit(c, key, pt, ct);
+    check_lowers_to("registry: encrypt_128_d7 lowers to C builder",
                     HDR "WITNESS -> %key : byte[16]\n"
                         "WITNESS -> %pt : byte[16]\n"
-                        "stdlib/crypto/aes/encrypt_128(%key, %pt) -> %ct\n",
+                        "stdlib/crypto/aes/encrypt_128_d7(%key, %pt) -> %ct\n",
                     c);
 
     /* The rk output is round-major flat (STDLIB 2): flat index 16r+b is
@@ -1640,7 +1751,7 @@ test_registry_calls(void)
     c = voleith_gf8_circuit_new();
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
-    aes128_gf8_expand_key(c, key, rk);
+    voleith_aes128_gf8_expand_key(c, key, rk);
     (void)voleith_gf8_add_xor(c, rk[0][0], rk[10][15]);
     check_lowers_to("registry: keyschedule output round-major indexing",
                     HDR "WITNESS -> %key : byte[16]\n"
@@ -1654,11 +1765,11 @@ test_registry_calls(void)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 40; i++)
         msg[i] = voleith_gf8_add_witness(c);
-    aes_cmac_gf8_circuit(c, key, 16, msg, 40, tag);
+    voleith_aes_cmac_norm_gf8_circuit(c, key, 16, msg, 40, tag);
     check_lowers_to("registry: cmac n=40 inferred from arg",
                     HDR "WITNESS -> %key : byte[16]\n"
                         "WITNESS -> %msg : byte[40]\n"
-                        "stdlib/crypto/cmac/aes_128(%key, %msg) -> %tag\n",
+                        "stdlib/crypto/cmac/aes_128_norm(%key, %msg) -> %tag\n",
                     c);
 
     /* A ++ chain's summed length supplies n. */
@@ -1667,12 +1778,12 @@ test_registry_calls(void)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         msg[i] = voleith_gf8_add_witness(c);
-    aes_cmac_gf8_circuit(c, key, 16, msg, 16, tag);
+    voleith_aes_cmac_norm_gf8_circuit(c, key, 16, msg, 16, tag);
     check_lowers_to("registry: cmac n inferred from ++ chain",
                     HDR "WITNESS -> %key : byte[16]\n"
                         "WITNESS -> %lo : byte[8]\n"
                         "WITNESS -> %hi : byte[8]\n"
-                        "stdlib/crypto/cmac/aes_128(%key, %lo ++ %hi) "
+                        "stdlib/crypto/cmac/aes_128_norm(%key, %lo ++ %hi) "
                         "-> %tag\n",
                     c);
 
@@ -1680,33 +1791,39 @@ test_registry_calls(void)
     c = voleith_gf8_circuit_new();
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
-    aes_cmac_gf8_circuit(c, key, 16, NULL, 0, tag);
+    voleith_aes_cmac_norm_gf8_circuit(c, key, 16, NULL, 0, tag);
     check_lowers_to("registry: cmac n=0 empty message",
                     HDR "WITNESS -> %key : byte[16]\n"
                         "WITNESS -> %m : byte[0]\n"
-                        "stdlib/crypto/cmac/aes_128(%key, %m) -> %tag\n",
+                        "stdlib/crypto/cmac/aes_128_norm(%key, %m) -> %tag\n",
                     c);
 
-    /* T27 truncation: identical gates to hash_256 (SPEC 7.3)... */
+    /* Grostl: the norm and the d7 entry each lower to their builder. */
     c = voleith_gf8_circuit_new();
-    grostl256_gf8_circuit(c, NULL, 0, out32);
-    check_lowers_to("registry: t27 gate sequence equals hash_256",
+    voleith_grostl256_norm_gf8_circuit(c, NULL, 0, out32);
+    check_lowers_to("registry: hash_256_norm lowers to C builder",
                     HDR "WITNESS -> %m : byte[0]\n"
-                        "stdlib/crypto/grostl/hash_256_t27(%m) -> %h\n",
+                        "stdlib/crypto/grostl/hash_256_norm(%m) -> %h\n",
+                    c);
+    c = voleith_gf8_circuit_new();
+    voleith_grostl256_d7_gf8_circuit(c, NULL, 0, out32);
+    check_lowers_to("registry: hash_256_d7 lowers to C builder",
+                    HDR "WITNESS -> %m : byte[0]\n"
+                        "stdlib/crypto/grostl/hash_256_d7(%m) -> %h\n",
                     c);
 
-    /* ...but the bound output is 27 wide: index 26 legal, 27 a type error. */
+    /* The bound output is 32 wide: index 31 legal, 32 a type error. */
     r = parse_decls(HDR "WITNESS -> %m : byte[0]\n"
-                        "stdlib/crypto/grostl/hash_256_t27(%m) -> %h\n"
-                        "ADD %h[26] %h[26] -> %t\n",
+                        "stdlib/crypto/grostl/hash_256_d7(%m) -> %h\n"
+                        "ADD %h[31] %h[31] -> %t\n",
                     &p);
-    check("registry: t27 output index 26 ok", r == 0);
+    check("registry: hash_256_d7 output index 31 ok", r == 0);
     voleith_shipshape_parsed_free(&p);
     r = parse_decls(HDR "WITNESS -> %m : byte[0]\n"
-                        "stdlib/crypto/grostl/hash_256_t27(%m) -> %h\n"
-                        "ADD %h[27] %h[27] -> %t\n",
+                        "stdlib/crypto/grostl/hash_256_d7(%m) -> %h\n"
+                        "ADD %h[32] %h[32] -> %t\n",
                     &p);
-    check("registry: t27 output index 27 => TYPE",
+    check("registry: hash_256_d7 output index 32 => TYPE",
           r == VOLEITH_SHIPSHAPE_ERR_TYPE);
 
     /* One region per call, named by the FQN, spanning the inv witnesses. */
@@ -1722,7 +1839,7 @@ test_registry_calls(void)
     /* A registry call inside a user body: outer region encloses inner. */
     c = voleith_gf8_circuit_new();
     a = voleith_gf8_add_witness(c);
-    (void)aes_gf8_sbox(c, a);
+    (void)voleith_aes_gf8_sbox(c, a);
     r = parse_decls(HDR "subcircuit user/wrap (%x : byte) -> (%y : byte) {\n"
                         "stdlib/crypto/aes/sbox(%x) -> %y\n"
                         "}\n"
@@ -1754,17 +1871,48 @@ test_registry_errors(void)
     check("registry: unknown name => REGISTRY",
           r == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
 
-    /* The kdf/<...> entries are crypto-v2: rejected as unknown (SPEC 7.5). */
+    /* The KDF entries are kdf/ctr_cmac_aes_{128,256}_{norm,d7}; the name
+     * without the form suffix is unknown. */
     r = parse_decls(HDR "stdlib/crypto/kdf/ctr_cmac_aes_128(%k) -> %o\n", &p);
-    check("registry: deferred kdf entry => REGISTRY",
+    check("registry: kdf name without a form suffix => REGISTRY",
           r == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
 
+    /* The twelve entries of format major 1 that have no major 2 body are
+     * unknown names: the frozen-form cipher and hash entries and the four
+     * truncated Grostl entries. */
+    {
+        static const char *const removed[] = {
+            "stdlib/crypto/aes/encrypt_rounds_128(%k) -> %o\n",
+            "stdlib/crypto/aes/encrypt_128(%k) -> %o\n",
+            "stdlib/crypto/aes/encrypt_rounds_256(%k) -> %o\n",
+            "stdlib/crypto/aes/encrypt_256(%k) -> %o\n",
+            "stdlib/crypto/cmac/aes_128(%k) -> %o\n",
+            "stdlib/crypto/cmac/aes_256(%k) -> %o\n",
+            "stdlib/crypto/grostl/hash_256(%k) -> %o\n",
+            "stdlib/crypto/grostl/hash_512(%k) -> %o\n",
+            "stdlib/crypto/grostl/hash_256_t27(%k) -> %o\n",
+            "stdlib/crypto/grostl/hash_512_t59(%k) -> %o\n",
+            "stdlib/crypto/grostl/hash_256_t27_norm(%k) -> %o\n",
+            "stdlib/crypto/grostl/hash_512_t59_norm(%k) -> %o\n",
+        };
+        int all = 1;
+
+        for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++) {
+            char buf[512];
+
+            snprintf(buf, sizeof(buf), "%s%s", HDR, removed[i]);
+            if (parse_decls(buf, &p) != VOLEITH_SHIPSHAPE_ERR_REGISTRY)
+                all = 0;
+        }
+        check("registry: removed major 1 names => REGISTRY", all);
+    }
+
     /* Goal 2 (ii): an unsupported declared stdlib version is rejected outright
-     * at the header, so the body is never reached.  (crypto-v5 is undefined;
-     * only crypto-v1, crypto-v2, crypto-v3, and crypto-v4 are accepted.) */
-    r = parse_decls(".shipshape 1\n"
+     * at the header, so the body is never reached.  (Only crypto-v1 is
+     * accepted in format major 2.) */
+    r = parse_decls(".shipshape 2\n"
                     "field GF(2^8) irreducible 0x11B\n"
-                    "stdlib crypto-v5\n"
+                    "stdlib crypto-v2\n"
                     "WITNESS -> %x : byte\n"
                     "stdlib/crypto/aes/sbox(%x) -> %y\n",
                     &p);
@@ -1778,7 +1926,7 @@ test_registry_errors(void)
     check("registry: extra argument => SUBCIRCUIT",
           r == VOLEITH_SHIPSHAPE_ERR_SUBCIRCUIT);
 
-    /* Every crypto-v1 entry has one output: omitting the clause (S7)... */
+    /* Every standalone entry has one output: omitting the clause (S7)... */
     r = parse_decls(HDR "WITNESS -> %a : byte\n"
                         "stdlib/crypto/aes/sbox(%a)\n",
                     &p);
@@ -1793,9 +1941,10 @@ test_registry_errors(void)
           r == VOLEITH_SHIPSHAPE_ERR_SUBCIRCUIT);
 
     /* A fixed-length argument of the wrong length (S6). */
-    r = parse_decls(HDR "WITNESS -> %key : byte[8]\n"
-                        "WITNESS -> %pt : byte[16]\n"
-                        "stdlib/crypto/aes/encrypt_128(%key, %pt) -> %ct\n",
+    r = parse_decls(HDR
+                    "WITNESS -> %key : byte[8]\n"
+                    "WITNESS -> %pt : byte[16]\n"
+                    "stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct\n",
                     &p);
     check("registry: fixed arg length mismatch => TYPE",
           r == VOLEITH_SHIPSHAPE_ERR_TYPE);
@@ -1810,17 +1959,456 @@ test_registry_errors(void)
 
     /* The invs pre-check rejects an instantiation that cannot fit the
      * wire budget before any gate is emitted (ISA 5.1 discipline). */
-    limits = (voleith_shipshape_limits_t){100, 0, 0, 0};
+    limits = (voleith_shipshape_limits_t){100, 0, 0, 0, 0, 0, 0, 0};
     r = voleith_shipshape_parse_buffer(
         &p,
         HDR "WITNESS -> %key : byte[16]\n"
             "WITNESS -> %msg : byte[16]\n"
-            "stdlib/crypto/cmac/aes_128(%key, %msg) -> %tag\n",
+            "stdlib/crypto/cmac/aes_128_norm(%key, %msg) -> %tag\n",
         0, &limits);
     check("registry: over-budget instantiation => LIMIT",
           r == VOLEITH_SHIPSHAPE_ERR_LIMIT);
 }
 
+/* ================================================================
+ * Group N: the opcodes and vector operands major 2 adds.
+ * ================================================================ */
+
+/* The two header lines after the version line. */
+#define HDR_REST                                                               \
+    "field GF(2^8) irreducible 0x11B\n"                                        \
+    "stdlib crypto-v1\n"
+
+/* Parse `body` under the version line `ver` ("2", "2.0", "2.1"). */
+static int
+parse_at(const char *ver, const char *body)
+{
+    char buf[2048];
+
+    snprintf(buf, sizeof(buf), ".shipshape %s\n" HDR_REST "%s", ver, body);
+    return parse_str(buf);
+}
+
+static void
+test_general_ops_parse(void)
+{
+    /* One well-formed use of each added opcode and of each vector form. */
+    static const struct {
+        const char *name;
+        const char *body;
+    } forms[] = {
+        {"ASSERT_PRODUCT3", "WITNESS -> %a : byte\n"
+                            "ASSERT_PRODUCT3 %a %a %a %a\n"},
+        {"ASSERT_LT", "WITNESS -> %a : bit\n"
+                      "WITNESS -> %b : bit\n"
+                      "ASSERT_LT %a %b\n"},
+        {"MUX_INSTANCE", "WITNESS -> %a : byte\n"
+                         "INSTANCE -> %s : byte\n"
+                         "MUX_INSTANCE %s %a %a -> %c\n"},
+        {"NIBBLE", "WITNESS -> %a : byte\n"
+                   "NIBBLE 0 %a -> %c\n"},
+        {"BIT", "WITNESS -> %a : byte\n"
+                "BIT 0 %a -> %c\n"},
+        {"ASSERT_LT_BYTES", "WITNESS -> %a : byte\n"
+                            "WITNESS -> %b : byte\n"
+                            "ASSERT_LT_BYTES %a %b\n"},
+        {"ASSERT_IN_RANGE", "WITNESS -> %a : byte\n"
+                            "ASSERT_IN_RANGE %a %a %a\n"},
+        {"vector ADD", "WITNESS -> %v : byte[2]\n"
+                       "ADD %v %v -> %c\n"},
+        {"chain ADD", "WITNESS -> %a : byte\n"
+                      "WITNESS -> %v : byte[2]\n"
+                      "ADD %a ++ %a %v -> %c\n"},
+        {"vector ASSERT_ZERO", "WITNESS -> %v : byte[2]\n"
+                               "ASSERT_ZERO %v\n"},
+        {"chain ASSERT_ZERO", "WITNESS -> %a : byte\n"
+                              "ASSERT_ZERO %a ++ %a\n"},
+        {"vector ASSERT_EQUAL", "WITNESS -> %v : byte[2]\n"
+                                "ASSERT_EQUAL %v %v\n"},
+        {"chain ASSERT_EQUAL", "WITNESS -> %a : byte\n"
+                               "WITNESS -> %v : byte[2]\n"
+                               "ASSERT_EQUAL %v %a ++ %a\n"},
+    };
+    char label[96];
+
+    /* Every one is in format major 2 at minor 0: it parses under both
+     * spellings of the version line, and no file can declare a later
+     * minor to get it (2.1 is refused at the header). */
+    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i++) {
+        snprintf(label, sizeof(label), "ops: %s parses at bare 2",
+                 forms[i].name);
+        check(label, parse_at("2", forms[i].body) == 0);
+        snprintf(label, sizeof(label), "ops: %s parses at 2.0", forms[i].name);
+        check(label, parse_at("2.0", forms[i].body) == 0);
+        snprintf(label, sizeof(label), "ops: %s at 2.1 => HEADER",
+                 forms[i].name);
+        check(label,
+              parse_at("2.1", forms[i].body) == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    }
+
+    /* A mnemonic that is not in the set is still an unknown opcode. */
+    check("ops: unknown opcode => GATE",
+          parse_at("2", "WITNESS -> %a : byte\n"
+                        "ASSERT_LE %a %a\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+
+    /* The opcodes are legal in a subcircuit body. */
+    check("ops: NIBBLE in a subcircuit body parses",
+          parse_at("2", "subcircuit user/f (%x : byte) -> (%y : byte) {\n"
+                        "NIBBLE 1 %x -> %y\n"
+                        "}\n"
+                        "WITNESS -> %a : byte\n"
+                        "user/f(%a) -> %b\n") == 0);
+}
+
+static void
+test_general_ops_rules(void)
+{
+    voleith_shipshape_parsed_t p;
+    int r;
+
+    /* --- Vector operands (ADD, ASSERT_ZERO, ASSERT_EQUAL). --- */
+
+    /* A vector ADD binds a vector: it can be indexed and passed on whole. */
+    r = parse_decls(HDR "WITNESS -> %a : byte[3]\n"
+                        "WITNESS -> %b : byte[3]\n"
+                        "ADD %a %b -> %c\n"
+                        "ASSERT_ZERO %c[2]\n"
+                        "ADD %c %a -> %d\n"
+                        "ASSERT_EQUAL %d %b\n",
+                    &p);
+    check("vec: vector ADD output is a vector",
+          r == 0 && voleith_gf8_circuit_gate_count(p.circuit) == 6 &&
+              voleith_gf8_circuit_constraint_count(p.circuit) == 4);
+    voleith_shipshape_parsed_free(&p);
+
+    /* Two scalars still give a scalar: indexing the output is a type error
+     * and no vector name is bound. */
+    check("vec: scalar ADD output is a scalar",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "WITNESS -> %b : byte\n"
+                        "ADD %a %b -> %c\n"
+                        "SQUARE %c[0] -> %d\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+
+    /* A zero-length vector is a legal operand: no wire, no constraint. */
+    r = parse_decls(HDR "WITNESS -> %e : byte[0]\n"
+                        "ADD %e %e -> %z\n"
+                        "ASSERT_ZERO %z\n"
+                        "ASSERT_EQUAL %e %z\n",
+                    &p);
+    check("vec: zero-length vector forms",
+          r == 0 && voleith_gf8_circuit_wire_count(p.circuit) == 0 &&
+              voleith_gf8_circuit_constraint_count(p.circuit) == 0);
+    voleith_shipshape_parsed_free(&p);
+
+    check("vec: ADD length mismatch => TYPE",
+          parse_str(HDR "WITNESS -> %a : byte[3]\n"
+                        "WITNESS -> %b : byte[2]\n"
+                        "ADD %a %b -> %c\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("vec: ADD vector with scalar => TYPE",
+          parse_str(HDR "WITNESS -> %a : byte[3]\n"
+                        "WITNESS -> %b : byte\n"
+                        "ADD %a %b -> %c\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("vec: ASSERT_EQUAL length mismatch => TYPE",
+          parse_str(HDR "WITNESS -> %a : byte[3]\n"
+                        "WITNESS -> %b : byte\n"
+                        "ASSERT_EQUAL %a %b ++ %b\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("vec: vector output name redefined => REDEF",
+          parse_str(HDR "WITNESS -> %a : byte[2]\n"
+                        "ADD %a %a -> %a\n") == VOLEITH_SHIPSHAPE_ERR_REDEF);
+    check("vec: dangling ++ => GATE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "ASSERT_ZERO %a ++\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("vec: undefined name in a chain => UNDEF",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "ASSERT_ZERO %a ++ %nope\n") ==
+              VOLEITH_SHIPSHAPE_ERR_UNDEF);
+
+    /* The other opcodes take scalar operands only. */
+    check("vec: MUL with a vector => TYPE",
+          parse_str(HDR "WITNESS -> %v : byte[2]\n"
+                        "MUL %v %v -> %c\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("vec: MUL with a chain => GATE",
+          parse_str(HDR
+                    "WITNESS -> %a : byte\n"
+                    "MUL %a ++ %a %a -> %c\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("vec: ASSERT_PRODUCT3 with a vector => TYPE",
+          parse_str(HDR "WITNESS -> %v : byte[4]\n"
+                        "ASSERT_PRODUCT3 %v %v %v %v\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+
+    /* --- ASSERT_PRODUCT3. --- */
+    check("product3: three operands => GATE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "ASSERT_PRODUCT3 %a %a %a\n") ==
+              VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("product3: five operands => GATE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "ASSERT_PRODUCT3 %a %a %a %a %a\n") ==
+              VOLEITH_SHIPSHAPE_ERR_GATE);
+
+    /* --- ASSERT_LT: bit operands, equal width 1 .. 31. --- */
+    r = parse_decls(HDR "WITNESS -> %a : bit[4]\n"
+                        "WITNESS -> %b : bit[4]\n"
+                        "ASSERT_LT %a %b\n",
+                    &p);
+    check("lt: bit[4] operands",
+          r == 0 && voleith_gf8_circuit_lt_count(p.circuit) == 1 &&
+              voleith_gf8_circuit_lt_constraints(p.circuit)[0].width == 4 &&
+              voleith_gf8_circuit_qs_degree(p.circuit) == 5 &&
+              voleith_gf8_circuit_wire_count(p.circuit) == 8);
+    voleith_shipshape_parsed_free(&p);
+
+    /* Every origin of the `bit` type is a legal operand: a bit WITNESS, a
+     * CONST_BIT, an ASSERT_BIT narrowing and a BIT output. */
+    check("lt: every bit origin in one chain",
+          parse_str(HDR "WITNESS -> %w : bit\n"
+                        "CONST_BIT 1 -> %one\n"
+                        "WITNESS -> %x : byte\n"
+                        "ASSERT_BIT %x -> %xb : bit\n"
+                        "BIT 3 %x -> %x3\n"
+                        "WITNESS -> %r : bit[4]\n"
+                        "ASSERT_LT %w ++ %one ++ %xb ++ %x3 %r\n") == 0);
+
+    check("lt: byte vector operand => TYPE",
+          parse_str(HDR "WITNESS -> %a : byte[4]\n"
+                        "WITNESS -> %b : bit[4]\n"
+                        "ASSERT_LT %a %b\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("lt: one byte in a bit chain => TYPE",
+          parse_str(HDR
+                    "WITNESS -> %a : bit\n"
+                    "WITNESS -> %x : byte\n"
+                    "WITNESS -> %b : bit[2]\n"
+                    "ASSERT_LT %b %a ++ %x\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    /* A LINEAR_MAP that extracts a bit is typed byte; BIT is the typed
+     * form of the same wire. */
+    check("lt: LINEAR_MAP bit extraction is a byte => TYPE",
+          parse_str(
+              HDR
+              "WITNESS -> %x : byte\n"
+              "WITNESS -> %b : bit\n"
+              "LINEAR_MAP [0x08 0x00 0x00 0x00 0x00 0x00 0x00 0x00] %x -> %y\n"
+              "ASSERT_LT %y %b\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("lt: width mismatch => TYPE",
+          parse_str(HDR "WITNESS -> %a : bit[4]\n"
+                        "WITNESS -> %b : bit[5]\n"
+                        "ASSERT_LT %a %b\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("lt: zero width => TYPE",
+          parse_str(HDR "WITNESS -> %a : bit[0]\n"
+                        "WITNESS -> %b : bit[0]\n"
+                        "ASSERT_LT %a %b\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("lt: width 31 accepted", parse_str(HDR "WITNESS -> %a : bit[31]\n"
+                                                 "WITNESS -> %b : bit[31]\n"
+                                                 "ASSERT_LT %a %b\n") == 0);
+    check("lt: width 32 => LIMIT",
+          parse_str(HDR "WITNESS -> %a : bit[32]\n"
+                        "WITNESS -> %b : bit[32]\n"
+                        "ASSERT_LT %a %b\n") == VOLEITH_SHIPSHAPE_ERR_LIMIT);
+    check("lt: one operand => GATE",
+          parse_str(HDR "WITNESS -> %a : bit\n"
+                        "ASSERT_LT %a\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("lt: output clause => GATE",
+          parse_str(HDR
+                    "WITNESS -> %a : bit\n"
+                    "WITNESS -> %b : bit\n"
+                    "ASSERT_LT %a %b -> %c\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+
+    /* --- MUX_INSTANCE: the selector is an INSTANCE wire. --- */
+    check("mux_instance: witness selector => TYPE",
+          parse_str(HDR "WITNESS -> %s : bit\n"
+                        "WITNESS -> %a : byte\n"
+                        "WITNESS -> %b : byte\n"
+                        "MUX_INSTANCE %s %a %b -> %c\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("mux_instance: constant selector => TYPE",
+          parse_str(HDR "CONST_BIT 1 -> %s\n"
+                        "WITNESS -> %a : byte\n"
+                        "WITNESS -> %b : byte\n"
+                        "MUX_INSTANCE %s %a %b -> %c\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("mux_instance: instance data operands accepted",
+          parse_str(HDR "INSTANCE -> %s : byte\n"
+                        "INSTANCE -> %a : byte\n"
+                        "WITNESS -> %b : byte\n"
+                        "MUX_INSTANCE %s %a %b -> %c\n") == 0);
+    check("mux_instance: vector data operand => TYPE",
+          parse_str(HDR "INSTANCE -> %s : byte\n"
+                        "WITNESS -> %a : byte[2]\n"
+                        "MUX_INSTANCE %s %a %a -> %c\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("mux_instance: missing output => GATE",
+          parse_str(HDR
+                    "INSTANCE -> %s : byte\n"
+                    "WITNESS -> %a : byte\n"
+                    "MUX_INSTANCE %s %a %a\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    /* The MUX rule is unchanged: an INSTANCE wire is not a bit. */
+    check("mux_instance: MUX on an instance selector => TYPE",
+          parse_str(HDR "INSTANCE -> %s : byte\n"
+                        "WITNESS -> %a : byte\n"
+                        "MUX %s %a %a -> %c\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+
+    /* --- NIBBLE and BIT: the literal range, and BIT's output type. --- */
+    check("nibble: which = 2 => GATE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "NIBBLE 2 %a -> %c\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("nibble: missing literal => GATE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "NIBBLE %a -> %c\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("nibble: byte literal => GATE",
+          parse_str(HDR
+                    "WITNESS -> %a : byte\n"
+                    "NIBBLE 0x01 %a -> %c\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("bit: index 7 accepted", parse_str(HDR "WITNESS -> %a : byte\n"
+                                                 "BIT 7 %a -> %c\n") == 0);
+    check("bit: index 8 => GATE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "BIT 8 %a -> %c\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("bit: missing index => GATE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "BIT %a -> %c\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("bit: type annotation on the output => GATE",
+          parse_str(HDR
+                    "WITNESS -> %a : byte\n"
+                    "BIT 0 %a -> %c : bit\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    /* A BIT output selects a MUX; a NIBBLE output does not. */
+    check("bit: BIT output is a MUX selector",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "WITNESS -> %x : byte\n"
+                        "BIT 0 %a -> %s\n"
+                        "MUX %s %a %x -> %c\n") == 0);
+    check("nibble: NIBBLE output as a MUX selector => TYPE",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "WITNESS -> %x : byte\n"
+                        "NIBBLE 0 %a -> %s\n"
+                        "MUX %s %a %x -> %c\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+
+    /* --- ASSERT_LT_BYTES and ASSERT_IN_RANGE. --- */
+    r = parse_decls(HDR "WITNESS -> %a : byte[2]\n"
+                        "INSTANCE -> %b : byte[2]\n"
+                        "ASSERT_LT_BYTES %a %b\n",
+                    &p);
+    check("lt_bytes: two bytes: 4 + 147 wires, 145 gates, 48 MUL",
+          r == 0 && voleith_gf8_circuit_wire_count(p.circuit) == 151 &&
+              voleith_gf8_circuit_gate_count(p.circuit) == 145 &&
+              voleith_gf8_circuit_mul_count(p.circuit) == 48 &&
+              voleith_gf8_circuit_constraint_count(p.circuit) == 1 &&
+              voleith_gf8_circuit_qs_degree(p.circuit) == 2);
+    voleith_shipshape_parsed_free(&p);
+
+    r = parse_decls(HDR "WITNESS -> %v : byte[2]\n"
+                        "INSTANCE -> %lo : byte[2]\n"
+                        "INSTANCE -> %hi : byte[2]\n"
+                        "ASSERT_IN_RANGE %v %lo %hi\n",
+                    &p);
+    check("in_range: two bytes: 6 + 292 wires, 288 gates, 96 MUL",
+          r == 0 && voleith_gf8_circuit_wire_count(p.circuit) == 298 &&
+              voleith_gf8_circuit_gate_count(p.circuit) == 288 &&
+              voleith_gf8_circuit_mul_count(p.circuit) == 96 &&
+              voleith_gf8_circuit_constraint_count(p.circuit) == 2 &&
+              voleith_gf8_circuit_qs_degree(p.circuit) == 2);
+    voleith_shipshape_parsed_free(&p);
+
+    check("lt_bytes: scalar operands are one byte",
+          parse_str(HDR "WITNESS -> %a : byte\n"
+                        "WITNESS -> %b : byte\n"
+                        "ASSERT_LT_BYTES %a %b\n") == 0);
+    check("lt_bytes: length mismatch => TYPE",
+          parse_str(HDR
+                    "WITNESS -> %a : byte[2]\n"
+                    "WITNESS -> %b : byte[3]\n"
+                    "ASSERT_LT_BYTES %a %b\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("lt_bytes: zero length => TYPE",
+          parse_str(HDR
+                    "WITNESS -> %a : byte[0]\n"
+                    "ASSERT_LT_BYTES %a %a\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("lt_bytes: one operand => GATE",
+          parse_str(HDR "WITNESS -> %a : byte[2]\n"
+                        "ASSERT_LT_BYTES %a\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+    check("in_range: length mismatch => TYPE",
+          parse_str(HDR "WITNESS -> %v : byte[2]\n"
+                        "WITNESS -> %lo : byte[2]\n"
+                        "WITNESS -> %hi : byte[1]\n"
+                        "ASSERT_IN_RANGE %v %lo %hi\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("in_range: zero length => TYPE",
+          parse_str(HDR "WITNESS -> %v : byte[0]\n"
+                        "ASSERT_IN_RANGE %v %v %v\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("in_range: two operands => GATE",
+          parse_str(HDR
+                    "WITNESS -> %v : byte[2]\n"
+                    "ASSERT_IN_RANGE %v %v\n") == VOLEITH_SHIPSHAPE_ERR_GATE);
+
+    /*
+     * --- A `bit` parameter takes `bit` arguments only (S5). ---
+     * Before this rule a byte wire bound to a bit parameter reached a MUX
+     * selector with no booleanity constraint.  The rule is not gated on
+     * the opcode set: it holds for every major 2 file.
+     */
+    check("bit param: byte argument => TYPE",
+          parse_str(HDR "subcircuit user/m (%s : bit, %a : byte, %b : byte) "
+                        "-> (%c : byte) {\n"
+                        "MUX %s %a %b -> %c\n"
+                        "}\n"
+                        "WITNESS -> %sel : byte\n"
+                        "WITNESS -> %x : byte\n"
+                        "WITNESS -> %y : byte\n"
+                        "user/m(%sel, %x, %y) -> %o\n") ==
+              VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("bit param: bit argument parses",
+          parse_str(HDR "subcircuit user/m (%s : bit, %a : byte, %b : byte) "
+                        "-> (%c : byte) {\n"
+                        "MUX %s %a %b -> %c\n"
+                        "}\n"
+                        "WITNESS -> %sel : bit\n"
+                        "WITNESS -> %x : byte\n"
+                        "WITNESS -> %y : byte\n"
+                        "user/m(%sel, %x, %y) -> %o\n") == 0);
+    check("bit param: bit argument to a byte parameter parses",
+          parse_str(HDR "subcircuit user/sq (%x : byte) -> (%y : byte) {\n"
+                        "SQUARE %x -> %y\n"
+                        "}\n"
+                        "WITNESS -> %b : bit\n"
+                        "user/sq(%b) -> %o\n") == 0);
+    check("bit param: byte vector to a bit[2] parameter => TYPE",
+          parse_str(HDR "subcircuit user/z (%d : bit[2]) {\n"
+                        "ASSERT_ZERO %d[0]\n"
+                        "}\n"
+                        "WITNESS -> %v : byte[2]\n"
+                        "user/z(%v)\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("bit param: chain with one byte to a bit[2] parameter => TYPE",
+          parse_str(HDR "subcircuit user/z (%d : bit[2]) {\n"
+                        "ASSERT_ZERO %d[0]\n"
+                        "}\n"
+                        "WITNESS -> %b : bit\n"
+                        "WITNESS -> %x : byte\n"
+                        "user/z(%b ++ %x)\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+    check("bit param: chain of bits to a bit[2] parameter parses",
+          parse_str(HDR "subcircuit user/z (%d : bit[2]) {\n"
+                        "ASSERT_ZERO %d[0]\n"
+                        "}\n"
+                        "WITNESS -> %b : bit\n"
+                        "CONST_BIT 0 -> %zero\n"
+                        "user/z(%b ++ %zero)\n") == 0);
+    /* The parameter keeps its type inside the body, so a bit vector passed
+     * through a subcircuit is still an ASSERT_LT operand. */
+    check("bit param: bit[4] parameters into ASSERT_LT",
+          parse_str(HDR "subcircuit user/lt4 (%a : bit[4], %b : bit[4]) {\n"
+                        "ASSERT_LT %a %b\n"
+                        "}\n"
+                        "WITNESS -> %x : bit[4]\n"
+                        "WITNESS -> %y : bit[4]\n"
+                        "user/lt4(%x, %y)\n") == 0);
+    check("bit param: byte[4] arguments into the same body => TYPE",
+          parse_str(HDR "subcircuit user/lt4 (%a : bit[4], %b : bit[4]) {\n"
+                        "ASSERT_LT %a %b\n"
+                        "}\n"
+                        "WITNESS -> %x : byte[4]\n"
+                        "WITNESS -> %y : byte[4]\n"
+                        "user/lt4(%x, %y)\n") == VOLEITH_SHIPSHAPE_ERR_TYPE);
+}
+
+#undef HDR_REST
 #undef HDR
 
 /* ================================================================
@@ -1851,6 +2439,8 @@ main(void)
     test_registry_cost();
     test_registry_calls();
     test_registry_errors();
+    test_general_ops_parse();
+    test_general_ops_rules();
     printf("test_shipshape_parser: %d/%d passed\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;
 }

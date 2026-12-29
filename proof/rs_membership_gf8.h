@@ -75,7 +75,12 @@
  *
  *   depth_r    - Revocation tree depth.  0 disables revocation
  *                entirely; otherwise must satisfy depth_r <=
- *                VOLEITH_RS_MEMBERSHIP_MAX_DEPTH.
+ *                VOLEITH_RS_MEMBERSHIP_MAX_DEPTH, and tree_hash must take
+ *                the revocation record (2 * node_bytes +
+ *                VOLEITH_RSV1_REV_INDEX_BYTES bytes) as a leaf preimage:
+ *                a fixed-width leaf hash needs leaf_block_bytes of at
+ *                least that (hirose-fixed96, grostl-256-fixed128,
+ *                grostl-512-fixed256), or use a variable-leaf vt.
  */
 typedef struct {
     const voleith_node_hash_vt *tree_hash;
@@ -94,6 +99,9 @@ typedef struct {
  *   cfg->tree_hash != NULL
  *   1 <= cfg->depth_m <= VOLEITH_RS_MEMBERSHIP_MAX_DEPTH
  *        cfg->depth_r <= VOLEITH_RS_MEMBERSHIP_MAX_DEPTH (depth_r == 0 ok)
+ *   When cfg->depth_r > 0: the revocation record, 2 * node_bytes +
+ *     VOLEITH_RSV1_REV_INDEX_BYTES bytes, fits the leaf function of
+ *     tree_hash (<= leaf_block_bytes when that is non-zero)
  *   cfg->sk_bytes >= 1
  *
  *   When cfg->owf_hash != NULL:
@@ -114,7 +122,8 @@ int voleith_rs_membership_validate(const voleith_rs_membership_config_t *cfg);
 /*
  * voleith_rs_membership_validate_structural - the membership checks that
  * are independent of the leaf-preimage width: cfg / tree_hash non-NULL,
- * depth_m in [1, MAX_DEPTH], depth_r <= MAX_DEPTH, sk_bytes >= 1, and
+ * depth_m in [1, MAX_DEPTH], depth_r <= MAX_DEPTH, the revocation record
+ * fitting the leaf function of tree_hash when depth_r > 0, sk_bytes >= 1, and
  * (when owf_hash is set) the owf/tree node_bytes match and owf cr_bits
  * is not weaker.
  *

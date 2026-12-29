@@ -1,7 +1,7 @@
 # RSv1 ring SIGNATURE statement (anonymous "I am one of N enrolled members").
 #
 # Statement proved: "I am one of N enrolled members in the ring whose public
-# root is R (a depth-d secret-direction Merkle tree under hirose_fixed_32), and
+# root is R (a depth-d secret-direction Merkle tree under hirose_fixed_32_norm), and
 # I am binding the message m to this signature via Fiat-Shamir."  The signer's
 # index is hidden (the per-level directions are secret), so the proof reveals
 # nothing about which member produced it.  This is what makes the construction a
@@ -22,7 +22,7 @@
 # (assertion-only entry, like the revocation non-membership construction), so
 # there is NO ASSERT_EQUAL block here.
 #
-# Hash choice: ring_sig/v1[hirose_fixed_32] uses 32-byte nodes giving 128-bit
+# Hash choice: ring_sig/v1[hirose_fixed_32_norm] uses 32-byte nodes giving 128-bit
 # collision resistance.  The secret key sk IS the signer's leaf record: skb is
 # FROZEN at 32 (fixed_leaf_bytes = 32), and node_bytes = 32.  The construction
 # hashes sk into the signer's leaf node internally.
@@ -33,18 +33,18 @@
 # is bit k of the secret signer index, LSB first; the secret-dir mux enforces
 # booleanity in-circuit.
 #
-# Scaling: the node width is fixed at 32 bytes by hirose_fixed_32, so to model a
+# Scaling: the node width is fixed at 32 bytes by hirose_fixed_32_norm, so to model a
 # ring of depth D you change only two widths here: %sib becomes byte[D * 32] and
 # %dirs becomes byte[D].  %sk and %root are depth-independent (both are one
 # 32-byte record).  Proving cost grows linearly in D (one hirose inode hash per
 # level).
-.shipshape 1
+.shipshape 2
 field GF(2^8) irreducible 0x11B
-stdlib crypto-v2
+stdlib crypto-v1
 
 WITNESS  -> %sk   : byte[32]
 WITNESS  -> %dirs : byte[5]
 WITNESS  -> %sib  : byte[160]
 INSTANCE -> %root : byte[32]
 
-stdlib/crypto/ring_sig/v1[hirose_fixed_32](%sk, %dirs, %sib, %root)
+stdlib/crypto/ring_sig/v1[hirose_fixed_32_norm](%sk, %dirs, %sib, %root)

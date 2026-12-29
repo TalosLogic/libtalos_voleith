@@ -88,8 +88,9 @@ kat_clear(const char *name, voleith_keccak_fn_t fn, const uint8_t *msg,
     voleith_circuit_t *c = voleith_circuit_new();
     size_t msg_bits = msg_len * 8u;
     size_t out_bits = out_len * 8u;
-    wire_id *msg_w = (msg_bits ? malloc(msg_bits * sizeof(wire_id)) : NULL);
-    wire_id *out_w = malloc(out_bits * sizeof(wire_id));
+    voleith_wire_id *msg_w =
+        (msg_bits ? malloc(msg_bits * sizeof(voleith_wire_id)) : NULL);
+    voleith_wire_id *out_w = malloc(out_bits * sizeof(voleith_wire_id));
     size_t wbytes = voleith_keccak_sponge_witness_bytes(fn, msg_bits, out_bits);
     uint8_t *witness = calloc(wbytes ? wbytes : 1u, 1);
     uint8_t *digest = calloc(out_len, 1);
@@ -123,7 +124,7 @@ kat_clear(const char *name, voleith_keccak_fn_t fn, const uint8_t *msg,
         goto out;
     }
     for (size_t b = 0; b < out_bits; b++) {
-        wire_id w = out_w[b];
+        voleith_wire_id w = out_w[b];
         unsigned int bit = (wire_vals[w >> 3] >> (w & 7u)) & 1u;
         digest[b >> 3] |= (uint8_t)(bit << (b & 7u));
     }
@@ -182,15 +183,15 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     uint64_t red = (lambda == 256) ? 0x425u : 0x87u;
     gf2x_t ga, gb, gm, gr;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
-    gf2x_zero(&gm);
-    gf2x_setbit(&gm, lambda);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_zero(&gm);
+    voleith_gf2x_setbit(&gm, lambda);
     for (unsigned int k = 0; k < 12u; k++)
         if ((red >> k) & 1u)
-            gf2x_setbit(&gm, k);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+            voleith_gf2x_setbit(&gm, k);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 /*
@@ -207,8 +208,9 @@ proof_roundtrip(const char *tag, voleith_keccak_fn_t fn, const uint8_t *msg,
     voleith_circuit_t *c = voleith_circuit_new();
     size_t msg_bits = msg_len * 8u;
     size_t out_bits = out_len * 8u;
-    wire_id *msg_w = (msg_bits ? malloc(msg_bits * sizeof(wire_id)) : NULL);
-    wire_id *out_w = malloc(out_bits * sizeof(wire_id));
+    voleith_wire_id *msg_w =
+        (msg_bits ? malloc(msg_bits * sizeof(voleith_wire_id)) : NULL);
+    voleith_wire_id *out_w = malloc(out_bits * sizeof(voleith_wire_id));
     size_t ell, ell_bytes, n_cbits;
     unsigned int d, nmask;
     uint8_t *witness, *u, *delta, *chall_2, *Vd, *Qd, *ubar, *vbar, *qbar,

@@ -11,6 +11,7 @@
 #include "convert.h"
 #include "prg.h"
 #include "util.h"
+#include "stack_scrub.h"
 #include <ichor/pool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,8 +149,8 @@ typedef struct {
  * failure, else 0; the convert depth is not needed here because v_off already
  * fixes each vector's v range.
  */
-static int
-vole_commit_vector_job(size_t i, void *ud, ichor_job_ctx_t *jctx)
+VOLEITH_SECRET_BODY static int
+vole_commit_vector_job_body(size_t i, void *ud, ichor_job_ctx_t *jctx)
 {
     const vole_commit_job_t *a = ud;
     size_t w = (size_t)ichor_job_worker_index(jctx);
@@ -169,6 +170,18 @@ vole_commit_vector_job(size_t i, void *ud, ichor_job_ctx_t *jctx)
     return ki < 0 ? ki : 0;
 }
 
+/* The pool job: the body in a frame of its own, then the wipe of the stack
+ * it used (core/stack_scrub.h). */
+static int
+vole_commit_vector_job(size_t i, void *ud, ichor_job_ctx_t *jctx)
+{
+    int rc;
+
+    rc = vole_commit_vector_job_body(i, ud, jctx);
+    voleith_stack_scrub();
+    return rc;
+}
+
 int
 voleith_vole_commit(const voleith_vc_params_t *params, const uint8_t *root_seed,
                     const uint8_t iv[16], unsigned int ellhat,
@@ -176,7 +189,7 @@ voleith_vole_commit(const voleith_vc_params_t *params, const uint8_t *root_seed,
                     const voleith_threadctx_t *tctx)
 {
     const size_t lambda_bytes = (size_t)params->lambda / 8;
-    const size_t ellhat_bytes = (ellhat + 7) / 8;
+    const size_t ellhat_bytes = ((size_t)ellhat + 7) / 8;
 
     /* Step 1: BAVC.Commit */
     int ret = voleith_bavc_commit(bavc, params, root_seed, iv, tctx);
@@ -429,7 +442,7 @@ voleith_vole_reconstruct_ex(const voleith_vc_params_t *params,
                             uint8_t **q, const voleith_threadctx_t *tctx)
 {
     const size_t lambda_bytes = (size_t)params->lambda / 8;
-    const size_t ellhat_bytes = (ellhat + 7) / 8;
+    const size_t ellhat_bytes = ((size_t)ellhat + 7) / 8;
     const int k = params->k;
     const int tau = params->tau;
 

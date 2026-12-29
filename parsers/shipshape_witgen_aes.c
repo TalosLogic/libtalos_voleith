@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * parsers/shipshape_witgen_aes.c - Tier 2a native witness backends for the
- * FIXED aes/<...> registry entries (W8.3b).
+ * three FIXED aes/<...> helper entries (sbox, keyschedule_128,
+ * keyschedule_256).
  *
  * Each backend wraps the matching builder in circuits/aes_gf8_circuit.h.  Those
  * builders emit inv_in bytes in the exact circuit-evaluation order the generic
@@ -11,9 +12,6 @@
  * byte-identical witness output (the witness-generation design SECTION 7).  No new
  * AES math lives here: the builder is both the implementation and the
  * equivalence oracle.
- *
- * NOTE: an x4 / AES-NI hardware witness path is deferred; wrapping the existing
- * scalar builder is the W8.3b deliverable.
  *
  * Every backend is fail-closed: it re-checks ext, ext_len, and the region
  * witness span and returns -1 on any mismatch.  The dispatcher only calls a
@@ -28,7 +26,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "aes_gf8_circuit.h"
+#include "aes_key_schedule_gf8_circuit.h"
 #include "field.h"
 #include "shipshape.h"
 #include "shipshape_registry.h"
@@ -62,61 +60,19 @@ static int
 witgen_aes_keyschedule_128(const voleith_shipshape_region_t *region,
                            const uint8_t *ext, size_t ext_len, uint8_t *full)
 {
-    uint8_t inv_out[AES128_GF8_KS_INVIN_BYTES];
+    uint8_t inv_out[VOLEITH_AES128_GF8_KS_INVIN_BYTES];
     uint8_t rk_out[11][16];
 
     if (ext == NULL || ext_len != 16 ||
-        region->n_witness != AES128_GF8_KS_INVIN_BYTES)
+        region->n_witness != VOLEITH_AES128_GF8_KS_INVIN_BYTES)
         return -1;
 
-    aes128_gf8_expand_key_witness(ext, inv_out, rk_out);
-    memcpy(full + region->first_witness, inv_out, AES128_GF8_KS_INVIN_BYTES);
+    voleith_aes128_gf8_expand_key_witness(ext, inv_out, rk_out);
+    memcpy(full + region->first_witness, inv_out,
+           VOLEITH_AES128_GF8_KS_INVIN_BYTES);
 
     voleith_secure_zero(inv_out, sizeof(inv_out));
     voleith_secure_zero(rk_out, sizeof(rk_out));
-    return 0;
-}
-
-/*
- * stdlib/crypto/aes/encrypt_rounds_128:
- *   (rk : byte[176], pt : byte[16]) -> (ct : byte[16]).
- * ext = rk(176 round-major) || pt(16).
- */
-static int
-witgen_aes_encrypt_rounds_128(const voleith_shipshape_region_t *region,
-                              const uint8_t *ext, size_t ext_len, uint8_t *full)
-{
-    uint8_t rk[11][16];
-    uint8_t inv_out[AES128_GF8_ENC_INVIN_BYTES];
-
-    if (ext == NULL || ext_len != 192 ||
-        region->n_witness != AES128_GF8_ENC_INVIN_BYTES)
-        return -1;
-
-    memcpy(rk, ext, 176);
-    aes128_gf8_encrypt_rk_witness(rk, ext + 176, inv_out, NULL);
-    memcpy(full + region->first_witness, inv_out, AES128_GF8_ENC_INVIN_BYTES);
-
-    voleith_secure_zero(rk, sizeof(rk));
-    voleith_secure_zero(inv_out, sizeof(inv_out));
-    return 0;
-}
-
-/* stdlib/crypto/aes/encrypt_128: (key : byte[16], pt : byte[16]) -> ct. */
-static int
-witgen_aes_encrypt_128(const voleith_shipshape_region_t *region,
-                       const uint8_t *ext, size_t ext_len, uint8_t *full)
-{
-    uint8_t witness[216];
-
-    if (ext == NULL || ext_len != 32 || region->n_witness != 200)
-        return -1;
-
-    /* witness = [key(16) | inv(200)]; copy the 200 inv bytes only. */
-    aes128_gf8_build_witness(ext, ext + 16, witness, NULL);
-    memcpy(full + region->first_witness, witness + 16, 200);
-
-    voleith_secure_zero(witness, sizeof(witness));
     return 0;
 }
 
@@ -125,61 +81,19 @@ static int
 witgen_aes_keyschedule_256(const voleith_shipshape_region_t *region,
                            const uint8_t *ext, size_t ext_len, uint8_t *full)
 {
-    uint8_t inv_out[AES256_GF8_KS_INVIN_BYTES];
+    uint8_t inv_out[VOLEITH_AES256_GF8_KS_INVIN_BYTES];
     uint8_t rk_out[15][16];
 
     if (ext == NULL || ext_len != 32 ||
-        region->n_witness != AES256_GF8_KS_INVIN_BYTES)
+        region->n_witness != VOLEITH_AES256_GF8_KS_INVIN_BYTES)
         return -1;
 
-    aes256_gf8_expand_key_witness(ext, inv_out, rk_out);
-    memcpy(full + region->first_witness, inv_out, AES256_GF8_KS_INVIN_BYTES);
+    voleith_aes256_gf8_expand_key_witness(ext, inv_out, rk_out);
+    memcpy(full + region->first_witness, inv_out,
+           VOLEITH_AES256_GF8_KS_INVIN_BYTES);
 
     voleith_secure_zero(inv_out, sizeof(inv_out));
     voleith_secure_zero(rk_out, sizeof(rk_out));
-    return 0;
-}
-
-/*
- * stdlib/crypto/aes/encrypt_rounds_256:
- *   (rk : byte[240], pt : byte[16]) -> (ct : byte[16]).
- * ext = rk(240 round-major) || pt(16).
- */
-static int
-witgen_aes_encrypt_rounds_256(const voleith_shipshape_region_t *region,
-                              const uint8_t *ext, size_t ext_len, uint8_t *full)
-{
-    uint8_t rk[15][16];
-    uint8_t inv_out[AES256_GF8_ENC_INVIN_BYTES];
-
-    if (ext == NULL || ext_len != 256 ||
-        region->n_witness != AES256_GF8_ENC_INVIN_BYTES)
-        return -1;
-
-    memcpy(rk, ext, 240);
-    aes256_gf8_encrypt_rk_witness(rk, ext + 240, inv_out, NULL);
-    memcpy(full + region->first_witness, inv_out, AES256_GF8_ENC_INVIN_BYTES);
-
-    voleith_secure_zero(rk, sizeof(rk));
-    voleith_secure_zero(inv_out, sizeof(inv_out));
-    return 0;
-}
-
-/* stdlib/crypto/aes/encrypt_256: (key : byte[32], pt : byte[16]) -> ct. */
-static int
-witgen_aes_encrypt_256(const voleith_shipshape_region_t *region,
-                       const uint8_t *ext, size_t ext_len, uint8_t *full)
-{
-    uint8_t witness[308];
-
-    if (ext == NULL || ext_len != 48 || region->n_witness != 276)
-        return -1;
-
-    /* witness = [key(32) | inv(276)]; copy the 276 inv bytes only. */
-    aes256_gf8_build_witness(ext, ext + 32, witness, NULL);
-    memcpy(full + region->first_witness, witness + 32, 276);
-
-    voleith_secure_zero(witness, sizeof(witness));
     return 0;
 }
 
@@ -199,15 +113,11 @@ typedef struct {
 static const witgen_aes_entry_t s_aes_entries[] = {
     {"stdlib/crypto/aes/sbox", witgen_aes_sbox},
     {"stdlib/crypto/aes/keyschedule_128", witgen_aes_keyschedule_128},
-    {"stdlib/crypto/aes/encrypt_rounds_128", witgen_aes_encrypt_rounds_128},
-    {"stdlib/crypto/aes/encrypt_128", witgen_aes_encrypt_128},
     {"stdlib/crypto/aes/keyschedule_256", witgen_aes_keyschedule_256},
-    {"stdlib/crypto/aes/encrypt_rounds_256", witgen_aes_encrypt_rounds_256},
-    {"stdlib/crypto/aes/encrypt_256", witgen_aes_encrypt_256},
 };
 
 /*
- * Resolve fqn to its index in the frozen crypto-v1 registry.  Returns the
+ * Resolve fqn to its index in the frozen registry.  Returns the
  * index on success, or the registry count (an out-of-range sentinel) if the
  * name is not present.
  */
@@ -239,7 +149,7 @@ voleith_shipshape_witgen_register_aes(void)
             return -1;
 
         /* FIXED entry: single frozen body hash at param 0. */
-        if (voleith_shipshape_registry_body_hash(idx, 0, hash) != 0)
+        if (voleith_shipshape_registry_body_hash(idx, 0, NULL, hash) != 0)
             return -1;
 
         if (voleith_shipshape_witgen_register(s_aes_entries[e].fqn, hash,

@@ -54,7 +54,12 @@
  * forward-compatible plumbing exists from v1.9.0 on.  Enabling possession
  * later is a populate step, not a format change.
  */
-#define VOLEITH_RS_HEADER_VERSION 0x01
+/*
+ * Version 0x01 is the 1.x chunk header: same layout, but the certificate it
+ * carries is a 1.x proof, which does not verify under 2.0.0, so the parser
+ * rejects it on this byte.  The metadata format above did not change.
+ */
+#define VOLEITH_RS_HEADER_VERSION 0x02
 #define VOLEITH_RS_HEADER_FLAG_POSSESSION_TAG 0x01 /* RESERVED, 0 in v1.9.0. */
 
 /* ========================================================================

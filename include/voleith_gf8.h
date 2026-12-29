@@ -12,23 +12,22 @@
  *
  * The GF(2⁸) element-level variant carries one field element (byte) per
  * wire and per VOLE slot.  This is more efficient than the bit-level
- * variant when the circuit's natural data type is bytes: witness and
- * mul-gate counts are 8× smaller, and the AES S-box inverse (200 slots)
- * replaces 200 individual AND gates with 200 witness slots.
+ * variant when the circuit's natural data type is bytes: a byte costs one
+ * wire and one VOLE slot instead of eight.
  *
  * 1. Build a circuit using gf8_circuit.h:
  *
  *      voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
  *
  *      // Declare inputs (one wire = one byte)
- *      gf8_wire_id key_byte = voleith_gf8_add_witness(c);   // private
- *      gf8_wire_id pub_byte = voleith_gf8_add_instance(c);  // public
+ *      voleith_gf8_wire_id key_byte = voleith_gf8_add_witness(c);   // private
+ *      voleith_gf8_wire_id pub_byte = voleith_gf8_add_instance(c);  // public
  *
  *      // Free gates: XOR, linear maps, squaring
- *      gf8_wire_id xored = voleith_gf8_add_xor(c, key_byte, pub_byte);
+ *      voleith_gf8_wire_id xored = voleith_gf8_add_xor(c, key_byte, pub_byte);
  *
  *      // Mul gate costs one VOLE slot (cf. AND gate in bit-level variant)
- *      gf8_wire_id prod = voleith_gf8_add_mul(c, key_byte, pub_byte);
+ *      voleith_gf8_wire_id prod = voleith_gf8_add_mul(c, key_byte, pub_byte);
  *
  *      // Constrain outputs
  *      voleith_gf8_assert_zero(c, xored);
@@ -36,14 +35,19 @@
  * 2. Prove:
  *
  *      voleith_proof_t proof;
- *      int rc = voleith_gf8_prove(&proof, &voleith_params_em_128f,
- *                                 c, witness_bytes, instance_bytes,
- *                                 fs_seed, fs_seed_len);
+ *      int rc = voleith_gf8_prove(&proof, &voleith_params_em_128f, c,
+ *                                 witness_bytes, witness_len,
+ *                                 instance_bytes, instance_len,
+ *                                 fs_seed, fs_seed_len, NULL, NULL);
+ *
+ *      (the trailing NULLs are the threading options and the optional
+ *       prove seed; NULL, NULL = single-threaded and deterministic)
  *
  * 3. Verify:
  *
- *      rc = voleith_gf8_verify(&proof, &voleith_params_em_128f,
- *                              c, instance_bytes, fs_seed, fs_seed_len);
+ *      rc = voleith_gf8_verify(&proof, &voleith_params_em_128f, c,
+ *                              instance_bytes, instance_len,
+ *                              fs_seed, fs_seed_len, NULL);
  *      voleith_proof_free(&proof);
  *      voleith_gf8_circuit_free(c);
  *
@@ -52,42 +56,64 @@
  * ================================================================
  *
  * Pre-built sub-circuits for common byte-oriented operations.
- * Each appends gates to an existing circuit and returns gf8_wire_id
- * arrays for composition:
+ * Each appends gates to an existing circuit and returns voleith_gf8_wire_id
+ * arrays for composition.
  *
- *   aes128_gf8_circuit / aes256_gf8_circuit     - AES encrypt
- *   aes_cmac_gf8_circuit                        - AES-CMAC MAC
- *   kdf_ctr_cmac_gf8_circuit                    - NIST SP 800-108 KDF-CTR
- *   merkle_gf8_leaf_hash_circuit                - Merkle leaf hash
- *   merkle_gf8_path_circuit                     - Merkle path verification
- *   indexed_merkle_gf8_nonmember_circuit        - Indexed Merkle non-membership
- *   grostl256_gf8_circuit / grostl512_gf8_circuit - Grøstl hash
- *   merkle_grostl_gf8_path_circuit              - Wide-node Grøstl Merkle path
- *   indexed_merkle_grostl_gf8_nonmember_circuit - Wide-node Grøstl indexed non-membership
- *   merkle_vt_gf8_path_circuit                  - Hash-agnostic Merkle path (vt-driven)
- *   merkle_vt_gf8_indexed_nonmember_circuit     - Hash-agnostic indexed Merkle non-membership
+ * AES, CMAC, the KDF and Grøstl come in two S-box forms.  Both compute
+ * the same function (same ciphertext, MAC, key or digest); they differ in
+ * witness layout and gate stream, and so in proof bytes:
+ *
+ *   norm  - FAEST paired-round S-box.  For the v2 parameter sets; a v3
+ *           set rejects a norm circuit.
+ *   d7    - FAEST v3 degree-7 S-box.  For the v3 parameter sets (names
+ *           ending in _v3); a v2 set rejects a d7 circuit.
+ *
+ *   voleith_aes128_norm_gf8_circuit / voleith_aes256_norm_gf8_circuit   - AES encrypt
+ *   voleith_aes128_d7_gf8_circuit   / voleith_aes256_d7_gf8_circuit
+ *   voleith_aes_cmac_norm_gf8_circuit / voleith_aes_cmac_d7_gf8_circuit - AES-CMAC MAC
+ *   voleith_kdf_ctr_cmac_norm_gf8_circuit / voleith_kdf_ctr_cmac_d7_gf8_circuit
+ *                                               - NIST SP 800-108 KDF-CTR
+ *   voleith_grostl256_norm_gf8_circuit / voleith_grostl512_norm_gf8_circuit - Grøstl hash
+ *   voleith_grostl256_d7_gf8_circuit   / voleith_grostl512_d7_gf8_circuit
+ *   voleith_assert_in_range_gf8                         - range check
+ *   voleith_merkle_vt_gf8_path_circuit                  - Merkle path (any node hash)
+ *   voleith_merkle_vt_gf8_indexed_nonmember_circuit     - indexed Merkle non-membership
+ *
+ * The S-box and the AES key schedule that both forms share:
+ *
+ *   voleith_aes_gf8_sbox                                - one S-box
+ *   voleith_aes128_gf8_expand_key / voleith_aes256_gf8_expand_key
+ *                                               - round keys for the
+ *                                                 *_encrypt_rk entry points
+ *
+ * The 1.x circuits with one inverse byte per data-path S-box
+ * (aes128_gf8_circuit, aes_cmac_gf8_circuit, kdf_ctr_cmac_gf8_circuit,
+ * grostl256_gf8_circuit, ...) and
+ * the fixed-hash Merkle circuits (merkle_gf8_*, merkle_grostl_gf8_*,
+ * indexed_merkle_gf8_*, indexed_merkle_grostl_gf8_*) were removed in 2.0.0.
+ * The Merkle circuits are replaced by the vt-driven ones above.
  *
  * ================================================================
  * Node-hash vt registry
  * ================================================================
  *
- * The vt-driven (hash-agnostic) Merkle / IMT circuits and the RSv1 ring
- * signature layer accept any wrapped voleith_node_hash_vt:
+ * The vt-driven (hash-agnostic) Merkle / IMT circuits, the ring signature
+ * layers and the erasure chunk tree accept any voleith_node_hash_vt.  Each
+ * hash below exists as <name>_norm (v2 sets) and <name>_d7 (v3 sets); the
+ * two give the same node bytes, so the same tree root:
  *
- *   voleith_node_hash_aes_dm        - AES-128 Davies-Meyer    (16B, 2⁶⁴  CR)
- *   voleith_node_hash_aes_cmac128   - AES-128-CMAC            (16B, 2⁶⁴  CR)
- *   voleith_node_hash_aes_cmac256   - AES-256-CMAC            (16B, 2⁶⁴  CR)
- *   voleith_node_hash_grostl256     - Grøstl-256              (32B, 2¹²⁸ CR) [deprecated]
- *   voleith_node_hash_grostl256_t27 - Grøstl-256 truncated 27 (27B, 2¹⁰⁸ CR) [deprecated]
- *   voleith_node_hash_grostl512     - Grøstl-512              (64B, 2²⁵⁶ CR) [deprecated]
- *   voleith_node_hash_grostl512_t59 - Grøstl-512 truncated 59 (59B, 2²³⁶ CR) [deprecated]
- *   voleith_node_hash_grostl256_fixed - Grøstl-256 fixed-input (32B, 2¹²⁸ CR)
- *   voleith_node_hash_grostl512_fixed - Grøstl-512 fixed-input (64B, 2²⁵⁶ CR)
+ *   voleith_node_hash_aes_dm             - AES-128 Davies-Meyer    (16B, 2⁶⁴  CR)
+ *   voleith_node_hash_hirose             - Hirose-AES-256 variable (32B, 2¹²⁸ CR)
+ *   voleith_node_hash_hirose_fixed32     - Hirose-AES-256 fixed-32 (32B, 2¹²⁸ CR)
+ *   voleith_node_hash_hirose_fixed96     - Hirose-AES-256 fixed-96 (32B, 2¹²⁸ CR)
+ *   voleith_node_hash_grostl256_fixed    - Grøstl-256 fixed-input  (32B, 2¹²⁸ CR)
+ *   voleith_node_hash_grostl512_fixed    - Grøstl-512 fixed-input  (64B, 2²⁵⁶ CR)
  *   voleith_node_hash_grostl256_fixed128 - Grøstl-256 2-block leaf (32B, 128B cap)
  *   voleith_node_hash_grostl512_fixed256 - Grøstl-512 2-block leaf (64B, 256B cap)
- *   voleith_node_hash_hirose        - Hirose-AES-256 variable (32B, 2¹²⁸ CR)
- *   voleith_node_hash_hirose_fixed32- Hirose-AES-256 fixed-32 (32B, 2¹²⁸ CR)
- *   voleith_node_hash_hirose_fixed96- Hirose-AES-256 fixed-96 (32B, 2¹²⁸ CR)
+ *
+ * for example voleith_node_hash_aes_dm_norm and voleith_node_hash_aes_dm_d7.
+ * The unsuffixed vts of 1.x and the four Merkle-Damgård Grøstl vts were
+ * removed in 2.0.0.
  *
  * See circuits/node_hash_vt.h for the vt struct and the rationale per
  * variant.
@@ -103,25 +129,31 @@
  * via Fiat-Shamir."
  *
  *   voleith_rsv1_ring_build(cfg, sks, n, root_out, paths_out, ...)
- *   voleith_rsv1_sign(sig, cfg, params, sk, R, membership, V, revocation, m)
- *   voleith_rsv1_verify(sig, cfg, params, R, V, m)
+ *   voleith_rsv1_sign(sig, cfg, params, sk, R, membership, V, revocation,
+ *                     m, m_len, opts, seed)
+ *   voleith_rsv1_verify(sig, cfg, params, R, V, m, m_len, opts)
  *   voleith_ring_sig_pack / _unpack    - on-the-wire envelope ("VRS1")
  *
  * See proof/ring_sig_v1_gf8.h and docs/RSV1_DESIGN.md for the full API
  * and protocol spec.
  *
  * ================================================================
- * VOLE slot costs (ell = n_witness + n_mul)
+ * Witness sizes
  * ================================================================
  *
- *   AES-128 encrypt:              200 slots  (inv_in per S-box call)
- *   AES-256 encrypt:              276 slots
- *   AES-128-CMAC:                 n_aes_calls(msg_bytes) × 200 slots
- *   AES-256-CMAC:                 n_aes_calls(msg_bytes) × 276 slots
- *   KDF-CTR (n iters, AES-128):   n × n_aes_per_cmac(fixed_input) × 200 slots
- *   Merkle DM      (depth d):     dm_n_aes(data) × 200  leaf + d × (16 + 200) path
- *   Merkle CMAC128 (depth d):     n_aes(data) × 200      leaf + d × (16 + 600) path
- *   Indexed Merkle:               above + 2 × 3 × 8 × target_bytes mul gates
+ * Witness bytes per call, key included (one byte = one witness wire):
+ *
+ *                       norm                           d7
+ *   AES-128 encrypt     VOLEITH_AES128_NORM_GF8_WITNESS_BYTES  VOLEITH_AES128_D7_GF8_WITNESS_BYTES
+ *                       (176)                          (136)
+ *   AES-256 encrypt     VOLEITH_AES256_NORM_GF8_WITNESS_BYTES  VOLEITH_AES256_D7_GF8_WITNESS_BYTES
+ *                       (252)                          (196)
+ *   AES-CMAC            voleith_aes_cmac_norm_gf8_witness_bytes()
+ *                                                      voleith_aes_cmac_d7_gf8_witness_bytes()
+ *   KDF-CTR             voleith_kdf_ctr_cmac_norm_gf8_witness_bytes()
+ *                                                      voleith_kdf_ctr_cmac_d7_gf8_witness_bytes()
+ *   Grøstl              voleith_grostl256_norm_gf8_witness_bytes() and the like
+ *   Merkle / IMT        the vt's leaf_invin_bytes() and inode_invin_bytes()
  *
  * All caller-supplied wires (key bytes, path nodes, etc.) also cost
  * one witness slot each.
@@ -151,6 +183,10 @@
  *   voleith_params_em_192s / _192f  - 192-bit security
  *   voleith_params_em_256s / _256f  - 256-bit security
  *
+ * and the v3 form of each, with the suffix _v3 (voleith_params_em_128f_v3
+ * and so on).  A v2 set takes the norm circuits and node hashes; a v3 set
+ * takes the d7 ones.
+ *
  * ================================================================
  * Wire encoding conventions
  * ================================================================
@@ -166,29 +202,24 @@
 #ifndef VOLEITH_GF8_H
 #define VOLEITH_GF8_H
 
-/* Library version */
-#ifndef VOLEITH_VERSION_MAJOR
-#define VOLEITH_VERSION_MAJOR 1
-#define VOLEITH_VERSION_MINOR 13
-#define VOLEITH_VERSION_PATCH 0
-#define VOLEITH_VERSION_STRING "1.13.0"
-#endif
+#include "voleith_version.h"
 
 /* GF(2⁸) proof system: circuit builder and prove/verify API */
 #include "gf8_circuit.h"
 #include "gf8_proof.h"
 #include "proof_header.h"
 
-/* Circuit building blocks */
-#include "aes_gf8_circuit.h"
-#include "aes_cmac_gf8_circuit.h"
-#include "kdf_ctr_cmac_gf8_circuit.h"
-#include "merkle_gf8_circuit.h"
-#include "indexed_merkle_gf8_circuit.h"
+/* Circuit building blocks: norm S-box (v2 sets), degree-7 S-box (v3 sets) */
+#include "aes_key_schedule_gf8_circuit.h"
+#include "aes_norm_gf8_circuit.h"
+#include "aes_d7_gf8_circuit.h"
+#include "aes_cmac_norm_gf8_circuit.h"
+#include "aes_cmac_d7_gf8_circuit.h"
+#include "kdf_ctr_cmac_norm_gf8_circuit.h"
+#include "kdf_ctr_cmac_d7_gf8_circuit.h"
+#include "grostl_norm_gf8_circuit.h"
+#include "grostl_d7_gf8_circuit.h"
 #include "range_gf8_circuit.h"
-#include "grostl_gf8_circuit.h"
-#include "merkle_grostl_gf8_circuit.h"
-#include "indexed_merkle_grostl_gf8_circuit.h"
 
 /* Hash-agnostic (vt-driven) Merkle / IMT stack */
 #include "node_hash_vt.h"
@@ -201,7 +232,12 @@
 #include "rs_membership_gf8.h"
 #include "rs_membership_gf8_circuit.h"
 #include "rs_gf8.h"
+#include "rs_gf8_circuit.h"
+#include "rs_leaf_gf8_circuit.h"
 #include "ring_sig_v1_gf8.h"
+#include "rs_epoch_gf8.h"
+#include "rs_opener_gf8.h"
+#include "rs_opener_argus_gf8.h"
 
 /*
  * Reed-Solomon erasure-coding data availability: the RS code, dataset /

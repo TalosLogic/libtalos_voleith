@@ -63,13 +63,22 @@ run_invariance(const char *label, const voleith_gf8_circuit_t *c,
     const voleith_params_t *params = &voleith_params_em_128f;
     uint8_t fs_seed[16];
     voleith_proof_t base;
+    /* The MUL chain has a 2-byte witness, under lambda, so one-shot proving
+     * needs a seed (gf8_proof.h, "seed").  Every call passes the same one:
+     * the proof is then a function of the inputs and must not depend on the
+     * thread count. */
+    static const uint8_t seed[16] = {0x5e, 0xed, 0x01, 0x02, 0x03, 0x04,
+                                     0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+                                     0x0b, 0x0c, 0x0d, 0x0e};
 
     printf("\n[QS accumulate thread invariance: %s]\n", label);
     memset(fs_seed, 0xCD, sizeof(fs_seed));
     memset(&base, 0, sizeof(base));
 
-    int bret = voleith_gf8_prove(&base, params, c, witness, instance, fs_seed,
-                                 sizeof(fs_seed));
+    int bret = voleith_gf8_prove(
+        &base, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+        sizeof(fs_seed), NULL, seed);
     CHECK(bret == 0, "serial baseline prove succeeds");
     if (bret != 0)
         return;
@@ -80,8 +89,10 @@ run_invariance(const char *label, const voleith_gf8_circuit_t *c,
         char msg[96];
 
         memset(&mt, 0, sizeof(mt));
-        int mret = voleith_gf8_prove_ex(&mt, params, c, witness, instance,
-                                        fs_seed, sizeof(fs_seed), &opts);
+        int mret = voleith_gf8_prove(
+            &mt, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+            instance, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+            sizeof(fs_seed), &opts, seed);
         snprintf(msg, sizeof(msg), "threaded(n=%u) prove succeeds",
                  NTHREADS[t]);
         CHECK(mret == 0, msg);
@@ -95,8 +106,9 @@ run_invariance(const char *label, const voleith_gf8_circuit_t *c,
 
         snprintf(msg, sizeof(msg), "threaded(n=%u) proof verifies",
                  NTHREADS[t]);
-        CHECK(voleith_gf8_verify(&mt, params, c, instance, fs_seed,
-                                 sizeof(fs_seed)) == 0,
+        CHECK(voleith_gf8_verify(&mt, params, c, instance,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 fs_seed, sizeof(fs_seed), NULL) == 0,
               msg);
         voleith_proof_free(&mt);
     }
@@ -117,9 +129,9 @@ test_mul_chain(void)
         printf("  SKIP: circuit alloc failed\n");
         return;
     }
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id cur = a;
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id cur = a;
     for (int i = 0; i < n_mul; i++)
         cur = voleith_gf8_add_mul(c, cur, b);
     (void)cur;
@@ -135,7 +147,7 @@ static void
 test_aes128_norm(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key_wires[16], pt_wires[16], ct_computed[16];
+    voleith_gf8_wire_id key_wires[16], pt_wires[16], ct_computed[16];
     uint8_t ct_ref[16], instance[32];
     uint8_t *witness = NULL;
     size_t wlen;
@@ -148,9 +160,9 @@ test_aes128_norm(void)
         key_wires[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt_wires[i] = voleith_gf8_add_instance(c);
-    aes128_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+    voleith_aes128_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, ct_computed[i], ct_inst);
     }
 
@@ -161,7 +173,7 @@ test_aes128_norm(void)
         voleith_gf8_circuit_free(c);
         return;
     }
-    aes128_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
     memcpy(instance, PT, 16);
     memcpy(instance + 16, ct_ref, 16);
 

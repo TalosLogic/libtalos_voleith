@@ -4,30 +4,27 @@
  *
  * example_merkle_hirose_gf8.c - ZK proof of Merkle path membership using
  * the Hirose-AES-256 node-hash vt through the generic vt-driven Merkle
- * path circuit (circuits/merkle_vt_gf8_circuit + voleith_node_hash_hirose_fixed32).
+ * path circuit (circuits/merkle_vt_gf8_circuit +
+ * voleith_node_hash_hirose_fixed32_norm).
  *
- * Counterpart to example_merkle_gf8.c (16-byte AES-DM nodes, 2^64 CR) and
- * example_merkle_grostl_gf8.c (wide-node Grøstl, 2^108 / 2^128 / 2^256 CR).
- * Run all three at the same depth on the same hardware to compare proof
- * size and prover/verifier time across the three node-hash families:
+ * Counterpart to example_grostl_fixed_merkle.c (fixed-input Grøstl-256
+ * nodes).  Witness bytes per inode, norm form (the form for the v2
+ * parameter set used here):
  *
- *   AES-DM        : 16-byte nodes, 2^64  CR,   ~200 S-boxes / inode
- *   Hirose-AES-256: 32-byte nodes, 2^128 CR, ~1,000 S-boxes / inode (this)
- *   Grøstl-256    : 32-byte nodes, 2^128 CR, ~3,200 S-boxes / inode
- *   Grøstl-256_T27: 27-byte nodes, 2^108 CR, ~1,920 S-boxes / inode
+ *   AES-DM          : 16-byte nodes, 2^64  CR,   160 bytes / inode
+ *   Hirose-AES-256  : 32-byte nodes, 2^128 CR,   776 bytes / inode (this)
+ *   Grøstl-256-fixed: 32-byte nodes, 2^128 CR, 1,440 bytes / inode
  *
- * Hirose is the 2^128-CR floor: same node width and same security as
- * Grøstl-256 at roughly one third of the per-inode S-box cost, because
- * each Merkle inode is two Hirose iterations sharing one AES-256 key
- * schedule (500 S-boxes / iteration; see docs/DESIGN.md "Hirose-AES-256").
+ * Each Merkle inode is two Hirose iterations sharing one AES-256 key
+ * schedule (388 witness bytes / iteration; see docs/DESIGN.md
+ * "Hirose-AES-256").
  *
- * Hirose ships only as voleith_node_hash_vt instances - there is no
- * fixed-hash entry point for it - so this example doubles as the
- * canonical demonstration of how to drive any vt-based hash through the
- * generic merkle_vt_gf8_path_circuit body.  The fixed-32 leaf vt is
- * used here because the existing AES-DM and Grøstl examples also use
- * fixed leaves with no padding overhead, keeping the comparison
- * apples-to-apples.
+ * This example is the canonical demonstration of how to drive any node
+ * hash through the generic voleith_merkle_vt_gf8_path_circuit body: the
+ * tree, the witness and the circuit all go through the vt's function
+ * slots, so another hash is a one-line change (a fixed-leaf vt needs a
+ * leaf of its fixed width).  Use a _norm vt with a v2 parameter set and
+ * the _d7 vt of the same hash with a v3 set.
  *
  * Tree: depth 5 (32 leaves), Hirose-AES-256 fixed-32 leaf, 32-byte
  * nodes (2^128 CR), public leaf index.
@@ -39,12 +36,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "merkle_vt_gf8_circuit.h"
-#include "node_hash_vt.h"
-#include "node_hash_hirose_gf8.h"
+#include "voleith_gf8.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +47,7 @@
 #define N_LEAVES (1u << DEPTH) /* 32 */
 #define NODE_BYTES 32          /* Hirose-AES-256 chain width */
 #define LEAF_DATA_BYTES 32     /* fixed-32 leaf: exactly two iterations */
-#define LEAF_INDEX 21 /* 0b10101 - a mixed-bit path (matches the other two) */
+#define LEAF_INDEX 21          /* 0b10101 - a mixed-bit path */
 
 /* Benchmark iteration counts (tune as needed). */
 #define BENCH_WARMUP 2
@@ -65,7 +57,7 @@
 int
 main(void)
 {
-    const voleith_node_hash_vt *h = &voleith_node_hash_hirose_fixed32;
+    const voleith_node_hash_vt *h = &voleith_node_hash_hirose_fixed32_norm;
 
     printf("=== Merkle path ZK proof (vt-driven, Hirose-AES-256 fixed-32 leaf) "
            "===\n");
@@ -97,16 +89,15 @@ main(void)
         layer[k] = malloc(((size_t)N_LEAVES >> k) * NODE_BYTES);
 
     for (unsigned i = 0; i < N_LEAVES; i++)
-        merkle_hirose_fixed32_leaf_hash(leaves[i], LEAF_DATA_BYTES,
-                                        layer[0] + (size_t)i * NODE_BYTES);
+        h->leaf_hash(leaves[i], LEAF_DATA_BYTES,
+                     layer[0] + (size_t)i * NODE_BYTES);
 
     for (unsigned k = 0; k < DEPTH; k++) {
         unsigned n_parents = N_LEAVES >> (k + 1);
         for (unsigned j = 0; j < n_parents; j++)
-            merkle_hirose_inode_hash(layer[k] + (size_t)(2 * j) * NODE_BYTES,
-                                     layer[k] +
-                                         (size_t)(2 * j + 1) * NODE_BYTES,
-                                     layer[k + 1] + (size_t)j * NODE_BYTES);
+            h->inode_hash(layer[k] + (size_t)(2 * j) * NODE_BYTES,
+                          layer[k] + (size_t)(2 * j + 1) * NODE_BYTES,
+                          layer[k + 1] + (size_t)j * NODE_BYTES);
     }
 
     const uint8_t *root = layer[DEPTH]; /* layer[DEPTH][0] */
@@ -125,7 +116,7 @@ main(void)
      * Build the circuit.  Declaration order fixes the witness layout:
      *   (1) leaf data wires,
      *   (2) sibling wires,
-     *   (3) merkle_vt_gf8_path_circuit, which appends
+     *   (3) voleith_merkle_vt_gf8_path_circuit, which appends
      *         leaf inv_in then per-level inode inv_in internally.
      * ================================================================ */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
@@ -134,26 +125,26 @@ main(void)
         return 1;
     }
 
-    gf8_wire_id leaf_wires[LEAF_DATA_BYTES];
+    voleith_gf8_wire_id leaf_wires[LEAF_DATA_BYTES];
     for (int i = 0; i < LEAF_DATA_BYTES; i++)
         leaf_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *node_wires =
+    voleith_gf8_wire_id *node_wires =
         malloc((size_t)DEPTH * NODE_BYTES * sizeof(*node_wires));
     for (size_t i = 0; i < (size_t)DEPTH * NODE_BYTES; i++)
         node_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_computed[NODE_BYTES];
-    if (merkle_vt_gf8_path_circuit(c, h, leaf_wires, LEAF_DATA_BYTES,
-                                   node_wires, path_dirs, DEPTH,
-                                   root_computed) != 0) {
-        fprintf(stderr, "merkle_vt_gf8_path_circuit failed\n");
+    voleith_gf8_wire_id root_computed[NODE_BYTES];
+    if (voleith_merkle_vt_gf8_path_circuit(c, h, leaf_wires, LEAF_DATA_BYTES,
+                                           node_wires, path_dirs, DEPTH,
+                                           root_computed) != 0) {
+        fprintf(stderr, "voleith_merkle_vt_gf8_path_circuit failed\n");
         return 1;
     }
 
     /* Root: NODE_BYTES public instance wires; assert equal. */
     for (int i = 0; i < NODE_BYTES; i++) {
-        gf8_wire_id root_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id root_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, root_computed[i], root_inst);
     }
 
@@ -162,7 +153,7 @@ main(void)
 
     size_t ell = voleith_gf8_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_gf8_proof_byte_size(params, ell);
+    size_t proof_bytes = voleith_gf8_proof_byte_size(params, c);
 
     printf("Circuit statistics:\n");
     printf("  mul gates:       %zu (S-box uses assert_product, not add_mul)\n",
@@ -178,7 +169,7 @@ main(void)
     printf("  Expected proof:  %zu bytes\n\n", proof_bytes);
 
     /* ================================================================
-     * Assemble the witness in declaration order.  merkle_vt_gf8_path_circuit
+     * Assemble the witness in declaration order.  voleith_merkle_vt_gf8_path_circuit
      * calls h->leaf_circuit before walking the path, so leaf inv_in
      * precedes the per-level inode inv_in.
      *
@@ -198,24 +189,22 @@ main(void)
     off += (size_t)DEPTH * NODE_BYTES;
 
     /* (3) leaf inv_in */
-    merkle_hirose_gf8_fixed32_leaf_build_witness(
-        leaves[LEAF_INDEX], LEAF_DATA_BYTES, witness + off);
+    h->leaf_build_witness(leaves[LEAF_INDEX], LEAF_DATA_BYTES, witness + off);
     off += leaf_invin;
 
     /* (4) per-level inode inv_in, walking the path from the leaf hash up */
     uint8_t current[NODE_BYTES];
-    merkle_hirose_fixed32_leaf_hash(leaves[LEAF_INDEX], LEAF_DATA_BYTES,
-                                    current);
+    h->leaf_hash(leaves[LEAF_INDEX], LEAF_DATA_BYTES, current);
     for (unsigned lvl = 0; lvl < DEPTH; lvl++) {
         const uint8_t *sib = siblings + (size_t)lvl * NODE_BYTES;
         const uint8_t *L = path_dirs[lvl] ? sib : current;
         const uint8_t *R = path_dirs[lvl] ? current : sib;
 
-        merkle_hirose_gf8_inode_build_witness(L, R, witness + off);
+        h->inode_build_witness(L, R, witness + off);
         off += inode_invin;
 
         uint8_t next[NODE_BYTES];
-        merkle_hirose_inode_hash(L, R, next);
+        h->inode_hash(L, R, next);
         memcpy(current, next, NODE_BYTES);
     }
 
@@ -245,28 +234,29 @@ main(void)
     /* Warmup: fill caches, settle frequency scaling; times discarded. */
     for (int w = 0; w < BENCH_WARMUP; w++) {
         voleith_proof_t p = {0};
-        if (voleith_gf8_prove_v2(
-                &p, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
-                instance, voleith_gf8_circuit_instance_byte_len(c), ds,
-                strlen(ds)) != 0) {
-            fprintf(stderr, "voleith_gf8_prove_v2 failed (warmup)\n");
+        if (voleith_gf8_prove(&p, params, c, witness,
+                              voleith_gf8_circuit_witness_byte_len(c), instance,
+                              voleith_gf8_circuit_instance_byte_len(c), ds,
+                              strlen(ds), NULL, NULL) != 0) {
+            fprintf(stderr, "voleith_gf8_prove failed (warmup)\n");
             return 1;
         }
-        voleith_gf8_verify_v2(&p, params, c, instance,
-                              voleith_gf8_circuit_instance_byte_len(c), ds,
-                              strlen(ds));
+        voleith_gf8_verify(&p, params, c, instance,
+                           voleith_gf8_circuit_instance_byte_len(c), ds,
+                           strlen(ds), NULL);
         voleith_proof_free(&p);
     }
 
     for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
         voleith_proof_t p = {0};
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_prove_v2(
+        int rc = voleith_gf8_prove(
             &p, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
-            instance, voleith_gf8_circuit_instance_byte_len(c), ds, strlen(ds));
+            instance, voleith_gf8_circuit_instance_byte_len(c), ds, strlen(ds),
+            NULL, NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0) {
-            fprintf(stderr, "voleith_gf8_prove_v2 failed\n");
+            fprintf(stderr, "voleith_gf8_prove failed\n");
             return 1;
         }
         prove_ms[i] = (double)(t1 - t0) / 1e6;
@@ -279,9 +269,9 @@ main(void)
     int verify_ok = 1;
     for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_verify_v2(&kept, params, c, instance,
-                                       voleith_gf8_circuit_instance_byte_len(c),
-                                       ds, strlen(ds));
+        int rc = voleith_gf8_verify(&kept, params, c, instance,
+                                    voleith_gf8_circuit_instance_byte_len(c),
+                                    ds, strlen(ds), NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0)
             verify_ok = 0;

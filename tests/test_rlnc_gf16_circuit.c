@@ -11,6 +11,11 @@
  *   4: wrong generation (tampered source) rejected at prove time
  *   5: wrong coded symbol (tampered instance y) rejected at prove time
  *   6: sufficiency - full-rank coefficient set accepted, deficient rejected
+ *
+ * Every test that proves runs twice: on the v2 prover (em_128f) and on the v3
+ * prover (em_128f_v3).  The roundtrip also checks that a tampered proof, a
+ * wrong public symbol and the other prover's parameter set are rejected at
+ * verify time.
  */
 
 #include "rlnc_gf16_circuit.h"
@@ -28,6 +33,15 @@
 static int test_count = 0;
 static int pass_count = 0;
 
+/*
+ * The parameter set the proving tests run under, the set of the other prover
+ * at the same level, and a tag for failure messages.  main() runs the proving
+ * tests once per prover.
+ */
+static const voleith_params_t *g_params = &voleith_params_em_128f;
+static const voleith_params_t *g_other = &voleith_params_em_128f_v3;
+static const char *g_tag = "v2";
+
 static void
 check(const char *name, int cond)
 {
@@ -35,7 +49,7 @@ check(const char *name, int cond)
     if (cond) {
         pass_count++;
     } else {
-        printf("  FAIL: %s\n", name);
+        printf("  FAIL [%s]: %s\n", g_tag, name);
     }
 }
 
@@ -56,6 +70,15 @@ sm_next16(void)
 #define K 4
 #define ELEMS 3
 #define SYMBOL_BYTES (2 * ELEMS)
+
+/*
+ * S7 (SEC-5): the secret coding-vector proof commits only k = 4 GF(2^16)
+ * elements (64 bits << lambda), so one-shot proving requires a seed.  A
+ * fixed seed keeps it reproducible; the roundtrip and both-secret circuits
+ * commit far more than lambda bits and still prove deterministically with a
+ * NULL seed.  Real callers must use fresh randomness.
+ */
+static const uint8_t SEC5_SEED[32] = "test_rlnc_gf16: SEC-5 seed byte";
 
 /*
  * Build sources (k*symbol_bytes bytes), a nonzero coefficient vector (k
@@ -88,8 +111,8 @@ make_generation(uint8_t *sources, voleith_gf16_t *coeffs, voleith_gf16_t *y)
 
 /* Build a fresh membership circuit; returns it with src/y wire ids filled. */
 static voleith_gf16_circuit_t *
-build_circuit(const voleith_gf16_t *coeffs, gf16_wire_id *src_wires,
-              gf16_wire_id *y_wires)
+build_circuit(const voleith_gf16_t *coeffs, voleith_gf16_wire_id *src_wires,
+              voleith_gf16_wire_id *y_wires)
 {
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
     if (!c)
@@ -111,7 +134,7 @@ test_shape(void)
 {
     uint8_t sources[K * SYMBOL_BYTES];
     voleith_gf16_t coeffs[K], y[ELEMS];
-    gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
 
     make_generation(sources, coeffs, y);
     voleith_gf16_circuit_t *c = build_circuit(coeffs, src_wires, y_wires);
@@ -137,7 +160,7 @@ test_matches_plaintext(void)
 {
     uint8_t sources[K * SYMBOL_BYTES];
     voleith_gf16_t coeffs[K], y[ELEMS];
-    gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
 
     make_generation(sources, coeffs, y);
     voleith_gf16_circuit_t *c = build_circuit(coeffs, src_wires, y_wires);
@@ -164,7 +187,7 @@ test_roundtrip(void)
 {
     uint8_t sources[K * SYMBOL_BYTES];
     voleith_gf16_t coeffs[K], y[ELEMS];
-    gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
 
     make_generation(sources, coeffs, y);
     voleith_gf16_circuit_t *c = build_circuit(coeffs, src_wires, y_wires);
@@ -176,14 +199,43 @@ test_roundtrip(void)
     memset(fs_seed, 0x5a, sizeof(fs_seed));
 
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, witness,
-                                  y, fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, g_params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("prove succeeds", pret == 0);
 
     if (pret == 0) {
-        int vret = voleith_gf16_verify(&proof, &voleith_params_em_128f, c, y,
-                                       fs_seed, sizeof(fs_seed));
+        int vret = voleith_gf16_verify(&proof, g_params, c, y,
+                                       voleith_gf16_circuit_instance_len(c),
+                                       fs_seed, sizeof(fs_seed), NULL);
         check("verify accepts valid membership proof", vret == 0);
+
+        /* Rejections at verify time. */
+        proof.data[proof.len / 2] ^= 0x01;
+        check("verify rejects a tampered proof",
+              voleith_gf16_verify(&proof, g_params, c, y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL) != 0);
+        proof.data[proof.len / 2] ^= 0x01;
+
+        voleith_gf16_t y_bad[ELEMS];
+        memcpy(y_bad, y, sizeof(y_bad));
+        y_bad[ELEMS - 1] ^= 0x0001;
+        check("verify rejects a wrong public symbol",
+              voleith_gf16_verify(&proof, g_params, c, y_bad,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL) != 0);
+
+        check("verify rejects the other prover's parameter set",
+              voleith_gf16_verify(&proof, g_other, c, y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL) != 0);
+
+        check("the untouched proof still verifies",
+              voleith_gf16_verify(&proof, g_params, c, y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL) == 0);
         voleith_proof_free(&proof);
     }
 
@@ -194,7 +246,7 @@ test_roundtrip(void)
  * Test 3b: threaded proof equals single-threaded proof (byte-identical)
  *
  * The public voleith_gf16_prove (non-_ex default) runs a 1-worker pool;
- * voleith_gf16_prove_ex with nthreads >= 2 runs a multi-worker pool.  Threading
+ * voleith_gf16_prove with nthreads >= 2 runs a multi-worker pool.  Threading
  * only parallelizes the tau-rep VOLE commitment by public index, so the emitted
  * proof must be byte-identical regardless of worker count.  Assert that at the
  * public boundary (default wrapper vs explicit _ex), and that the threaded
@@ -205,7 +257,7 @@ test_prove_thread_invariance(void)
 {
     uint8_t sources[K * SYMBOL_BYTES];
     voleith_gf16_t coeffs[K], y[ELEMS];
-    gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
 
     make_generation(sources, coeffs, y);
     voleith_gf16_circuit_t *c = build_circuit(coeffs, src_wires, y_wires);
@@ -217,8 +269,10 @@ test_prove_thread_invariance(void)
     memset(fs_seed, 0xcd, sizeof(fs_seed));
 
     voleith_proof_t base;
-    int bret = voleith_gf16_prove(&base, &voleith_params_em_128f, c, witness, y,
-                                  fs_seed, sizeof(fs_seed));
+    int bret = voleith_gf16_prove(&base, g_params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("thread_invariance: baseline (1-worker) prove succeeds", bret == 0);
 
     if (bret == 0) {
@@ -228,10 +282,11 @@ test_prove_thread_invariance(void)
             voleith_threading_opts_t opts = {.nthreads = nthreads_cases[t],
                                              .pool = NULL};
             voleith_proof_t mt;
-            int mret =
-                voleith_gf16_prove_ex(&mt, &voleith_params_em_128f, c, witness,
-                                      y, fs_seed, sizeof(fs_seed), &opts);
-            char msg[96];
+            int mret = voleith_gf16_prove(
+                &mt, g_params, c, witness, voleith_gf16_circuit_witness_len(c),
+                y, voleith_gf16_circuit_instance_len(c), fs_seed,
+                sizeof(fs_seed), &opts, NULL);
+            char msg[128];
             snprintf(msg, sizeof(msg),
                      "thread_invariance: threaded(n=%u) prove",
                      nthreads_cases[t]);
@@ -246,8 +301,25 @@ test_prove_thread_invariance(void)
                          "thread_invariance: threaded(n=%u) verifies",
                          nthreads_cases[t]);
                 check(msg,
-                      voleith_gf16_verify(&mt, &voleith_params_em_128f, c, y,
-                                          fs_seed, sizeof(fs_seed)) == 0);
+                      voleith_gf16_verify(&mt, g_params, c, y,
+                                          voleith_gf16_circuit_instance_len(c),
+                                          fs_seed, sizeof(fs_seed), NULL) == 0);
+                snprintf(msg, sizeof(msg),
+                         "thread_invariance: verify with n=%u workers accepts",
+                         nthreads_cases[t]);
+                check(msg, voleith_gf16_verify(
+                               &mt, g_params, c, y,
+                               voleith_gf16_circuit_instance_len(c), fs_seed,
+                               sizeof(fs_seed), &opts) == 0);
+                mt.data[mt.len / 2] ^= 0x01u;
+                snprintf(msg, sizeof(msg),
+                         "thread_invariance: verify with n=%u workers rejects "
+                         "a tampered proof",
+                         nthreads_cases[t]);
+                check(msg, voleith_gf16_verify(
+                               &mt, g_params, c, y,
+                               voleith_gf16_circuit_instance_len(c), fs_seed,
+                               sizeof(fs_seed), &opts) != 0);
                 voleith_proof_free(&mt);
             }
         }
@@ -265,7 +337,7 @@ test_wrong_generation(void)
 {
     uint8_t sources[K * SYMBOL_BYTES];
     voleith_gf16_t coeffs[K], y[ELEMS];
-    gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
 
     make_generation(sources, coeffs, y);
     voleith_gf16_circuit_t *c = build_circuit(coeffs, src_wires, y_wires);
@@ -278,8 +350,10 @@ test_wrong_generation(void)
     memset(fs_seed, 0x33, sizeof(fs_seed));
 
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, witness,
-                                  y, fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, g_params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("prove rejects a witness not matching y", pret != 0);
     if (pret == 0)
         voleith_proof_free(&proof);
@@ -295,7 +369,7 @@ test_wrong_symbol(void)
 {
     uint8_t sources[K * SYMBOL_BYTES];
     voleith_gf16_t coeffs[K], y[ELEMS];
-    gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
 
     make_generation(sources, coeffs, y);
     voleith_gf16_circuit_t *c = build_circuit(coeffs, src_wires, y_wires);
@@ -311,8 +385,10 @@ test_wrong_symbol(void)
     memset(fs_seed, 0x44, sizeof(fs_seed));
 
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, witness,
-                                  y_bad, fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, g_params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), y_bad,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("prove rejects a coded symbol that is not c.X", pret != 0);
     if (pret == 0)
         voleith_proof_free(&proof);
@@ -376,7 +452,7 @@ test_coded_vector(void)
     voleith_rlnc_gf16_build_witness(sources, K, SYMBOL_BYTES, src_elems);
 
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
-    gf16_wire_id coeff_wires[K], y_wires[ELEMS];
+    voleith_gf16_wire_id coeff_wires[K], y_wires[ELEMS];
     for (size_t j = 0; j < K; j++)
         coeff_wires[j] = voleith_gf16_add_witness(c);
     for (size_t e = 0; e < ELEMS; e++)
@@ -396,12 +472,15 @@ test_coded_vector(void)
     memset(fs_seed, 0x6b, sizeof(fs_seed));
 
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, coeffs, y,
-                                  fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, g_params, c, coeffs,
+                                  voleith_gf16_circuit_witness_len(c), y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, SEC5_SEED);
     check("coded_vector: prove succeeds", pret == 0);
     if (pret == 0) {
-        int vret = voleith_gf16_verify(&proof, &voleith_params_em_128f, c, y,
-                                       fs_seed, sizeof(fs_seed));
+        int vret = voleith_gf16_verify(&proof, g_params, c, y,
+                                       voleith_gf16_circuit_instance_len(c),
+                                       fs_seed, sizeof(fs_seed), NULL);
         check("coded_vector: verify accepts", vret == 0);
         voleith_proof_free(&proof);
     }
@@ -411,8 +490,10 @@ test_coded_vector(void)
     memcpy(coeffs_bad, coeffs, sizeof(coeffs_bad));
     coeffs_bad[0] ^= 0x0001;
     voleith_proof_t pbad;
-    int pbret = voleith_gf16_prove(&pbad, &voleith_params_em_128f, c,
-                                   coeffs_bad, y, fs_seed, sizeof(fs_seed));
+    int pbret = voleith_gf16_prove(&pbad, g_params, c, coeffs_bad,
+                                   voleith_gf16_circuit_witness_len(c), y,
+                                   voleith_gf16_circuit_instance_len(c),
+                                   fs_seed, sizeof(fs_seed), NULL, SEC5_SEED);
     check("coded_vector: wrong coding vector rejected", pbret != 0);
     if (pbret == 0)
         voleith_proof_free(&pbad);
@@ -435,7 +516,7 @@ test_membership_secret(void)
     make_generation(sources, coeffs, y);
 
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
-    gf16_wire_id src_wires[K * ELEMS], coeff_wires[K], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], coeff_wires[K], y_wires[ELEMS];
     /* X prefix, then c, then public y (matches the witness-layout contract). */
     for (size_t i = 0; i < (size_t)K * ELEMS; i++)
         src_wires[i] = voleith_gf16_add_witness(c);
@@ -468,12 +549,15 @@ test_membership_secret(void)
     memset(fs_seed, 0x7c, sizeof(fs_seed));
 
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, witness,
-                                  y, fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, g_params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), y,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("membership_secret: prove succeeds", pret == 0);
     if (pret == 0) {
-        int vret = voleith_gf16_verify(&proof, &voleith_params_em_128f, c, y,
-                                       fs_seed, sizeof(fs_seed));
+        int vret = voleith_gf16_verify(&proof, g_params, c, y,
+                                       voleith_gf16_circuit_instance_len(c),
+                                       fs_seed, sizeof(fs_seed), NULL);
         check("membership_secret: verify accepts", vret == 0);
         voleith_proof_free(&proof);
     }
@@ -481,8 +565,10 @@ test_membership_secret(void)
     /* Tampered source (wrong X) rejected at prove time. */
     witness[0] ^= 0x0001;
     voleith_proof_t pbadx;
-    int pxret = voleith_gf16_prove(&pbadx, &voleith_params_em_128f, c, witness,
-                                   y, fs_seed, sizeof(fs_seed));
+    int pxret = voleith_gf16_prove(&pbadx, g_params, c, witness,
+                                   voleith_gf16_circuit_witness_len(c), y,
+                                   voleith_gf16_circuit_instance_len(c),
+                                   fs_seed, sizeof(fs_seed), NULL, NULL);
     check("membership_secret: wrong X rejected", pxret != 0);
     if (pxret == 0)
         voleith_proof_free(&pbadx);
@@ -491,13 +577,90 @@ test_membership_secret(void)
     /* Tampered coding vector (wrong c) rejected at prove time. */
     witness[(size_t)K * ELEMS] ^= 0x0001;
     voleith_proof_t pbadc;
-    int pcret = voleith_gf16_prove(&pbadc, &voleith_params_em_128f, c, witness,
-                                   y, fs_seed, sizeof(fs_seed));
+    int pcret = voleith_gf16_prove(&pbadc, g_params, c, witness,
+                                   voleith_gf16_circuit_witness_len(c), y,
+                                   voleith_gf16_circuit_instance_len(c),
+                                   fs_seed, sizeof(fs_seed), NULL, NULL);
     check("membership_secret: wrong c rejected", pcret != 0);
     if (pcret == 0)
         voleith_proof_free(&pbadc);
 
     free(witness);
+    voleith_gf16_circuit_free(c);
+}
+
+/* =====================================================================
+ * Test: S7 (SEC-5) one-shot seed rule (GF(2^16)).
+ *
+ * The secret coding-vector circuit commits k = 4 elements (64 bits <<
+ * lambda), so one-shot proving must reject a NULL seed, accept a supplied
+ * seed, stay deterministic under a repeated seed, and differ under a
+ * different seed.
+ * ===================================================================== */
+static void
+test_sec5_seed_rule(void)
+{
+    uint8_t sources[K * SYMBOL_BYTES];
+    voleith_gf16_t coeffs[K], y[ELEMS];
+    make_generation(sources, coeffs, y);
+
+    voleith_gf16_t src_elems[K * ELEMS];
+    voleith_rlnc_gf16_build_witness(sources, K, SYMBOL_BYTES, src_elems);
+
+    voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
+    voleith_gf16_wire_id coeff_wires[K], y_wires[ELEMS];
+    for (size_t j = 0; j < K; j++)
+        coeff_wires[j] = voleith_gf16_add_witness(c);
+    for (size_t e = 0; e < ELEMS; e++)
+        y_wires[e] = voleith_gf16_add_instance(c);
+    voleith_rlnc_gf16_coded_vector_circuit(c, coeff_wires, src_elems, y_wires,
+                                           K, ELEMS);
+
+    check("sec5: coding-vector circuit is below the lambda floor",
+          voleith_gf16_qs_ell(c) * 16u < 128u);
+
+    uint8_t fs_seed[16];
+    memset(fs_seed, 0x5e, sizeof(fs_seed));
+    size_t wlen = voleith_gf16_circuit_witness_len(c);
+    size_t ilen = voleith_gf16_circuit_instance_len(c);
+
+    voleith_proof_t pnull;
+    int rn = voleith_gf16_prove(&pnull, g_params, c, coeffs, wlen, y, ilen,
+                                fs_seed, sizeof(fs_seed), NULL, NULL);
+    check("sec5: short witness + NULL seed is rejected", rn != 0);
+    if (rn == 0)
+        voleith_proof_free(&pnull);
+
+    voleith_proof_t p1;
+    int r1 = voleith_gf16_prove(&p1, g_params, c, coeffs, wlen, y, ilen,
+                                fs_seed, sizeof(fs_seed), NULL, SEC5_SEED);
+    check("sec5: short witness + seed proves", r1 == 0);
+    if (r1 == 0)
+        check("sec5: short-witness seeded proof verifies",
+              voleith_gf16_verify(&p1, g_params, c, y, ilen, fs_seed,
+                                  sizeof(fs_seed), NULL) == 0);
+
+    voleith_proof_t p2;
+    int r2 = voleith_gf16_prove(&p2, g_params, c, coeffs, wlen, y, ilen,
+                                fs_seed, sizeof(fs_seed), NULL, SEC5_SEED);
+    check("sec5: same seed gives a byte-identical proof",
+          r1 == 0 && r2 == 0 && p1.len == p2.len &&
+              memcmp(p1.data, p2.data, p1.len) == 0);
+
+    static const uint8_t other_seed[32] = {0xa5};
+    voleith_proof_t p3;
+    int r3 = voleith_gf16_prove(&p3, g_params, c, coeffs, wlen, y, ilen,
+                                fs_seed, sizeof(fs_seed), NULL, other_seed);
+    check("sec5: a different seed gives a different proof",
+          r1 == 0 && r3 == 0 && p3.len == p1.len &&
+              memcmp(p3.data, p1.data, p1.len) != 0);
+
+    if (r1 == 0)
+        voleith_proof_free(&p1);
+    if (r2 == 0)
+        voleith_proof_free(&p2);
+    if (r3 == 0)
+        voleith_proof_free(&p3);
     voleith_gf16_circuit_free(c);
 }
 
@@ -508,13 +671,27 @@ main(void)
 
     test_shape();
     test_matches_plaintext();
-    test_roundtrip();
-    test_prove_thread_invariance();
-    test_wrong_generation();
-    test_wrong_symbol();
     test_sufficiency();
-    test_coded_vector();
-    test_membership_secret();
+
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0) {
+            g_params = &voleith_params_em_128f;
+            g_other = &voleith_params_em_128f_v3;
+            g_tag = "v2";
+        } else {
+            g_params = &voleith_params_em_128f_v3;
+            g_other = &voleith_params_em_128f;
+            g_tag = "v3";
+        }
+        printf("  proving tests on the %s prover\n", g_tag);
+        test_roundtrip();
+        test_prove_thread_invariance();
+        test_wrong_generation();
+        test_wrong_symbol();
+        test_coded_vector();
+        test_membership_secret();
+        test_sec5_seed_rule();
+    }
 
     printf("%d/%d tests passed\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;

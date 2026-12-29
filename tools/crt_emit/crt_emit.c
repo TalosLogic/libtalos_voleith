@@ -178,9 +178,9 @@ main(int argc, char **argv)
           f);
 
     for (int s = 0; s < VCRT_SET_COUNT; s++) {
-        if (vcrt_build(t, (vcrt_set_t)s) != 0 ||
-            vcrt_portfolio_build(t, pf) != 0 ||
-            vcrt_assemble_build(t, pf, a) != 0) {
+        if (voleith_vcrt_build(t, (vcrt_set_t)s) != 0 ||
+            voleith_vcrt_portfolio_build(t, pf) != 0 ||
+            voleith_vcrt_assemble_build(t, pf, a) != 0) {
             fprintf(stderr, "crt_emit: engine build failed for set %d\n", s);
             goto out;
         }

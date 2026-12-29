@@ -89,9 +89,9 @@ test_switch_counts(void)
     size_t n = 13;
     size_t s = voleith_perm_gf16_n_switches(n);
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
-    gf16_wire_id *in = calloc(n, sizeof(gf16_wire_id));
-    gf16_wire_id *ctrl = calloc(s, sizeof(gf16_wire_id));
-    gf16_wire_id *out = calloc(n, sizeof(gf16_wire_id));
+    voleith_gf16_wire_id *in = calloc(n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *ctrl = calloc(s, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *out = calloc(n, sizeof(voleith_gf16_wire_id));
     for (size_t i = 0; i < n; i++)
         in[i] = voleith_gf16_add_instance(c);
     for (size_t i = 0; i < s; i++)
@@ -122,9 +122,10 @@ route_and_eval(const size_t *perm, size_t n)
     }
 
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
-    gf16_wire_id *in = calloc(n, sizeof(gf16_wire_id));
-    gf16_wire_id *ctrl = calloc(s ? s : 1, sizeof(gf16_wire_id));
-    gf16_wire_id *out = calloc(n, sizeof(gf16_wire_id));
+    voleith_gf16_wire_id *in = calloc(n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *ctrl =
+        calloc(s ? s : 1, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *out = calloc(n, sizeof(voleith_gf16_wire_id));
     for (size_t i = 0; i < n; i++)
         in[i] = voleith_gf16_add_instance(c);
     for (size_t i = 0; i < s; i++)
@@ -214,9 +215,9 @@ test_codec_crosscheck(void)
 
     /* Circuit output for the same inputs / control bits. */
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
-    gf16_wire_id *in = calloc(n, sizeof(gf16_wire_id));
-    gf16_wire_id *ctrl = calloc(s, sizeof(gf16_wire_id));
-    gf16_wire_id *out = calloc(n, sizeof(gf16_wire_id));
+    voleith_gf16_wire_id *in = calloc(n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *ctrl = calloc(s, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *out = calloc(n, sizeof(voleith_gf16_wire_id));
     for (size_t i = 0; i < n; i++)
         in[i] = voleith_gf16_add_instance(c);
     for (size_t i = 0; i < s; i++)
@@ -270,10 +271,10 @@ build_bound_circuit(const size_t *perm, size_t n, const uint16_t *in_vals,
     }
 
     voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
-    gf16_wire_id *in = calloc(n, sizeof(gf16_wire_id));
-    gf16_wire_id *ctrl = calloc(s, sizeof(gf16_wire_id));
-    gf16_wire_id *exp = calloc(n, sizeof(gf16_wire_id));
-    gf16_wire_id *out = calloc(n, sizeof(gf16_wire_id));
+    voleith_gf16_wire_id *in = calloc(n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *ctrl = calloc(s, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *exp = calloc(n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *out = calloc(n, sizeof(voleith_gf16_wire_id));
 
     /* witness order: in (n) then ctrl (s); instance order: exp (n). */
     for (size_t i = 0; i < n; i++)
@@ -331,11 +332,15 @@ test_prove_verify(void)
         memset(fs_seed, 0x5a, sizeof(fs_seed));
         voleith_proof_t proof;
         int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, wit,
-                                      inst, fs_seed, sizeof(fs_seed));
+                                      voleith_gf16_circuit_witness_len(c), inst,
+                                      voleith_gf16_circuit_instance_len(c),
+                                      fs_seed, sizeof(fs_seed), NULL, NULL);
         check("prove succeeds", pret == 0);
         if (pret == 0) {
-            int vret = voleith_gf16_verify(&proof, &voleith_params_em_128f, c,
-                                           inst, fs_seed, sizeof(fs_seed));
+            int vret =
+                voleith_gf16_verify(&proof, &voleith_params_em_128f, c, inst,
+                                    voleith_gf16_circuit_instance_len(c),
+                                    fs_seed, sizeof(fs_seed), NULL);
             check("verify accepts a correct permutation proof", vret == 0);
             voleith_proof_free(&proof);
         }
@@ -377,8 +382,10 @@ test_tamper_and_booleanity(void)
     uint8_t fs_seed[16];
     memset(fs_seed, 0x33, sizeof(fs_seed));
     voleith_proof_t proof;
-    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, wit, inst,
-                                  fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf16_prove(&proof, &voleith_params_em_128f, c, wit,
+                                  voleith_gf16_circuit_witness_len(c), inst,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, NULL);
     check("prove rejects a flipped control bit", pret != 0);
     if (pret == 0)
         voleith_proof_free(&proof);
@@ -416,9 +423,10 @@ test_structural_permutation(void)
         size_t s = voleith_perm_gf16_n_switches(n);
 
         voleith_gf16_circuit_t *c = voleith_gf16_circuit_new();
-        gf16_wire_id *in = calloc(n, sizeof(gf16_wire_id));
-        gf16_wire_id *ctrl = calloc(s ? s : 1, sizeof(gf16_wire_id));
-        gf16_wire_id *out = calloc(n, sizeof(gf16_wire_id));
+        voleith_gf16_wire_id *in = calloc(n, sizeof(voleith_gf16_wire_id));
+        voleith_gf16_wire_id *ctrl =
+            calloc(s ? s : 1, sizeof(voleith_gf16_wire_id));
+        voleith_gf16_wire_id *out = calloc(n, sizeof(voleith_gf16_wire_id));
         for (size_t i = 0; i < n; i++)
             in[i] = voleith_gf16_add_instance(c);
         for (size_t i = 0; i < s; i++)
@@ -539,6 +547,152 @@ net_apply(const uint16_t *bits, size_t *k, const size_t *in, size_t *out,
     free(bot_out);
 }
 
+/* ========================================================================
+ * Reference router (variable-time): the oracle the constant-time router of
+ * the library is checked against.
+ *
+ * Derives control bits from a permutation with a data-dependent BFS coloring,
+ * with the contract of voleith_perm_gf16_route.  Until 2.0.0 it was a
+ * function of the library; its timing follows the permutation, so it lives
+ * here, where no permutation is a secret.
+ * ======================================================================== */
+
+static int
+route_block_reference(const size_t *perm, size_t n, uint16_t *bits, size_t *k)
+{
+    if (n <= 1)
+        return 0;
+    if (n == 2) {
+        bits[(*k)++] = (uint16_t)(perm[0] & 1u);
+        return 0;
+    }
+
+    size_t nin = n / 2;
+    size_t top_n = (n + 1) / 2;
+    size_t bot_n = n / 2;
+    int odd = (int)(n & 1u);
+    int rc = -1;
+
+    size_t *inv = calloc(n, sizeof(size_t));
+    int *color = calloc(n, sizeof(int));
+    size_t *top_perm = calloc(top_n ? top_n : 1, sizeof(size_t));
+    size_t *bot_perm = calloc(bot_n ? bot_n : 1, sizeof(size_t));
+    size_t *queue = calloc(n, sizeof(size_t));
+    if (!inv || !color || !top_perm || !bot_perm || !queue)
+        goto out;
+
+    for (size_t o = 0; o < n; o++)
+        inv[perm[o]] = o;
+    for (size_t o = 0; o < n; o++)
+        color[o] = -1;
+
+#define SET_COLOR(node, col)                                                   \
+    do {                                                                       \
+        if (color[(node)] == -1) {                                             \
+            color[(node)] = (col);                                             \
+            queue[qtail++] = (node);                                           \
+        } else if (color[(node)] != (col)) {                                   \
+            goto out;                                                          \
+        }                                                                      \
+    } while (0)
+
+    size_t qhead = 0, qtail = 0;
+
+    if (odd) {
+        SET_COLOR(inv[n - 1], 0);
+        SET_COLOR(n - 1, 0);
+    } else {
+        SET_COLOR(0, 0);
+        SET_COLOR(1, 1);
+    }
+
+    size_t start = 0;
+    for (;;) {
+        while (qhead < qtail) {
+            size_t o = queue[qhead++];
+            int oc = color[o];
+
+            size_t op = SIZE_MAX;
+            if (odd) {
+                if (o != n - 1)
+                    op = o ^ 1u;
+            } else {
+                if (o >= 2)
+                    op = o ^ 1u;
+            }
+            if (op != SIZE_MAX)
+                SET_COLOR(op, oc ^ 1);
+
+            size_t a = perm[o];
+            if (!(odd && a == n - 1)) {
+                size_t ip = inv[a ^ 1u];
+                SET_COLOR(ip, oc ^ 1);
+            }
+        }
+
+        while (start < n && color[start] != -1)
+            start++;
+        if (start == n)
+            break;
+        SET_COLOR(start, 0);
+    }
+#undef SET_COLOR
+
+    for (size_t p = 0; p < nin; p++)
+        bits[(*k)++] = (uint16_t)color[inv[2 * p]];
+
+    for (size_t o = 0; o < n; o++) {
+        if (color[o] == 0)
+            top_perm[o / 2] = perm[o] / 2;
+        else
+            bot_perm[o / 2] = perm[o] / 2;
+    }
+
+    if (route_block_reference(top_perm, top_n, bits, k) != 0)
+        goto out;
+    if (route_block_reference(bot_perm, bot_n, bits, k) != 0)
+        goto out;
+
+    if (odd) {
+        for (size_t q = 0; q < n / 2; q++)
+            bits[(*k)++] = (uint16_t)color[2 * q];
+    } else {
+        for (size_t q = 1; q < n / 2; q++)
+            bits[(*k)++] = (uint16_t)color[2 * q];
+    }
+
+    rc = 0;
+out:
+    free(inv);
+    free(color);
+    free(top_perm);
+    free(bot_perm);
+    free(queue);
+    return rc;
+}
+
+static int
+perm_route_reference(const size_t *perm, size_t n, uint16_t *bits_out)
+{
+    if (!perm || n == 0 || !bits_out)
+        return -1;
+
+    uint8_t *seen = calloc(n, 1);
+    if (!seen)
+        return -1;
+    for (size_t i = 0; i < n; i++) {
+        if (perm[i] >= n || seen[perm[i]]) {
+            free(seen);
+            return -1;
+        }
+        seen[perm[i]] = 1;
+    }
+    free(seen);
+
+    size_t k = 0;
+    return route_block_reference(perm, n, bits_out, &k);
+}
+
 /* Route perm (CT router, or reference oracle if use_reference), then apply the
  * bits through the software network on the identity vector.  Returns 1 iff all
  * S(n) bits are consumed and out[i] == perm[i] (i.e. out[i] == in[perm[i]]). */
@@ -547,7 +701,7 @@ routes_ok(const size_t *perm, size_t n, int use_reference)
 {
     size_t s = voleith_perm_gf16_n_switches(n);
     uint16_t *bits = calloc(s ? s : 1, sizeof(uint16_t));
-    int rr = use_reference ? voleith_perm_gf16_route_reference(perm, n, bits)
+    int rr = use_reference ? perm_route_reference(perm, n, bits)
                            : voleith_perm_gf16_route(perm, n, bits);
     if (rr != 0) {
         free(bits);

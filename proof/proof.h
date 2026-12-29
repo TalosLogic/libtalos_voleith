@@ -11,9 +11,13 @@
  *   - VOLEHash (universal hash for VOLE compression)
  *
  * Protocol flow (Prove):
- *   1. Derive root_seed || iv  via H_3(fs_seed)
+ *   1. Derive root_seed || iv_pre  via
+ *      H_3(header || witness || instance || fs_seed || rho)
+ *      (prover only; the witness keeps root_seed secret, see fiat_shamir.h);
+ *      iv = H_4(iv_pre) on a v2 set, H_4(iv_pre || mu) on a v3 set
  *   2. VOLEitH commit            → hcom, u, c[0..τ-2], V
- *   3. chall_1 = H_2^1(fs_seed || instance || hcom || c || iv)   [5λ/8+8 bytes]
+ *   3. chall_1 = H_2^1(fs_seed || instance || header || hcom || c || iv_pre)
+ *                                                                [5λ/8+8 bytes]
  *   4. u_tilde = VOLEHash(chall_1, u, ell)                        [λ/8+2 bytes]
  *   5. For each row i: V_tilde[i] = VOLEHash(chall_1, V[i], ell)  [λ/8+2 bytes]
  *   6. d = compute_d(circuit, witness, instance, u)               [⌈ell/8⌉ bytes]
@@ -23,19 +27,25 @@
  *      grinding: retry with ctr++ until top w_grind bits of chall_3 are 0
  *  10. i_delta = decode_challenge(chall_3)
  *  11. BAVC open at i_delta → decom_i
- *  12. σ = (c, u_tilde, d, a1_tilde, a2_tilde, decom_i, chall_3, iv, ctr)
+ *  12. σ = (header, c, u_tilde, d, a1_tilde, a2_tilde, decom_i, chall_3,
+ *          iv_pre, ctr)
  *
  * Protocol flow (Verify):
  *   1. Check top w_grind bits of chall_3 are 0
  *   2. Decode i_delta from chall_3
- *   3. VOLEitH reconstruct: hcom, Q from (decom_i, c, chall_3, iv)
- *   4. chall_1 = H_2^1(fs_seed || instance || hcom || c || iv)
+ *   3. VOLEitH reconstruct: hcom, Q from (decom_i, c, chall_3, iv), with iv
+ *      derived from iv_pre as in step 1 of Prove
+ *   4. chall_1 = H_2^1(fs_seed || instance || header || hcom || c || iv_pre)
  *   5. For each row i: D[i] = VOLEHash(chall_1, Q[i], ell)
  *      If bit i of chall_3 is set: D[i] XOR= u_tilde
  *   6. chall_2 = H_2^2(chall_1 || u_tilde || D[0..λ-1] || d)
  *   7. QS verify(Q, d, chall_3_as_delta, chall_2, a1_tilde, a2_tilde) → a0_tilde_out
  *   8. chall_3' = H_2^3(chall_2 || a0_tilde_out || a1_tilde || a2_tilde || ctr)
  *   9. Accept iff chall_3 == chall_3'
+ *
+ * The two flows are those of a v2 parameter set.  A v3 set adds c_mult to
+ * the chall_1 input, before iv_pre, and has other lengths.
+ * docs/FS_HASH_INPUTS.md lists the input of every hash for both kinds.
  */
 
 #ifndef VOLEITH_PROOF_H
@@ -59,13 +69,13 @@
 typedef enum {
     VOLEITH_FS_SHAKE = 0, /* default; FAEST v2.0 spec-conformant */
     VOLEITH_FS_GROSTL =
-        1, /* Grostl-256 / Grostl-512 (FS_TRANSFORM_SWITCHING_DESIGN.md) */
+        1, /* reserved, not implemented: rejected by voleith_params_validate */
 } voleith_fs_kind_t;
 
 typedef enum {
     VOLEITH_BAVC_STANDARD = 0, /* default; FAEST v2.0 GGM tree */
     VOLEITH_BAVC_HALF_TREE =
-        1, /* correlated GGM (the half-tree implementation plan) */
+        1, /* reserved, not implemented: rejected by voleith_params_validate */
 } voleith_bavc_kind_t;
 
 typedef enum {
@@ -86,8 +96,8 @@ typedef enum {
 /*
  * Upper bound on tau (the number of VOLE instances), used to size the
  * per-proof i_delta[] stack arrays in the prove / verify paths.  The largest
- * shipped set is FAEST v3 em_256f (tau = 33); 64 leaves headroom.  tau is
- * range-checked against this in voleith_params_validate.
+ * shipped set is FAEST v3 em_256f (tau = 33); 64 leaves headroom.
+ * voleith_params_validate accepts the named sets only, all within it.
  */
 #define VOLEITH_MAX_TAU 64
 
@@ -105,6 +115,9 @@ typedef enum {
  * VOLEITH_VOLE_V2 (all value 0), so any pre-existing positional
  * initializer that omits them remains spec-conformant / v2 - though new
  * code should set them explicitly.
+ *
+ * Only the twelve named sets below are accepted by prove and verify
+ * (voleith_params_validate); the struct is not a way to define new sets.
  */
 typedef struct {
     unsigned int lambda; /* security parameter: 128, 192, or 256 */
@@ -113,7 +126,7 @@ typedef struct {
         w_grind; /* grinding parameter (top bits of chall_3 must be 0) */
     unsigned int T_open; /* max revealed seeds in BAVC opening */
     unsigned int
-        n_leafcom; /* lambda-bit blocks per leaf commitment (2=EM, 3=FAEST) */
+        n_leafcom; /* lambda-bit blocks per leaf commitment; must be 2 (EM) */
     voleith_fs_kind_t fs_kind;     /* Fiat-Shamir backend */
     voleith_bavc_kind_t bavc_kind; /* BAVC construction */
     voleith_vole_kind_t vole_kind; /* VOLE commitment: v2 (default) or v3 CRT */
@@ -163,7 +176,69 @@ extern const voleith_params_t voleith_params_em_256s_v3;
 extern const voleith_params_t voleith_params_em_256f_v3;
 
 /*
- * Threading options for the *_prove / *_prove_commit _ex entry points.
+ * v3 committed-length limit (N4 / SEC-8).
+ *
+ * A v3 proof is rejected, at prove and at verify, when the input length of
+ * its consistency hash exceeds the limit for the set's w_grind:
+ *
+ *     ell' = committed bits + d_zk - 1 <= voleith_v3_max_hash_rows(params)
+ *
+ * where d_zk is the circuit's QuickSilver degree and the committed bits
+ * include the lambda-bit derived prefix every v3 proof carries:
+ *
+ *     GF(2)     lambda + (witness bits + AND gates)
+ *     GF(2^8)   lambda + 8 * (witness elements + MUL gates)
+ *     GF(2^16)  lambda + 16 * (witness elements + MUL gates)
+ *
+ *     w_grind   limit (ell')   sets
+ *     6         123744         em_256s_v3
+ *     7         187560         em_128s_v3
+ *     8         284288         em_128f_v3, em_192s_v3, em_192f_v3, em_256f_v3
+ *
+ * The limit depends on w_grind only, not on lambda.  A statement above it
+ * must use a v2 set (em_128f etc.), whose bound holds to about 2^30 bits.
+ *
+ * Origin.  FAEST v3 states its soundness for ell' <= 2^12 (spec v3.0,
+ * Lemma 4.6, Lemma 10.40).  The proof of Lemma 4.6 bounds the hash error by
+ * 2^(-4*lambda) * (1 + (ell' - 1)^5 / 2^64) for every ell', and Lemma 10.40
+ * needs the first-round error, that value times C(2^(lambda - w_grind), 3),
+ * to stay below 2^-lambda.  The limit is the largest ell' for which it does:
+ * (ell' - 1)^5 < (6 * 2^(3 * w_grind) - 1) * 2^64.  Between 2^12 and the
+ * limit the bound follows from the spec's proof but is not a statement the
+ * spec makes.  See docs/SECURITY_FINDINGS.md (N4).
+ *
+ * Not limited: the degree.  The third-round error is d_zk / 2^lambda
+ * (Lemma 7.3), a loss of log2(d_zk) bits: 2.8 at degree 7, 4.0 at 16,
+ * 4.2 at 18.  The spec's own sets use 7 and its proof assumes 7 or 14.
+ */
+#define VOLEITH_V3_MAX_HASH_ROWS_W6 123744u
+#define VOLEITH_V3_MAX_HASH_ROWS_W7 187560u
+#define VOLEITH_V3_MAX_HASH_ROWS_W8 284288u
+
+/*
+ * The limit on ell' for a v3 parameter set (see above).  Returns 0 if
+ * params is NULL, is not a v3 set, or does not validate.
+ */
+size_t voleith_v3_max_hash_rows(const voleith_params_t *params);
+
+/*
+ * v2 committed-length limit.
+ *
+ * A v2 proof is rejected, at prove and at verify, in all three fields, when
+ * the length of its VOLE in bits (the committed bits plus the consistency
+ * and mask tail of 3 * lambda + 16 bits) exceeds VOLEITH_V2_MAX_VOLE_BITS;
+ * voleith_*_proof_byte_size returns 0 for such a statement.  The VOLE layer
+ * holds that length in 32 bits, so this is an implementation limit: it keeps
+ * a longer statement from being truncated.  The limit is 2^32 - 8 and not
+ * 2^32 - 1, so that the length rounded up to whole bytes (length + 7) also
+ * fits in 32 bits.  It is not the security bound of the v2 consistency hash,
+ * which the note above puts at about 2^30 bits and which is not enforced.
+ */
+#define VOLEITH_V2_MAX_VOLE_BITS ((size_t)UINT32_MAX - 7u)
+
+/*
+ * Threading options for the prove / verify entry points and for the
+ * signature and certificate functions built on them.
  *
  * nthreads: worker-thread count for the prover's internal pool.  0 means
  *     the physical-core count (ichor_cpu_physical_cores()).  Ignored when
@@ -175,8 +250,8 @@ extern const voleith_params_t voleith_params_em_256f_v3;
  *     second set of worker threads.  NULL means the prover creates and owns
  *     an internal pool sized by `nthreads`.
  *
- * The non-_ex entry points behave as if called with nthreads = 1 and
- * pool = NULL, i.e. single-threaded, matching their historical behavior.
+ * A NULL options pointer behaves as nthreads = 1 and pool = NULL, i.e.
+ * single-threaded.
  */
 struct ichor_pool;
 typedef struct {
@@ -196,30 +271,30 @@ typedef struct {
  * lambda/tau/w_grind/T_open/n_leafcom drawn from the named set.
  *
  * On an out-of-range `set`, the returned struct is zero-initialized
- * (lambda == 0) and should be rejected by voleith_params_validate.
- * Cross-field validity (e.g. lambda=192 with fs=GROSTL, currently
- * deferred) is not enforced here; downstream code that does not
- * support a combination is responsible for rejecting it.
+ * (lambda == 0) and is rejected by voleith_params_validate.  So is any
+ * struct built with fs != VOLEITH_FS_SHAKE or bavc != VOLEITH_BAVC_STANDARD:
+ * those variants are not implemented.  This builder returns v2 sets only;
+ * for v3 use the voleith_params_em_*_v3 structs.
  */
 voleith_params_t voleith_params_build(voleith_param_set_id_t set,
                                       voleith_fs_kind_t fs,
                                       voleith_bavc_kind_t bavc);
 
 /*
- * Validate a voleith_params_t at the public API boundary.
+ * Validate a voleith_params_t at the public API boundary (N5 / SEC-9).
  *
- * Returns 0 if every field falls within the supported ranges:
- *   lambda    ∈ {128, 192, 256}
- *   tau       ∈ [1, VOLEITH_MAX_TAU]  (upper bound = stack i_delta[] size)
- *   w_grind   < lambda             (otherwise lambda - w_grind underflows)
- *   n_leafcom ∈ {2, 3}             (2 = FAEST-EM, 3 = FAEST)
- *   T_open    > 0
- *   vole_kind ∈ {V2, V3_CRT}
+ * Returns 0 only if every field of *params equals that of one of the twelve
+ * named sets declared above: voleith_params_em_{128,192,256}{s,f} and their
+ * _v3 forms.  Returns -1 for anything else, including NULL, a named set with
+ * one field changed, n_leafcom = 3, VOLEITH_FS_GROSTL,
+ * VOLEITH_BAVC_HALF_TREE, and a v2 set with only vole_kind flipped to v3
+ * (the f sets use a different tau and T_open on v3).
  *
- * Returns -1 otherwise.  Called at the top of every public prove /
- * verify entry point so caller-constructed parameters get a clean
- * rejection at the API boundary rather than tripping deeper checks
- * via implementation-defined unsigned-to-signed conversions.
+ * Custom parameter sets are not supported: the specifications give fixed
+ * (tau, w_grind, T_open) rows and cover no other combination.  Use the named
+ * structs directly, or a copy of one.
+ *
+ * Called at the top of every public prove / verify entry point.
  */
 int voleith_params_validate(const voleith_params_t *params);
 
@@ -254,11 +329,17 @@ typedef struct {
  * ================================================================ */
 
 /*
- * Compute the proof size in bytes for the given params and circuit ell.
+ * Size in bytes of a proof of `circuit` on `params`: the value voleith_prove() writes
+ * to proof.len.  Correct for v2 and v3 parameter sets; a proof's size is
+ * fixed by the parameter set and the circuit.
  *
- * ell = witness_count + and_gate_count (use voleith_qs_ell(circuit)).
+ * Returns 0 on NULL input and when the set does not prove the circuit: a v2
+ * set and a circuit above the baseline QuickSilver degree.  A v3 set also
+ * rejects a circuit above its committed-length limit when proving; this
+ * function does not check that limit.
  */
-size_t voleith_proof_byte_size(const voleith_params_t *params, size_t ell);
+size_t voleith_proof_byte_size(const voleith_params_t *params,
+                               const voleith_circuit_t *circuit);
 
 /* ================================================================
  * Prove and verify
@@ -272,43 +353,70 @@ size_t voleith_proof_byte_size(const voleith_params_t *params, size_t ell);
  * witness:     bit-packed private input (witness_count bits, LE bit order)
  * instance:    bit-packed public input (instance_count bits, LE bit order);
  *              may be NULL if instance_count == 0
- * fs_seed:     Fiat-Shamir seed (randomness + public data commitment).
- *              Should include all public data (message, public key, etc.)
- *              and be unique per proof (e.g. include fresh randomness).
+ * fs_seed:     Fiat-Shamir seed: a commitment to all public data (message,
+ *              public key, etc.).  PUBLIC - the verifier must be given the
+ *              same bytes, so it cannot carry secrets and witness privacy
+ *              does not depend on it.  The prover's VOLE root seed is
+ *              derived from the witness, instance and fs_seed (see
+ *              fiat_shamir.h); one-shot proving is deterministic in
+ *              those inputs and needs no randomness in fs_seed.  The
+ *              two-phase commit takes the caller's (see prove_commit).
  *
- *              SECURITY (M-N2): the Fiat-Shamir transcript hashes
- *              only fs_seed, instance, and the BAVC commitment.  It
- *              does NOT bind the circuit identity, parameter set, or
- *              library version.  The caller MUST include all of:
- *                - a circuit/protocol identifier (so a proof for one
- *                  circuit cannot be replayed against a different
- *                  one whose witness/instance layout coincides),
- *                - a packed encoding of `params` (lambda, tau,
- *                  w_grind, n_leafcom, T_open),
- *                - a library/transcript version tag.
- *              Auto-binding is planned for 1.3.0 alongside the proof
- *              metadata header; until then this is a caller
- *              obligation.
+ *              SECURITY (M-N2): chall_1 absorbs fs_seed, the instance
+ *              and the commitment blob.  The blob starts with the
+ *              48-byte proof header (proof_header.h), which holds the
+ *              format version, the parameter set and 16-byte
+ *              fingerprints of the circuit and of `params`, so the
+ *              library binds those itself and fs_seed need not repeat
+ *              them.  The fingerprints are 16 bytes: where an adversary
+ *              can choose the circuit, two circuits with one
+ *              fingerprint cost about 2^64 to find, and the caller
+ *              should put a longer circuit identifier in fs_seed
+ *              (docs/FS_HASH_INPUTS.md, D4).  Everything else the proof
+ *              is meant to be bound to (message, public key, protocol
+ *              identifier) is the caller's to put in fs_seed.
  * fs_seed_len: length of fs_seed in bytes
+ * witness_len / instance_len: byte lengths of the witness / instance
+ *              buffers.  Must equal voleith_circuit_witness_byte_len(circuit)
+ *              / voleith_circuit_instance_byte_len(circuit); a mismatch is
+ *              rejected at the API boundary before any read.
+ * opts:        threading options, or NULL for single-threaded.  Pass
+ *              &(voleith_threading_opts_t){ .nthreads = 0 } to use every
+ *              physical core without counting them; see
+ *              voleith_threading_opts_t.
+ * seed:        optional lambda/8 bytes of caller randomness, absorbed as
+ *              rho exactly as the two-phase commit does.  NULL keeps
+ *              one-shot proving deterministic in (witness, instance,
+ *              fs_seed).  A deterministic proof hides the witness only when
+ *              the witness is hard to guess, because anyone who guesses it
+ *              can recompute the proof and confirm the guess.  A seed is
+ *              therefore REQUIRED when the circuit's witness has fewer
+ *              than lambda bits (voleith_circuit_witness_count; AND gate
+ *              outputs are functions of the witness and do not count): the
+ *              library enforces this floor and returns -1 for a short
+ *              witness with a NULL seed.  A seed is also
+ *              strongly advised for any longer but guessable witness, such
+ *              as the hash of a PIN, which the library cannot detect.  When
+ *              a seed is supplied it must be fresh, strong randomness.
+ *              Faults: two runs over equal inputs with no seed (or a
+ *              repeated one) make the same commitment; if a fault after
+ *              the commit changes the challenge in one of them, the two
+ *              outputs together reveal the witness.  The library does not
+ *              detect faults.  Where faults are in the threat model, pass
+ *              a fresh seed to every call.
  * proof:       output - proof->data is malloc'd by this function
  *
- * Returns 0 on success, -1 on error.
+ * Returns 0 on success, -1 on error (including a length mismatch and, on a
+ * v3 set, a statement above the committed-length limit: see
+ * voleith_v3_max_hash_rows() in proof.h; verify rejects the same).
  * Caller must call voleith_proof_free(proof) after use.
  */
 int voleith_prove(voleith_proof_t *proof, const voleith_params_t *params,
                   const voleith_circuit_t *circuit, const uint8_t *witness,
-                  const uint8_t *instance, const uint8_t *fs_seed,
-                  size_t fs_seed_len);
-
-/*
- * As voleith_prove, with threading options.  opts == NULL defaults to the
- * physical-core count; see voleith_threading_opts_t.  voleith_prove is the
- * special case opts = { .nthreads = 1 } (single-threaded).
- */
-int voleith_prove_ex(voleith_proof_t *proof, const voleith_params_t *params,
-                     const voleith_circuit_t *circuit, const uint8_t *witness,
-                     const uint8_t *instance, const uint8_t *fs_seed,
-                     size_t fs_seed_len, const voleith_threading_opts_t *opts);
+                  size_t witness_len, const uint8_t *instance,
+                  size_t instance_len, const uint8_t *fs_seed,
+                  size_t fs_seed_len, const voleith_threading_opts_t *opts,
+                  const uint8_t *seed);
 
 /*
  * Expected byte length of the witness / instance buffer for the
@@ -316,56 +424,20 @@ int voleith_prove_ex(voleith_proof_t *proof, const voleith_params_t *params,
  * bit-packed LSB-first per byte, so the buffer size is
  * ceil(wire_count / 8).
  *
- * Use these to feed the _v2 entry points without duplicating the
+ * Use these to supply witness_len / instance_len without duplicating the
  * encoding math at every call site:
  *
- *     voleith_prove_v2(&p, params, c, witness,
- *                      voleith_circuit_witness_byte_len(c),
- *                      instance,
- *                      voleith_circuit_instance_byte_len(c),
- *                      fs_seed, fs_seed_len);
+ *     voleith_prove(&p, params, c, witness,
+ *                   voleith_circuit_witness_byte_len(c),
+ *                   instance,
+ *                   voleith_circuit_instance_byte_len(c),
+ *                   fs_seed, fs_seed_len, NULL, NULL);
  *
  * Returns 0 if circuit is NULL (no read of the witness/instance
- * buffer is safe in that case anyway; voleith_prove_v2 will reject).
+ * buffer is safe in that case anyway; voleith_prove will reject).
  */
 size_t voleith_circuit_witness_byte_len(const voleith_circuit_t *circuit);
 size_t voleith_circuit_instance_byte_len(const voleith_circuit_t *circuit);
-
-/*
- * Length-validated prove (M-N3, 1.3.0).
- *
- * Same protocol as voleith_prove, but accepts explicit byte lengths for
- * witness and instance.  Rejects mismatches at the public API boundary
- * before any reads, eliminating the OOB-read concern on caller miscount.
- *
- * Use voleith_circuit_witness_byte_len() and
- * voleith_circuit_instance_byte_len() to compute the expected lengths
- * from the circuit:
- *   witness_len  == voleith_circuit_witness_byte_len(circuit)
- *   instance_len == voleith_circuit_instance_byte_len(circuit)
- *
- * `voleith_prove` is preserved for source-compatibility and will be
- * removed in 2.0.0; new code should use voleith_prove_v2.
- *
- * Returns 0 on success, -1 on length mismatch or any condition that
- * would cause voleith_prove to fail.
- */
-int voleith_prove_v2(voleith_proof_t *proof, const voleith_params_t *params,
-                     const voleith_circuit_t *circuit, const uint8_t *witness,
-                     size_t witness_len, const uint8_t *instance,
-                     size_t instance_len, const uint8_t *fs_seed,
-                     size_t fs_seed_len);
-
-/*
- * As voleith_prove_v2, with threading options.  See voleith_threading_opts_t.
- * voleith_prove_v2 is the special case opts = { .nthreads = 1 }.
- */
-int voleith_prove_v2_ex(voleith_proof_t *proof, const voleith_params_t *params,
-                        const voleith_circuit_t *circuit,
-                        const uint8_t *witness, size_t witness_len,
-                        const uint8_t *instance, size_t instance_len,
-                        const uint8_t *fs_seed, size_t fs_seed_len,
-                        const voleith_threading_opts_t *opts);
 
 /*
  * Verify a non-interactive proof.
@@ -374,59 +446,61 @@ int voleith_prove_v2_ex(voleith_proof_t *proof, const voleith_params_t *params,
  * circuit:     the Boolean circuit (must match the one used to prove)
  * instance:    bit-packed public input (same as used to prove)
  * fs_seed:     Fiat-Shamir seed (same as used to prove).  See
- *              voleith_prove() above for the M-N2 caller-binding
- *              requirement (circuit id + packed params + version tag
- *              must be hashed into fs_seed by the caller until
- *              auto-binding lands in 1.3.0).
+ *              voleith_prove() above for what the library binds itself
+ *              and what the caller puts in fs_seed (M-N2).
  * fs_seed_len: length of fs_seed in bytes
+ * instance_len: byte length of the instance buffer.  Must equal
+ *              voleith_circuit_instance_byte_len(circuit); a mismatch is
+ *              rejected before any read.
+ * opts:        threading options, or NULL for single-threaded.  Threads the
+ *              BAVC reconstruct and the QuickSilver-verify accumulate across
+ *              opts->nthreads workers; the accept/reject verdict is
+ *              independent of the worker count.  Pass
+ *              &(voleith_threading_opts_t){ .nthreads = 0 } for every
+ *              physical core.
  * proof:       the proof to verify
  *
- * Returns 0 if the proof is valid, -1 if it is invalid or malformed.
+ * Returns 0 if the proof is valid, -1 if it is invalid, malformed, or the
+ * instance length does not match.
  */
 int voleith_verify(const voleith_proof_t *proof, const voleith_params_t *params,
                    const voleith_circuit_t *circuit, const uint8_t *instance,
-                   const uint8_t *fs_seed, size_t fs_seed_len);
-
-/*
- * As voleith_verify, with a threading pool (opts): threads the BAVC reconstruct
- * and the QuickSilver-verify accumulate across opts->nthreads workers (0 =
- * physical cores).  The accept/reject verdict is independent of the worker
- * count; voleith_verify is the opts = { .nthreads = 1 } special case.
- */
-int voleith_verify_ex(const voleith_proof_t *proof,
-                      const voleith_params_t *params,
-                      const voleith_circuit_t *circuit, const uint8_t *instance,
-                      const uint8_t *fs_seed, size_t fs_seed_len,
-                      const voleith_threading_opts_t *opts);
-
-/*
- * Length-validated verify (M-N3, 1.3.0).  See voleith_prove_v2 above
- * for the rationale and the deprecation timeline of voleith_verify.
- *
- * Required:
- *   instance_len == voleith_circuit_instance_byte_len(circuit)
- *
- * Returns 0 if the proof is valid, -1 on length mismatch or any
- * condition that would cause voleith_verify to reject.
- */
-int voleith_verify_v2(const voleith_proof_t *proof,
-                      const voleith_params_t *params,
-                      const voleith_circuit_t *circuit, const uint8_t *instance,
-                      size_t instance_len, const uint8_t *fs_seed,
-                      size_t fs_seed_len);
-
-/* As voleith_verify_v2, with a threading pool (opts).  See voleith_verify_ex. */
-int voleith_verify_v2_ex(const voleith_proof_t *proof,
-                         const voleith_params_t *params,
-                         const voleith_circuit_t *circuit,
-                         const uint8_t *instance, size_t instance_len,
-                         const uint8_t *fs_seed, size_t fs_seed_len,
-                         const voleith_threading_opts_t *opts);
+                   size_t instance_len, const uint8_t *fs_seed,
+                   size_t fs_seed_len, const voleith_threading_opts_t *opts);
 
 /*
  * Free all heap memory in a proof.
  */
 void voleith_proof_free(voleith_proof_t *proof);
+
+/*
+ * Public-seed proof detection.
+ *
+ * Provers in releases 1.0.0 - 1.13.0 derived the VOLE root seed from public
+ * data only (the proof header and fs_seed), so every proof they made
+ * discloses its witness to anyone who holds the proof and its public inputs.
+ * Such a proof is recognizable: its iv field is the second half of the same
+ * public derivation.
+ *
+ * No verify entry point accepts such a proof, and there is no build option
+ * to accept one.  2.0.0 changed the proof format (the proof carries iv_pre
+ * and the commitment runs under H_4(iv_pre)), so an older proof fails
+ * verification on every path, one-shot and two-phase.  The one-shot entry
+ * points (voleith_verify*, voleith_gf8_verify*, voleith_gf16_verify*, and
+ * everything layered on them) additionally run this check first.
+ *
+ * Use this function to tell "made by a vulnerable prover" apart from any
+ * other verification failure; the secret behind such a proof is disclosed.
+ *
+ * Valid for proofs of all three provers (GF(2), GF(2^8), GF(2^16)), v2 and
+ * v3, with or without the metadata header.
+ *
+ * Returns 1 if the proof was made with a public root seed, 0 if not, -1 if
+ * an argument is NULL or the proof is too short to carry an iv.
+ */
+int voleith_proof_seed_is_public(const voleith_proof_t *proof,
+                                 const voleith_params_t *params,
+                                 const uint8_t *fs_seed, size_t fs_seed_len);
 
 /* ================================================================
  * Two-phase prove/verify API (for hybrid proof systems)
@@ -436,29 +510,34 @@ void voleith_proof_free(voleith_proof_t *proof);
  * from an external shared transcript rather than computed internally.
  *
  * SECURITY (M-N2): in the two-phase mode, chall_1 is produced by
- * the caller's shared transcript, so it is the caller's
- * responsibility to absorb a circuit identifier, packed `params`,
- * and a library/transcript version tag into that transcript
- * alongside the commitment blob and any classical-component
- * commitments.  See voleith_prove() for the same caller-binding
- * requirement on the one-shot API.
+ * the caller's shared transcript.  That transcript must absorb the
+ * whole commitment blob, with the statement and any
+ * classical-component commitments, before chall_1 is squeezed.  The
+ * blob starts with the 48-byte proof header, so absorbing it binds the
+ * format version, the parameter set and the fingerprints of the
+ * circuit and of `params`, as the one-shot API does.  See
+ * voleith_prove() for the limit of the 16-byte fingerprints.
  *
  * Signal KVAC usage pattern (prove side):
  *
  *   size_t blob_len = voleith_commit_blob_size(params, circuit);
- *   uint8_t *blob = malloc(blob_len);                // hcom || c || iv
+ *   uint8_t *blob = malloc(blob_len);      // header || hcom || c || iv_pre
  *
  *   voleith_prover_commit_t *ctx;
+ *   uint8_t rho[32];                 // fresh caller randomness, lambda / 8
  *   voleith_prove_commit(&ctx, params, circuit, witness, instance,
- *                        fs_seed, fs_seed_len, blob);
+ *                        fs_seed, fs_seed_len, blob, rho);
  *
  *   // Mix blob into shared transcript; also absorb classical commitment;
- *   // squeeze chall_1 (exactly voleith_chall1_bytes(lambda) bytes).
- *   uint8_t chall_1[...];
- *   shared_transcript_squeeze(chall_1, voleith_chall1_bytes(params->lambda));
+ *   // squeeze chall_1 (exactly voleith_chall1_bytes(params) bytes: the
+ *   // length depends on the parameter set, v2 or v3).
+ *   uint8_t chall_1[VOLEITH_CHALL1_BYTES_MAX];
+ *   size_t chall_1_len = voleith_chall1_bytes(params);
+ *   shared_transcript_squeeze(chall_1, chall_1_len);
  *
  *   voleith_proof_t proof;
- *   voleith_prove_respond(&proof, ctx, circuit, witness, instance, chall_1);
+ *   voleith_prove_respond(&proof, ctx, circuit, witness, instance, chall_1,
+ *                         chall_1_len);
  *   voleith_prover_commit_free(ctx);
  *   free(blob);
  *
@@ -468,14 +547,17 @@ void voleith_proof_free(voleith_proof_t *proof);
  *   uint8_t *blob = malloc(blob_len);
  *
  *   voleith_verifier_reconstruct_t *ctx;
- *   voleith_verify_reconstruct(&ctx, proof, params, circuit, blob);
+ *   voleith_verify_reconstruct(&ctx, proof, params, circuit, blob, NULL,
+ *                              instance, instance_len, fs_seed, fs_seed_len);
  *
  *   // Mix blob into shared transcript alongside classical verification data;
  *   // squeeze chall_1.
- *   uint8_t chall_1[...];
- *   shared_transcript_squeeze(chall_1, voleith_chall1_bytes(params->lambda));
+ *   uint8_t chall_1[VOLEITH_CHALL1_BYTES_MAX];
+ *   size_t chall_1_len = voleith_chall1_bytes(params);
+ *   shared_transcript_squeeze(chall_1, chall_1_len);
  *
- *   int ok = voleith_verify_respond(ctx, circuit, instance, chall_1);
+ *   int ok = voleith_verify_respond(ctx, circuit, instance, chall_1,
+ *                                   chall_1_len);
  *   voleith_verifier_reconstruct_free(ctx);
  *   free(blob);
  * ================================================================ */
@@ -493,38 +575,38 @@ typedef struct voleith_prover_commit_t voleith_prover_commit_t;
 typedef struct voleith_verifier_reconstruct_t voleith_verifier_reconstruct_t;
 
 /*
- * Size of the commitment blob: 2*(lambda/8) + (tau-1)*ellhat_bytes + 16 bytes.
- * Allocate this many bytes for the commitment_out buffer.
+ * Size of the commitment blob.  On a v2 set it is 48 (proof header) +
+ * 2*(lambda/8) + (tau-1)*ellhat_bytes + 16 bytes; a v3 set has other
+ * lengths and adds c_mult, so use the returned value.
+ * Allocate this many bytes for the commitment_out buffer.  Returns 0 if
+ * params or circuit is NULL.
  */
 size_t voleith_commit_blob_size(const voleith_params_t *params,
                                 const voleith_circuit_t *circuit);
 
 /*
- * Size of chall_1 in bytes: 5*(lambda/8) + 8.
+ * Size of chall_1 in bytes for a parameter set.  It depends on the set:
  *
- * Single source of truth for the chall_1 length.  The two-phase respond
- * functions read EXACTLY this many bytes from the caller-supplied chall_1
- * pointer and cannot validate its length (a raw pointer carries none), so
- * the caller MUST size the buffer with this helper; a shorter buffer is an
- * out-of-bounds read.
+ *   v2 sets: 5 * (lambda / 8) + 8.
+ *   v3 sets: 8 * (lambda / 8) + 8 (8 * lambda + 64 bits, spec Fig 8.2 line
+ *            6, H12(...; 8*lambda + 64)): the four-output VOLEHash-CRT keys
+ *            off the longer chall_1 (sd = s0..s3 | s4(64b) | r0..r3).
+ *
+ * Single source of truth for the chall_1 length, in all three fields.  The
+ * two-phase respond functions read exactly this many bytes and take the
+ * length of the caller's buffer as an argument: any other length is refused
+ * (-1), so a buffer sized for another set is an error and not an
+ * out-of-bounds read.  Returns 0 for a NULL params.
  */
 static inline size_t
-voleith_chall1_bytes(unsigned int lambda)
+voleith_chall1_bytes(const voleith_params_t *params)
 {
-    return 5u * (lambda / 8u) + 8u;
-}
+    size_t nb;
 
-/*
- * v3 (CRT) chall_1 length: 8*lambda + 64 bits (spec Fig 8.2 line 6,
- * H12(...; 8*lambda + 64)).  The four-output VOLEHash-CRT keys off this longer
- * chall_1 (sd = s0..s3 | s4(64b) | r0..r3, = 8*(lambda/8) + 8 bytes), so the v3
- * prove/verify paths squeeze and read this many chall_1 bytes, not the shorter
- * v2 length above.  Buffers that must hold either are sized to this maximum.
- */
-static inline size_t
-voleith_chall1_bytes_crt(unsigned int lambda)
-{
-    return 8u * (lambda / 8u) + 8u;
+    if (params == NULL)
+        return 0;
+    nb = params->lambda / 8u;
+    return (params->vole_kind == VOLEITH_VOLE_V3_CRT ? 8u : 5u) * nb + 8u;
 }
 
 /* Upper bound on any chall_1 length (v2 or v3), for stack buffers. */
@@ -550,41 +632,47 @@ voleith_crt_d0(const voleith_params_t *params)
 /*
  * Phase 1 (Prove): VOLEitH commit.
  *
+ * SECURITY: rho is params->lambda / 8 bytes of randomness supplied by the
+ * caller.  It must come from a strong random source and must be fresh for
+ * every call; the library has no random source of its own.  rho is mixed
+ * into the root seed, so two calls with different rho give unrelated
+ * commitments.  This is required: the caller chooses chall_1 afterwards, and
+ * two answers for one commitment reveal the witness.  A repeated rho with
+ * equal inputs repeats the commitment.  Returns -1 if rho is NULL.
+ * Answer each commitment with voleith_*_prove_respond at most once.
+ *
  * Performs steps 1-2 of the prove protocol (H_3 seed derivation + GGM commit).
- * Writes hcom || c || iv into commitment_out (voleith_commit_blob_size bytes).
+ * Writes header || hcom || c || iv_pre into commitment_out
+ * (voleith_commit_blob_size bytes; a v3 set has c_mult before iv_pre).
  * This blob should be absorbed into the shared Fiat-Shamir transcript.
  *
  * On success, *ctx_out is heap-allocated; free with voleith_prover_commit_free().
  * Returns 0 on success, -1 on error.
+ *
+ * opts carries threading options for the commit context's worker pool
+ * (NULL = single-threaded; see voleith_threading_opts_t).
  */
 int voleith_prove_commit(voleith_prover_commit_t **ctx_out,
                          const voleith_params_t *params,
                          const voleith_circuit_t *circuit,
                          const uint8_t *witness, const uint8_t *instance,
                          const uint8_t *fs_seed, size_t fs_seed_len,
-                         uint8_t *commitment_out);
-
-/*
- * As voleith_prove_commit, with threading options for the commit context's
- * worker pool.  See voleith_threading_opts_t.  voleith_prove_commit is the
- * special case opts = { .nthreads = 1 } (single-threaded).
- */
-int voleith_prove_commit_ex(voleith_prover_commit_t **ctx_out,
-                            const voleith_params_t *params,
-                            const voleith_circuit_t *circuit,
-                            const uint8_t *witness, const uint8_t *instance,
-                            const uint8_t *fs_seed, size_t fs_seed_len,
-                            uint8_t *commitment_out,
-                            const voleith_threading_opts_t *opts);
+                         uint8_t *commitment_out,
+                         const voleith_threading_opts_t *opts,
+                         const uint8_t *rho);
 
 /*
  * Phase 2 (Prove): Complete the proof given the external Fiat-Shamir challenge.
  *
- * chall_1 must be voleith_chall1_bytes(params->lambda) bytes, derived from
- * the shared transcript (which must include the commitment blob).  This
- * function reads exactly that many bytes and does not check the length;
- * a shorter buffer is an out-of-bounds read (caller's responsibility).
+ * chall_1 is chall_1_len bytes derived from the shared transcript (which
+ * must include the commitment blob).  chall_1_len must be
+ * voleith_chall1_bytes(params) for the set the context was committed under;
+ * any other length returns -1.
+ * circuit must be the circuit passed to voleith_prove_commit(): its
+ * fingerprint is compared with the committed one and a different circuit
+ * (or the same object with gates added since) returns -1.
  * witness and instance must be the same as passed to voleith_prove_commit().
+ * A context answers once: a second call on it returns -1.
  *
  * On success, proof_out->data is malloc'd; caller must voleith_proof_free() it.
  * Call voleith_prover_commit_free(ctx) after this returns regardless of result.
@@ -594,7 +682,7 @@ int voleith_prove_respond(voleith_proof_t *proof_out,
                           voleith_prover_commit_t *ctx,
                           const voleith_circuit_t *circuit,
                           const uint8_t *witness, const uint8_t *instance,
-                          const uint8_t *chall_1);
+                          const uint8_t *chall_1, size_t chall_1_len);
 
 /*
  * Free context from voleith_prove_commit().  Safe to call with NULL.
@@ -605,9 +693,22 @@ void voleith_prover_commit_free(voleith_prover_commit_t *ctx);
  * Phase 1 (Verify): BAVC reconstruct and extract commitment blob.
  *
  * Performs steps 1-3 of the verify protocol (grinding check, i_delta decode,
- * BAVC reconstruct → hcom_rec).  Writes hcom_rec || c || iv into commitment_out
- * (voleith_commit_blob_size bytes); absorb this blob into the shared transcript
- * to reproduce the prover's chall_1.
+ * BAVC reconstruct → hcom_rec).  Writes header || hcom_rec || c || iv_pre
+ * into commitment_out (voleith_commit_blob_size bytes; a v3 set has c_mult
+ * before iv_pre); absorb this blob into the shared transcript to reproduce
+ * the prover's chall_1.
+ *
+ * opts carries the threading options (NULL = single-threaded).  The pool
+ * threads the BAVC reconstruct here and stays with the context, so
+ * voleith_verify_respond threads its QuickSilver verify with the same
+ * workers.  The commitment blob and the verdict do not depend on the worker
+ * count.  A caller-owned opts->pool must outlive the context.
+ *
+ * instance / fs_seed must be the same bytes used to prove; on v3 they are
+ * bound into iv = H_4(iv_pre || mu) (SEC-7 / S9), so a different statement
+ * reconstructs a different seed tree and is rejected here.  On v2 they are
+ * not read (iv = H_4(iv_pre), as FAEST v2).
+ * instance_len must equal voleith_circuit_instance_byte_len(circuit).
  *
  * On success, *ctx_out is heap-allocated; free with voleith_verifier_reconstruct_free().
  * Returns 0 on success, -1 if the proof is malformed or grinding check fails.
@@ -616,14 +717,19 @@ int voleith_verify_reconstruct(voleith_verifier_reconstruct_t **ctx_out,
                                const voleith_proof_t *proof,
                                const voleith_params_t *params,
                                const voleith_circuit_t *circuit,
-                               uint8_t *commitment_out);
+                               uint8_t *commitment_out,
+                               const voleith_threading_opts_t *opts,
+                               const uint8_t *instance, size_t instance_len,
+                               const uint8_t *fs_seed, size_t fs_seed_len);
 
 /*
  * Phase 2 (Verify): Complete verification given the external Fiat-Shamir challenge.
  *
- * chall_1 must be voleith_chall1_bytes(params->lambda) bytes; this function
- * reads exactly that many bytes and does not check the length, so a shorter
- * buffer is an out-of-bounds read (caller's responsibility).
+ * chall_1 is chall_1_len bytes; chall_1_len must be
+ * voleith_chall1_bytes(params) for the set the context was reconstructed
+ * under, and any other length returns -1.
+ * circuit must be the circuit passed to voleith_verify_reconstruct(); a
+ * different one returns -1.
  * instance must be the same as used to prove.
  *
  * Call voleith_verifier_reconstruct_free(ctx) after this returns.
@@ -631,7 +737,8 @@ int voleith_verify_reconstruct(voleith_verifier_reconstruct_t **ctx_out,
  */
 int voleith_verify_respond(voleith_verifier_reconstruct_t *ctx,
                            const voleith_circuit_t *circuit,
-                           const uint8_t *instance, const uint8_t *chall_1);
+                           const uint8_t *instance, const uint8_t *chall_1,
+                           size_t chall_1_len);
 
 /*
  * Free context from voleith_verify_reconstruct().  Safe to call with NULL.

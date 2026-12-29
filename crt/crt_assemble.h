@@ -51,12 +51,13 @@ typedef struct {
 
 /*
  * Build the per-place algorithm for `place` (an extra place of the
- * portfolio for the parameter set *t, already built by vcrt_build).
+ * portfolio for the parameter set *t, already built by voleith_vcrt_build).
  * Returns 0 on success, -1 on a NULL argument, an unsupported place, or a
  * product-algorithm failure.
  */
-int vcrt_place_algo_build(const vcrt_tables_t *t, const vcrt_place_t *place,
-                          vcrt_place_algo_t *out);
+int voleith_vcrt_place_algo_build(const vcrt_tables_t *t,
+                                  const vcrt_place_t *place,
+                                  vcrt_place_algo_t *out);
 
 /*
  * The global stage (spec Appendix B.5).  It stacks the per-place residue
@@ -114,7 +115,8 @@ typedef struct {
  * argument, a size overflow, a per-place failure, or an interpolation
  * matrix of deficient rank (none of which occur for the shipped sets).
  */
-int vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
-                        vcrt_assembled_t *out);
+int voleith_vcrt_assemble_build(const vcrt_tables_t *t,
+                                const vcrt_portfolio_t *pf,
+                                vcrt_assembled_t *out);
 
 #endif /* VOLEITH_CRT_ASSEMBLE_H */

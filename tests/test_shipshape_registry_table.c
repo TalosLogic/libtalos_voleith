@@ -2,11 +2,12 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_shipshape_registry_table.c - crypto-v1 registry freeze table tests
- * (the implementation plan W2.1).
+ * test_shipshape_registry_table.c - registry freeze table tests (format
+ * major 2, stdlib crypto-v1).
  *
  * Tests:
- *   1: table compiles, links, and has the expected entry count (29)
+ *   1: table compiles, links, and has the expected entry counts (23
+ *      standalone, of which 4 declare a selector; 6 hash-parametric)
  *   2: every entry is well-formed (FQN, kind, signature, bodies)
  *   3: FQNs are unique
  *   4: frozen table agrees with the live descriptors (FQN, kind,
@@ -37,7 +38,10 @@ check(const char *name, int cond)
     }
 }
 
-#define EXPECTED_ENTRIES 29 /* 13 v1/v2 + 10 crypto-v3 norm + 6 crypto-v4 d7 */
+/* 3 helper gadgets + 8 norm + 8 d7 + 4 with a selector (the KDF; norm and
+ * d7). */
+#define EXPECTED_ENTRIES 23
+#define EXPECTED_HASH_ENTRIES 6 /* hash-parametric */
 #define EXPECTED_MAX_VECTOR_LEN (1u << 20)
 
 /* ================================================================
@@ -46,8 +50,13 @@ check(const char *name, int cond)
 static void
 test_count_matches(void)
 {
-    check("registry count == 29",
+    check("registry count == 23",
           voleith_shipshape_registry_count == EXPECTED_ENTRIES);
+    check("hash-parametric count == 6",
+          voleith_shipshape_reg_hash_count == EXPECTED_HASH_ENTRIES);
+    check("hash descriptor count == hash-parametric count",
+          voleith_shipshape_reg_hash_descriptor_count() ==
+              voleith_shipshape_reg_hash_count);
     check("descriptor count == registry count",
           voleith_shipshape_registry_descriptor_count() ==
               voleith_shipshape_registry_count);
@@ -74,7 +83,25 @@ test_entries_well_formed(void)
             printf("  entry %zu: no bodies\n", i);
             all_ok = 0;
         }
-        if (e->kind == VOLEITH_SHIPSHAPE_REG_FIXED) {
+        if (e->n_sels > 0) {
+            /* An entry with selectors: a declaration with min <= max for
+             * each, and a value row per body.  Its grid has a point per
+             * selector value, and its length bound is its own. */
+            if (e->n_sels > VOLEITH_SHIPSHAPE_REG_MAX_SELS ||
+                e->sel_values == NULL || e->param_min > e->param_max) {
+                printf("  entry %zu: malformed selector entry\n", i);
+                all_ok = 0;
+            }
+            for (size_t k = 0;
+                 k < e->n_sels && k < VOLEITH_SHIPSHAPE_REG_MAX_SELS; k++)
+                if (e->sels[k].min > e->sels[k].max) {
+                    printf("  entry %zu: selector %zu range\n", i, k);
+                    all_ok = 0;
+                }
+        } else if (e->sel_values != NULL) {
+            printf("  entry %zu: selector values without selectors\n", i);
+            all_ok = 0;
+        } else if (e->kind == VOLEITH_SHIPSHAPE_REG_FIXED) {
             if (e->n_bodies != 1 || e->bodies[0].param != 0 ||
                 e->param_min != 0 || e->param_max != 0) {
                 printf("  entry %zu: malformed FIXED entry\n", i);
@@ -135,6 +162,25 @@ test_table_matches_descriptors(void)
             ok = 0;
         }
 
+        /* Selector declarations: frozen row == live descriptor. */
+        {
+            voleith_ss_sel_decl_t ls[VOLEITH_SHIPSHAPE_REG_MAX_SELS];
+            size_t ln = voleith_shipshape_registry_selectors(i, ls);
+
+            if (ln != e->n_sels || ln > VOLEITH_SHIPSHAPE_REG_MAX_SELS) {
+                printf("  entry %zu: selector count mismatch\n", i);
+                ok = 0;
+            } else {
+                for (size_t k = 0; k < ln; k++)
+                    if (ls[k].kind != e->sels[k].kind ||
+                        ls[k].min != e->sels[k].min ||
+                        ls[k].max != e->sels[k].max) {
+                        printf("  entry %zu: selector %zu mismatch\n", i, k);
+                        ok = 0;
+                    }
+            }
+        }
+
         uint32_t grid[64];
         size_t glen = voleith_shipshape_registry_grid(i, grid, 64);
         if (glen != e->n_bodies) {
@@ -142,11 +188,35 @@ test_table_matches_descriptors(void)
                    e->n_bodies);
             ok = 0;
         } else {
-            for (size_t g = 0; g < glen; g++)
+            for (size_t g = 0; g < glen; g++) {
+                const voleith_ss_sel_value_t *lv =
+                    voleith_shipshape_registry_grid_sel(i, g);
+
                 if (grid[g] != e->bodies[g].param) {
                     printf("  entry %zu: grid[%zu] param mismatch\n", i, g);
                     ok = 0;
                 }
+                /* Selector values of the row: frozen == live. */
+                if ((lv == NULL) != (e->n_sels == 0) ||
+                    (lv != NULL && e->sel_values == NULL)) {
+                    printf("  entry %zu: grid[%zu] selector row\n", i, g);
+                    ok = 0;
+                    continue;
+                }
+                for (size_t k = 0; lv != NULL && k < e->n_sels; k++) {
+                    const voleith_ss_sel_value_t *fv =
+                        &e->sel_values[g * e->n_sels + k];
+
+                    if (fv->kind != lv[k].kind || fv->value != lv[k].value ||
+                        (fv->kind == VOLEITH_SS_SEL_BYTES && fv->value > 0 &&
+                         (fv->bytes == NULL || lv[k].bytes == NULL ||
+                          memcmp(fv->bytes, lv[k].bytes, fv->value) != 0))) {
+                        printf("  entry %zu: grid[%zu] selector %zu value\n", i,
+                               g, k);
+                        ok = 0;
+                    }
+                }
+            }
         }
     }
     check("frozen table matches live descriptors", ok);
@@ -166,7 +236,14 @@ test_rederivation(void)
         const voleith_shipshape_reg_entry_t *e = &voleith_shipshape_registry[i];
         for (size_t g = 0; g < e->n_bodies; g++) {
             uint8_t got[VOLEITH_SHIPSHAPE_REGISTRY_BODY_HASH_BYTES];
-            if (voleith_shipshape_registry_body_hash(i, e->bodies[g].param,
+            /* The row's selector values come from the frozen table, so
+             * this re-derives the hash at what the row says it holds. */
+            const voleith_ss_sel_value_t *sv =
+                (e->n_sels > 0 && e->sel_values != NULL)
+                    ? &e->sel_values[g * e->n_sels]
+                    : NULL;
+
+            if (voleith_shipshape_registry_body_hash(i, e->bodies[g].param, sv,
                                                      got) != 0) {
                 printf("  entry %zu param %u: build failed\n", i,
                        e->bodies[g].param);
@@ -238,22 +315,65 @@ test_grid_coverage(void)
     static const uint32_t g512_pts[] = {0, 119, 120, 247, 248};
     int ok = 1;
 
-    require_points("stdlib/crypto/cmac/aes_128", cmac_pts, 5, &ok);
-    require_points("stdlib/crypto/cmac/aes_256", cmac_pts, 5, &ok);
-    require_points("stdlib/crypto/grostl/hash_256", g256_pts, 5, &ok);
-    require_points("stdlib/crypto/grostl/hash_256_t27", g256_pts, 5, &ok);
-    require_points("stdlib/crypto/grostl/hash_512", g512_pts, 5, &ok);
-    require_points("stdlib/crypto/grostl/hash_512_t59", g512_pts, 5, &ok);
-
-    /* crypto-v3 norm twins share the same parametric grids. */
     require_points("stdlib/crypto/cmac/aes_128_norm", cmac_pts, 5, &ok);
     require_points("stdlib/crypto/cmac/aes_256_norm", cmac_pts, 5, &ok);
     require_points("stdlib/crypto/grostl/hash_256_norm", g256_pts, 5, &ok);
-    require_points("stdlib/crypto/grostl/hash_256_t27_norm", g256_pts, 5, &ok);
     require_points("stdlib/crypto/grostl/hash_512_norm", g512_pts, 5, &ok);
-    require_points("stdlib/crypto/grostl/hash_512_t59_norm", g512_pts, 5, &ok);
+    /* The d7 entries share the same parametric grids. */
+    require_points("stdlib/crypto/cmac/aes_128_d7", cmac_pts, 5, &ok);
+    require_points("stdlib/crypto/cmac/aes_256_d7", cmac_pts, 5, &ok);
+    require_points("stdlib/crypto/grostl/hash_256_d7", g256_pts, 5, &ok);
+    require_points("stdlib/crypto/grostl/hash_512_d7", g512_pts, 5, &ok);
 
     check("parametric grids cover STDLIB §3.4 required points", ok);
+}
+
+/* ================================================================
+ * Test 7: the removed names of format major 1 are not in the table, every
+ * entry is in crypto-v1, and each frozen leaf rule is the live one
+ * ================================================================ */
+
+static void
+test_removed_names(void)
+{
+    static const char *const removed[] = {
+        "stdlib/crypto/aes/encrypt_rounds_128",
+        "stdlib/crypto/aes/encrypt_128",
+        "stdlib/crypto/aes/encrypt_rounds_256",
+        "stdlib/crypto/aes/encrypt_256",
+        "stdlib/crypto/cmac/aes_128",
+        "stdlib/crypto/cmac/aes_256",
+        "stdlib/crypto/grostl/hash_256",
+        "stdlib/crypto/grostl/hash_512",
+        "stdlib/crypto/grostl/hash_256_t27",
+        "stdlib/crypto/grostl/hash_512_t59",
+        "stdlib/crypto/grostl/hash_256_t27_norm",
+        "stdlib/crypto/grostl/hash_512_t59_norm",
+    };
+    int ok = 1;
+
+    for (size_t i = 0; i < sizeof(removed) / sizeof(removed[0]); i++)
+        if (find_entry(removed[i]) != NULL) {
+            printf("  removed entry still present: %s\n", removed[i]);
+            ok = 0;
+        }
+    check("the twelve removed entries are absent", ok);
+
+    ok = 1;
+    for (size_t i = 0; i < voleith_shipshape_registry_count; i++)
+        if (voleith_shipshape_registry[i].introduced_version != 1)
+            ok = 0;
+    for (size_t i = 0; i < voleith_shipshape_reg_hash_count; i++)
+        if (voleith_shipshape_reg_hash[i].introduced_version != 1)
+            ok = 0;
+    check("every entry is in crypto-v1", ok);
+
+    ok = 1;
+    for (size_t i = 0; i < voleith_shipshape_reg_hash_count; i++)
+        if (voleith_shipshape_reg_hash[i].leaf_rule !=
+            voleith_shipshape_reg_hash_leaf_rule(i))
+            ok = 0;
+    check("frozen leaf rules match the live descriptors", ok);
 }
 
 /* ================================================================
@@ -262,7 +382,7 @@ test_grid_coverage(void)
 int
 main(void)
 {
-    printf("test_shipshape_registry_table: crypto-v1 registry freeze table\n");
+    printf("test_shipshape_registry_table: registry freeze table\n");
 
     test_count_matches();
     test_entries_well_formed();
@@ -270,6 +390,7 @@ main(void)
     test_table_matches_descriptors();
     test_rederivation();
     test_grid_coverage();
+    test_removed_names();
 
     printf("  %d / %d passed\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;

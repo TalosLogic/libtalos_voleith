@@ -6,6 +6,14 @@ FAEST norm S-box saves on proof size. The harness is
 `examples/example_bench_release.c`; the result tables below are filled by
 running it (numbers are host-specific, so each host gets its own block).
 
+**Record of 1.12.0; not reproducible from a 2.0.0 tree.** The four circuits
+measured here are the 1.x S-box circuits ("frozen" below: one inverse byte per
+S-box), which 2.0.0 removed. `examples/example_bench_release.c` of 2.0.0
+measures the norm and degree-7 forms instead and no longer builds in a v1.11.0
+tree, so the recipe below works only with the harness of the v1.12.0 tag
+(`git show v1.12.0:examples/example_bench_release.c`). The numbers stand as
+measured for 1.12.0.
+
 ## What is measured
 
 Four frozen (non-norm) proofs, chosen to span the range of real workloads:

@@ -17,7 +17,9 @@
 
 #include "rs_chunk_cert_circuit.h"
 
+#include "ct_mask.h"
 #include "merkle_vt_gf8_circuit.h"
+#include "stack_scrub.h"
 #include "util.h"
 
 #include <stdlib.h>
@@ -25,6 +27,7 @@
 
 int
 voleith_rs_chunk_cert_build_circuit(voleith_gf8_circuit_t *c,
+                                    const voleith_params_t *params,
                                     voleith_rs_cr_profile_t cr,
                                     const voleith_node_hash_vt *node_vt,
                                     size_t n_chunks, size_t index,
@@ -33,22 +36,22 @@ voleith_rs_chunk_cert_build_circuit(voleith_gf8_circuit_t *c,
     const voleith_node_hash_vt *vt;
     voleith_rs_chunk_cert_layout_t layout;
     uint8_t dirs[VOLEITH_RS_TREE_MAX_DEPTH];
-    gf8_wire_id *fwk_wires = NULL;
-    gf8_wire_id *sibling_wires = NULL;
-    gf8_wire_id *root_inst_wires = NULL;
-    gf8_wire_id *digest_inst_wires = NULL;
-    gf8_wire_id *leaf_data = NULL;
-    gf8_wire_id computed_root[MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id *fwk_wires = NULL;
+    voleith_gf8_wire_id *sibling_wires = NULL;
+    voleith_gf8_wire_id *root_inst_wires = NULL;
+    voleith_gf8_wire_id *digest_inst_wires = NULL;
+    voleith_gf8_wire_id *leaf_data = NULL;
+    voleith_gf8_wire_id computed_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     size_t W, fwkb, digb, depth, index_bytes, leaf_data_bytes;
     size_t leaf_invin_bytes, inode_invin_bytes;
     size_t first_wit, inst_first_wit, leaf_invin_first_wit;
     int rc = -1;
     size_t i;
 
-    if (c == NULL || layout_out == NULL)
+    if (c == NULL || params == NULL || layout_out == NULL)
         return -1;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, params);
     if (vt == NULL)
         return -1;
     if (n_chunks == 0 || n_chunks > VOLEITH_RS_TREE_MAX_CAPACITY)
@@ -57,7 +60,7 @@ voleith_rs_chunk_cert_build_circuit(voleith_gf8_circuit_t *c,
         return -1;
 
     W = vt->node_bytes;
-    if (W > MERKLE_VT_MAX_NODE_BYTES)
+    if (W > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
     fwkb = voleith_rs_fwk_bytes(cr);
     digb = voleith_rs_cr_digest_bytes(cr);
@@ -118,14 +121,21 @@ voleith_rs_chunk_cert_build_circuit(voleith_gf8_circuit_t *c,
      * Adds the leaf-hash inv_in then the per-level inode inv_in witness  *
      * wires internally, leaf-to-root.                                    */
     leaf_invin_first_wit = voleith_gf8_circuit_witness_count(c);
-    if (merkle_vt_gf8_path_circuit(c, vt, leaf_data, leaf_data_bytes,
-                                   sibling_wires, dirs, depth,
-                                   computed_root) != 0)
+    if (voleith_merkle_vt_gf8_path_circuit(c, vt, leaf_data, leaf_data_bytes,
+                                           sibling_wires, dirs, depth,
+                                           computed_root) != 0)
         goto out;
 
     /* ---- 7. bind computed root to merkle_root instance -------------- */
     for (i = 0; i < W; i++)
         voleith_gf8_assert_equal(c, computed_root[i], root_inst_wires[i]);
+
+    /* A gadget whose allocation failed leaves the circuit short and not ok.
+     * The totals below are read from the wire counts, so a layout built from
+     * such a circuit is smaller than what the witness packer writes.  Refuse
+     * it here, as the GF(2) builders do. */
+    if (!voleith_gf8_circuit_ok(c))
+        goto out;
 
     /* ---- 8. layout (offsets relative to this invocation's first wire) */
     memset(&layout, 0, sizeof(layout));
@@ -171,7 +181,7 @@ out:
  * committed-index witness on top.
  */
 static int
-chunk_cert_pack_core(voleith_rs_cr_profile_t cr,
+chunk_cert_pack_core(const voleith_params_t *params, voleith_rs_cr_profile_t cr,
                      const voleith_node_hash_vt *node_vt, size_t n_chunks,
                      size_t index, const uint8_t *fwk,
                      const uint8_t *chunk_digest, const uint8_t *siblings,
@@ -180,17 +190,18 @@ chunk_cert_pack_core(voleith_rs_cr_profile_t cr,
 {
     const voleith_node_hash_vt *vt;
     uint8_t preimage[VOLEITH_RS_LEAF_PREIMAGE_MAX_BYTES];
-    uint8_t current[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t next[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t current[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t next[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t lr[2u * VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     size_t W, fwkb, digb, depth, index_bytes, leaf_data_bytes;
     int rc = -1;
     size_t i, k;
 
-    if (layout == NULL || fwk == NULL || chunk_digest == NULL ||
-        witness_out == NULL)
+    if (params == NULL || layout == NULL || fwk == NULL ||
+        chunk_digest == NULL || witness_out == NULL)
         return -1;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, params);
     if (vt == NULL)
         return -1;
     if (n_chunks == 0 || n_chunks > VOLEITH_RS_TREE_MAX_CAPACITY ||
@@ -227,22 +238,23 @@ chunk_cert_pack_core(voleith_rs_cr_profile_t cr,
                                witness_out + layout->leaf_invin_off) != 0)
         goto out;
 
-    /* 4. per-level inode inv_in: walk the public path from the leaf node,
-     *    matching walk_inodes_public_dir (dir = bit k of index, LSB first;
-     *    left = dir ? sibling : current). */
+    /* 4. per-level inode inv_in: walk the path from the leaf node (dir =
+     *    bit k of index, LSB first; left = dir ? sibling : current).  The
+     *    secret-index certificate comes through here too, and there the
+     *    index is the witness: the pair is ordered under a mask, with no
+     *    branch on the bit and no address chosen by it (core/ct_mask.h). */
     if (vt->leaf_hash(preimage, leaf_data_bytes, current) != 0)
         goto out;
     for (k = 0; k < depth; k++) {
         const uint8_t *sib = siblings + k * W;
-        uint8_t dir = (uint8_t)((index >> k) & 1u);
-        const uint8_t *L = dir ? sib : current;
-        const uint8_t *R = dir ? current : sib;
         uint8_t *invin = witness_out + layout->path_invin_off +
                          k * layout->path_invin_per_level;
 
-        if (vt->inode_build_witness(L, R, invin) != 0)
+        voleith_ct_order_pair(lr, current, sib, W,
+                              (unsigned int)((index >> k) & 1u));
+        if (vt->inode_build_witness(lr, lr + W, invin) != 0)
             goto out;
-        if (vt->inode_hash(L, R, next) != 0)
+        if (vt->inode_hash(lr, lr + W, next) != 0)
             goto out;
         memcpy(current, next, W);
     }
@@ -253,18 +265,38 @@ out:
     voleith_secure_zero(preimage, sizeof(preimage));
     voleith_secure_zero(current, sizeof(current));
     voleith_secure_zero(next, sizeof(next));
+    voleith_secure_zero(lr, sizeof(lr));
     return rc;
 }
 
-int
-voleith_rs_chunk_cert_build_witness(
-    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
-    size_t n_chunks, size_t index, const uint8_t *fwk,
-    const uint8_t *chunk_digest, const uint8_t *siblings,
+VOLEITH_SECRET_BODY static int
+voleith_rs_chunk_cert_build_witness_body(
+    const voleith_params_t *params, voleith_rs_cr_profile_t cr,
+    const voleith_node_hash_vt *node_vt, size_t n_chunks, size_t index,
+    const uint8_t *fwk, const uint8_t *chunk_digest, const uint8_t *siblings,
     const voleith_rs_chunk_cert_layout_t *layout, uint8_t *witness_out)
 {
-    return chunk_cert_pack_core(cr, node_vt, n_chunks, index, fwk, chunk_digest,
-                                siblings, layout, witness_out);
+    voleith_builder_enter();
+    return chunk_cert_pack_core(params, cr, node_vt, n_chunks, index, fwk,
+                                chunk_digest, siblings, layout, witness_out);
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_chunk_cert_build_witness(
+    const voleith_params_t *params, voleith_rs_cr_profile_t cr,
+    const voleith_node_hash_vt *node_vt, size_t n_chunks, size_t index,
+    const uint8_t *fwk, const uint8_t *chunk_digest, const uint8_t *siblings,
+    const voleith_rs_chunk_cert_layout_t *layout, uint8_t *witness_out)
+{
+    int rc;
+
+    rc = voleith_rs_chunk_cert_build_witness_body(
+        params, cr, node_vt, n_chunks, index, fwk, chunk_digest, siblings,
+        layout, witness_out);
+    voleith_builder_leave();
+    return rc;
 }
 
 /* ========================================================================
@@ -273,37 +305,37 @@ voleith_rs_chunk_cert_build_witness(
 
 int
 voleith_rs_chunk_cert_build_circuit_secret_dir(
-    voleith_gf8_circuit_t *c, voleith_rs_cr_profile_t cr,
-    const voleith_node_hash_vt *node_vt, size_t n_chunks,
-    voleith_rs_chunk_cert_layout_t *layout_out)
+    voleith_gf8_circuit_t *c, const voleith_params_t *params,
+    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
+    size_t n_chunks, voleith_rs_chunk_cert_layout_t *layout_out)
 {
     const voleith_node_hash_vt *vt;
     voleith_rs_chunk_cert_layout_t layout;
-    gf8_wire_id *fwk_wires = NULL;
-    gf8_wire_id *dir_wires = NULL;
-    gf8_wire_id *index_wires = NULL;
-    gf8_wire_id *sibling_wires = NULL;
-    gf8_wire_id *root_inst_wires = NULL;
-    gf8_wire_id *digest_inst_wires = NULL;
-    gf8_wire_id *leaf_data = NULL;
-    gf8_wire_id computed_root[MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id *fwk_wires = NULL;
+    voleith_gf8_wire_id *dir_wires = NULL;
+    voleith_gf8_wire_id *index_wires = NULL;
+    voleith_gf8_wire_id *sibling_wires = NULL;
+    voleith_gf8_wire_id *root_inst_wires = NULL;
+    voleith_gf8_wire_id *digest_inst_wires = NULL;
+    voleith_gf8_wire_id *leaf_data = NULL;
+    voleith_gf8_wire_id computed_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     size_t W, fwkb, digb, depth, index_bytes, index_bits, leaf_data_bytes;
     size_t leaf_invin_bytes, inode_invin_bytes;
     size_t first_wit, inst_first_wit, leaf_invin_first_wit;
     int rc = -1;
     size_t i, k;
 
-    if (c == NULL || layout_out == NULL)
+    if (c == NULL || params == NULL || layout_out == NULL)
         return -1;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, params);
     if (vt == NULL)
         return -1;
     if (n_chunks == 0 || n_chunks > VOLEITH_RS_TREE_MAX_CAPACITY)
         return -1;
 
     W = vt->node_bytes;
-    if (W > MERKLE_VT_MAX_NODE_BYTES)
+    if (W > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
     fwkb = voleith_rs_fwk_bytes(cr);
     digb = voleith_rs_cr_digest_bytes(cr);
@@ -378,7 +410,7 @@ voleith_rs_chunk_cert_build_circuit_secret_dir(
      * linear-map extraction; the equality / zero checks add no mul slot.   */
     for (k = 0; k < index_bits; k++) {
         uint8_t M[8] = {0};
-        gf8_wire_id bit_wire;
+        voleith_gf8_wire_id bit_wire;
 
         M[0] = (uint8_t)(1u << (k % 8u));
         bit_wire = voleith_gf8_add_linear_map(c, index_wires[k / 8u], M);
@@ -393,14 +425,21 @@ voleith_rs_chunk_cert_build_circuit_secret_dir(
      * dir) booleanity check (enforced inside the generic body).  Adds the  *
      * leaf-hash inv_in then per-level inode inv_in witness, leaf-to-root.  */
     leaf_invin_first_wit = voleith_gf8_circuit_witness_count(c);
-    if (merkle_vt_gf8_path_circuit_secret_dir(c, vt, leaf_data, leaf_data_bytes,
-                                              sibling_wires, dir_wires, depth,
-                                              computed_root) != 0)
+    if (voleith_merkle_vt_gf8_path_circuit_secret_dir(
+            c, vt, leaf_data, leaf_data_bytes, sibling_wires, dir_wires, depth,
+            computed_root) != 0)
         goto out;
 
     /* ---- 10. bind computed root to merkle_root instance ------------- */
     for (i = 0; i < W; i++)
         voleith_gf8_assert_equal(c, computed_root[i], root_inst_wires[i]);
+
+    /* A gadget whose allocation failed leaves the circuit short and not ok.
+     * The totals below are read from the wire counts, so a layout built from
+     * such a circuit is smaller than what the witness packer writes.  Refuse
+     * it here, as the GF(2) builders do. */
+    if (!voleith_gf8_circuit_ok(c))
+        goto out;
 
     /* ---- 11. layout ------------------------------------------------- */
     memset(&layout, 0, sizeof(layout));
@@ -443,13 +482,14 @@ out:
     return rc;
 }
 
-int
-voleith_rs_chunk_cert_build_witness_secret_dir(
-    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
-    size_t n_chunks, size_t index, const uint8_t *fwk,
-    const uint8_t *chunk_digest, const uint8_t *siblings,
+VOLEITH_SECRET_BODY static int
+voleith_rs_chunk_cert_build_witness_secret_dir_body(
+    const voleith_params_t *params, voleith_rs_cr_profile_t cr,
+    const voleith_node_hash_vt *node_vt, size_t n_chunks, size_t index,
+    const uint8_t *fwk, const uint8_t *chunk_digest, const uint8_t *siblings,
     const voleith_rs_chunk_cert_layout_t *layout, uint8_t *witness_out)
 {
+    voleith_builder_enter();
     size_t depth, index_bytes;
     int rc;
     size_t k;
@@ -459,8 +499,8 @@ voleith_rs_chunk_cert_build_witness_secret_dir(
 
     /* Common witness (FWK, siblings, leaf inv_in, path inv_in).  This also
      * runs the full argument / range validation. */
-    rc = chunk_cert_pack_core(cr, node_vt, n_chunks, index, fwk, chunk_digest,
-                              siblings, layout, witness_out);
+    rc = chunk_cert_pack_core(params, cr, node_vt, n_chunks, index, fwk,
+                              chunk_digest, siblings, layout, witness_out);
     if (rc != 0)
         return rc;
 
@@ -475,4 +515,22 @@ voleith_rs_chunk_cert_build_witness_secret_dir(
             (uint8_t)((index >> (8u * k)) & 0xffu);
 
     return 0;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_chunk_cert_build_witness_secret_dir(
+    const voleith_params_t *params, voleith_rs_cr_profile_t cr,
+    const voleith_node_hash_vt *node_vt, size_t n_chunks, size_t index,
+    const uint8_t *fwk, const uint8_t *chunk_digest, const uint8_t *siblings,
+    const voleith_rs_chunk_cert_layout_t *layout, uint8_t *witness_out)
+{
+    int rc;
+
+    rc = voleith_rs_chunk_cert_build_witness_secret_dir_body(
+        params, cr, node_vt, n_chunks, index, fwk, chunk_digest, siblings,
+        layout, witness_out);
+    voleith_builder_leave();
+    return rc;
 }

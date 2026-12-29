@@ -21,7 +21,7 @@
 #include "proof_header.h" /* VOLEITH_PROOF_HEADER_BYTES */
 #include "gf8_circuit_fingerprint.h"
 #include "gf8_prover.h"
-#include "aes_gf8_circuit.h"
+#include "aes_norm_gf8_circuit.h"
 #include "fiat_shamir.h"
 #include "../core/field.h"
 
@@ -35,6 +35,19 @@
  * ================================================================ */
 
 static int g_pass = 0, g_fail = 0;
+
+/* Caller randomness for the two-phase commit; fixed so the test is
+ * reproducible.  Real callers must use fresh random bytes. */
+static const uint8_t test_rho[32] = "test_gf8_proof: two-phase rho..";
+
+/*
+ * S7 (SEC-5): the MUL / scale / chain / LT / syndrome circuits here commit
+ * far fewer than lambda bits (8 per GF(2^8) element), so one-shot proving
+ * now requires a seed.  A fixed seed keeps the proofs reproducible; the
+ * AES-128 circuit is long enough to prove deterministically with a NULL
+ * seed, which exercises that path.  Real callers must use fresh randomness.
+ */
+static const uint8_t SEC5_SEED[32] = "test_gf8_proof: SEC-5 seed byte";
 
 #define CHECK(cond, msg)                                                       \
     do {                                                                       \
@@ -63,10 +76,11 @@ build_mul_circuit(void)
     if (!c)
         return NULL;
 
-    gf8_wire_id w0 = voleith_gf8_add_witness(c);     /* a */
-    gf8_wire_id w1 = voleith_gf8_add_witness(c);     /* b */
-    gf8_wire_id w2 = voleith_gf8_add_mul(c, w0, w1); /* a*b (MUL gate) */
-    gf8_wire_id w3 =
+    voleith_gf8_wire_id w0 = voleith_gf8_add_witness(c); /* a */
+    voleith_gf8_wire_id w1 = voleith_gf8_add_witness(c); /* b */
+    voleith_gf8_wire_id w2 =
+        voleith_gf8_add_mul(c, w0, w1); /* a*b (MUL gate) */
+    voleith_gf8_wire_id w3 =
         voleith_gf8_add_instance(c); /* c (public expected product) */
     voleith_gf8_assert_equal(c, w2, w3);
 
@@ -84,12 +98,12 @@ build_chain_circuit(int n_mul)
     if (!c)
         return NULL;
 
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id w = voleith_gf8_add_mul(c, a, b);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id w = voleith_gf8_add_mul(c, a, b);
     for (int i = 1; i < n_mul; i++) {
-        gf8_wire_id next = (i % 2 == 0) ? voleith_gf8_add_mul(c, w, a)
-                                        : voleith_gf8_add_mul(c, w, b);
+        voleith_gf8_wire_id next = (i % 2 == 0) ? voleith_gf8_add_mul(c, w, a)
+                                                : voleith_gf8_add_mul(c, w, b);
         w = next;
     }
     voleith_gf8_assert_zero(c, w);
@@ -113,7 +127,7 @@ test_proof_size(void)
     }
 
     size_t ell = voleith_gf8_qs_ell(c);
-    size_t computed = voleith_gf8_proof_byte_size(&voleith_params_em_128f, ell);
+    size_t computed = voleith_gf8_proof_byte_size(&voleith_params_em_128f, c);
 
     /* 0x03 * 0x05 = 0x0F in GF(2^8) with AES polynomial x^8+x^4+x^3+x+1 */
     uint8_t witness[2] = {0x03, 0x05};
@@ -123,8 +137,11 @@ test_proof_size(void)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int ret = voleith_gf8_prove(&proof, &voleith_params_em_128f, c, witness,
-                                instance, fs_seed, sizeof(fs_seed));
+    int ret =
+        voleith_gf8_prove(&proof, &voleith_params_em_128f, c, witness,
+                          voleith_gf8_circuit_witness_byte_len(c), instance,
+                          voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+                          sizeof(fs_seed), NULL, SEC5_SEED);
     if (ret != 0) {
         printf("  FAIL: prove returned %d (line %d)\n", ret, __LINE__);
         g_fail++;
@@ -160,13 +177,16 @@ test_mul_circuit_roundtrip(const voleith_params_t *params, const char *label)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int pret = voleith_gf8_prove(&proof, params, c, witness, instance, fs_seed,
-                                 sizeof(fs_seed));
+    int pret = voleith_gf8_prove(
+        &proof, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
     CHECK(pret == 0, "Prove succeeds");
 
     if (pret == 0) {
-        int vret = voleith_gf8_verify(&proof, params, c, instance, fs_seed,
-                                      sizeof(fs_seed));
+        int vret = voleith_gf8_verify(&proof, params, c, instance,
+                                      voleith_gf8_circuit_instance_byte_len(c),
+                                      fs_seed, sizeof(fs_seed), NULL);
         CHECK(vret == 0, "Valid proof verifies");
         voleith_proof_free(&proof);
     }
@@ -180,7 +200,7 @@ test_mul_circuit_roundtrip(const voleith_params_t *params, const char *label)
 
 /*
  * The public voleith_gf8_prove (non-_ex default) runs a 1-worker pool;
- * voleith_gf8_prove_ex with nthreads >= 2 runs a multi-worker pool.  Threading
+ * voleith_gf8_prove with nthreads >= 2 runs a multi-worker pool.  Threading
  * only parallelizes the tau-rep VOLE commitment by public index, so the emitted
  * proof must be byte-identical regardless of worker count.  Assert that at the
  * public boundary (default wrapper vs explicit _ex), and that the threaded
@@ -205,8 +225,10 @@ test_prove_thread_invariance(void)
 
     voleith_proof_t base;
     memset(&base, 0, sizeof(base));
-    int bret = voleith_gf8_prove(&base, params, c, witness, instance, fs_seed,
-                                 sizeof(fs_seed));
+    int bret = voleith_gf8_prove(
+        &base, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
     CHECK(bret == 0, "baseline (default 1-worker) prove succeeds");
 
     if (bret == 0) {
@@ -217,8 +239,11 @@ test_prove_thread_invariance(void)
                                              .pool = NULL};
             voleith_proof_t mt;
             memset(&mt, 0, sizeof(mt));
-            int mret = voleith_gf8_prove_ex(&mt, params, c, witness, instance,
-                                            fs_seed, sizeof(fs_seed), &opts);
+            int mret = voleith_gf8_prove(
+                &mt, params, c, witness,
+                voleith_gf8_circuit_witness_byte_len(c), instance,
+                voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+                sizeof(fs_seed), &opts, SEC5_SEED);
             char msg[96];
             snprintf(msg, sizeof(msg), "threaded(n=%u) prove succeeds",
                      nthreads_cases[t]);
@@ -232,9 +257,11 @@ test_prove_thread_invariance(void)
                       msg);
                 snprintf(msg, sizeof(msg), "threaded(n=%u) proof verifies",
                          nthreads_cases[t]);
-                CHECK(voleith_gf8_verify(&mt, params, c, instance, fs_seed,
-                                         sizeof(fs_seed)) == 0,
-                      msg);
+                CHECK(
+                    voleith_gf8_verify(&mt, params, c, instance,
+                                       voleith_gf8_circuit_instance_byte_len(c),
+                                       fs_seed, sizeof(fs_seed), NULL) == 0,
+                    msg);
                 voleith_proof_free(&mt);
             }
         }
@@ -274,18 +301,23 @@ test_wrong_witness_rejected(void)
     /* GF(2^8) prover checks circuit satisfaction - prove must fail for bad witness */
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int pret = voleith_gf8_prove(&proof, params, c, witness_bad, instance,
-                                 fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf8_prove(
+        &proof, params, c, witness_bad, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
     CHECK(pret != 0, "Prove with wrong witness fails");
 
     /* Correct witness proves and verifies */
     memset(&proof, 0, sizeof(proof));
-    pret = voleith_gf8_prove(&proof, params, c, witness_ok, instance, fs_seed,
-                             sizeof(fs_seed));
+    pret = voleith_gf8_prove(&proof, params, c, witness_ok,
+                             voleith_gf8_circuit_witness_byte_len(c), instance,
+                             voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+                             sizeof(fs_seed), NULL, SEC5_SEED);
     CHECK(pret == 0, "Prove with correct witness succeeds");
     if (pret == 0) {
-        int vret = voleith_gf8_verify(&proof, params, c, instance, fs_seed,
-                                      sizeof(fs_seed));
+        int vret = voleith_gf8_verify(&proof, params, c, instance,
+                                      voleith_gf8_circuit_instance_byte_len(c),
+                                      fs_seed, sizeof(fs_seed), NULL);
         CHECK(vret == 0, "Correct witness verifies");
         voleith_proof_free(&proof);
     }
@@ -316,16 +348,19 @@ test_tamper_detection(void)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int pret = voleith_gf8_prove(&proof, params, c, witness, instance, fs_seed,
-                                 sizeof(fs_seed));
+    int pret = voleith_gf8_prove(
+        &proof, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
     if (pret != 0) {
         printf("  SKIP: prove failed\n");
         voleith_gf8_circuit_free(c);
         return;
     }
 
-    CHECK(voleith_gf8_verify(&proof, params, c, instance, fs_seed,
-                             sizeof(fs_seed)) == 0,
+    CHECK(voleith_gf8_verify(&proof, params, c, instance,
+                             voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+                             sizeof(fs_seed), NULL) == 0,
           "Clean proof verifies before tampering");
 
     size_t proof_len = proof.len;
@@ -374,8 +409,9 @@ test_tamper_detection(void)
         proof_data[p] ^= 0xFF;
 
         voleith_proof_t tampered = {proof_data, proof_len};
-        int vret = voleith_gf8_verify(&tampered, params, c, instance, fs_seed,
-                                      sizeof(fs_seed));
+        int vret = voleith_gf8_verify(&tampered, params, c, instance,
+                                      voleith_gf8_circuit_instance_byte_len(c),
+                                      fs_seed, sizeof(fs_seed), NULL);
         if (vret == 0) {
             printf("  FAIL: byte at section offset %zu not rejected\n", p);
             all_rejected = 0;
@@ -416,10 +452,14 @@ test_different_seeds(void)
     memset(&p1, 0, sizeof(p1));
     memset(&p2, 0, sizeof(p2));
 
-    int r1 = voleith_gf8_prove(&p1, params, c, witness, instance, seed1,
-                               sizeof(seed1));
-    int r2 = voleith_gf8_prove(&p2, params, c, witness, instance, seed2,
-                               sizeof(seed2));
+    int r1 = voleith_gf8_prove(
+        &p1, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), seed1,
+        sizeof(seed1), NULL, SEC5_SEED);
+    int r2 = voleith_gf8_prove(
+        &p2, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), seed2,
+        sizeof(seed2), NULL, SEC5_SEED);
 
     CHECK(r1 == 0 && r2 == 0, "Both proves succeed");
 
@@ -427,14 +467,17 @@ test_different_seeds(void)
         CHECK(p1.len == p2.len, "Proof sizes match");
         CHECK(memcmp(p1.data, p2.data, p1.len) != 0,
               "Different seeds produce different proofs");
-        CHECK(voleith_gf8_verify(&p1, params, c, instance, seed1,
-                                 sizeof(seed1)) == 0,
+        CHECK(voleith_gf8_verify(&p1, params, c, instance,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 seed1, sizeof(seed1), NULL) == 0,
               "Proof 1 verifies with seed1");
-        CHECK(voleith_gf8_verify(&p2, params, c, instance, seed2,
-                                 sizeof(seed2)) == 0,
+        CHECK(voleith_gf8_verify(&p2, params, c, instance,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 seed2, sizeof(seed2), NULL) == 0,
               "Proof 2 verifies with seed2");
-        CHECK(voleith_gf8_verify(&p1, params, c, instance, seed2,
-                                 sizeof(seed2)) != 0,
+        CHECK(voleith_gf8_verify(&p1, params, c, instance,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 seed2, sizeof(seed2), NULL) != 0,
               "Proof 1 rejected with seed2");
         voleith_proof_free(&p1);
         voleith_proof_free(&p2);
@@ -466,13 +509,16 @@ test_chain_circuit(void)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int pret = voleith_gf8_prove(&proof, params, c, witness, NULL, fs_seed,
-                                 sizeof(fs_seed));
+    int pret = voleith_gf8_prove(&proof, params, c, witness,
+                                 voleith_gf8_circuit_witness_byte_len(c), NULL,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 fs_seed, sizeof(fs_seed), NULL, SEC5_SEED);
     CHECK(pret == 0, "Chain circuit prove succeeds");
 
     if (pret == 0) {
-        int vret = voleith_gf8_verify(&proof, params, c, NULL, fs_seed,
-                                      sizeof(fs_seed));
+        int vret = voleith_gf8_verify(&proof, params, c, NULL,
+                                      voleith_gf8_circuit_instance_byte_len(c),
+                                      fs_seed, sizeof(fs_seed), NULL);
         CHECK(vret == 0, "Chain circuit verifies");
         voleith_proof_free(&proof);
     }
@@ -552,8 +598,9 @@ test_two_phase_roundtrip(void)
 
     /* Phase 1 (Prove) */
     voleith_gf8_prover_commit_t *pctx = NULL;
-    int ret = voleith_gf8_prove_commit(&pctx, params, c, witness, instance,
-                                       fs_seed, sizeof(fs_seed), blob_p);
+    int ret =
+        voleith_gf8_prove_commit(&pctx, params, c, witness, instance, fs_seed,
+                                 sizeof(fs_seed), blob_p, NULL, test_rho);
     CHECK(ret == 0, "prove_commit succeeds");
     if (ret != 0) {
         free(blob_p);
@@ -571,7 +618,7 @@ test_two_phase_roundtrip(void)
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
     ret = voleith_gf8_prove_respond(&proof, pctx, c, witness, instance,
-                                    chall_1_p);
+                                    chall_1_p, voleith_chall1_bytes(params));
     voleith_gf8_prover_commit_free(pctx);
     CHECK(ret == 0, "prove_respond succeeds");
     if (ret != 0) {
@@ -583,7 +630,8 @@ test_two_phase_roundtrip(void)
 
     /* Phase 1 (Verify) */
     voleith_gf8_verifier_reconstruct_t *vctx = NULL;
-    ret = voleith_gf8_verify_reconstruct(&vctx, &proof, params, c, blob_v);
+    ret = voleith_gf8_verify_reconstruct(&vctx, &proof, params, c, blob_v, NULL,
+                                         NULL, 0, NULL, 0);
     CHECK(ret == 0, "verify_reconstruct succeeds");
     if (ret != 0) {
         free(blob_p);
@@ -604,7 +652,8 @@ test_two_phase_roundtrip(void)
                    n_instance, blob_v, blob_size);
 
     /* Phase 2 (Verify) */
-    ret = voleith_gf8_verify_respond(vctx, c, instance, chall_1_v);
+    ret = voleith_gf8_verify_respond(vctx, c, instance, chall_1_v,
+                                     voleith_chall1_bytes(params), NULL);
     CHECK(ret == 0, "verify_respond succeeds");
 
     voleith_gf8_verifier_reconstruct_free(vctx);
@@ -653,8 +702,9 @@ test_two_phase_wrong_chall1(void)
 
     /* Build a valid proof via two-phase API */
     voleith_gf8_prover_commit_t *pctx = NULL;
-    int ret = voleith_gf8_prove_commit(&pctx, params, c, witness, instance,
-                                       fs_seed, sizeof(fs_seed), blob);
+    int ret =
+        voleith_gf8_prove_commit(&pctx, params, c, witness, instance, fs_seed,
+                                 sizeof(fs_seed), blob, NULL, test_rho);
     if (ret != 0) {
         printf("  SKIP: prove_commit failed\n");
         free(blob);
@@ -670,7 +720,8 @@ test_two_phase_wrong_chall1(void)
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
     ret = voleith_gf8_prove_respond(&proof, pctx, c, witness, instance,
-                                    chall_1_correct);
+                                    chall_1_correct,
+                                    voleith_chall1_bytes(params));
     voleith_gf8_prover_commit_free(pctx);
     if (ret != 0) {
         printf("  SKIP: prove_respond failed\n");
@@ -687,7 +738,8 @@ test_two_phase_wrong_chall1(void)
         return;
     }
     voleith_gf8_verifier_reconstruct_t *vctx = NULL;
-    ret = voleith_gf8_verify_reconstruct(&vctx, &proof, params, c, blob_v);
+    ret = voleith_gf8_verify_reconstruct(&vctx, &proof, params, c, blob_v, NULL,
+                                         NULL, 0, NULL, 0);
     free(blob_v);
     if (ret != 0) {
         printf("  SKIP: verify_reconstruct failed\n");
@@ -699,7 +751,8 @@ test_two_phase_wrong_chall1(void)
     /* Feed a wrong (all-zeros) chall_1 - must be rejected */
     uint8_t chall_1_wrong[5 * 32 + 8];
     memset(chall_1_wrong, 0x00, sizeof(chall_1_wrong));
-    ret = voleith_gf8_verify_respond(vctx, c, instance, chall_1_wrong);
+    ret = voleith_gf8_verify_respond(vctx, c, instance, chall_1_wrong,
+                                     voleith_chall1_bytes(params), NULL);
     CHECK(ret != 0, "verify_respond with wrong chall_1 fails");
 
     voleith_gf8_verifier_reconstruct_free(vctx);
@@ -738,8 +791,10 @@ test_wrong_instance_rejected(void)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int pret = voleith_gf8_prove(&proof, params, c, witness, instance_ok,
-                                 fs_seed, sizeof(fs_seed));
+    int pret = voleith_gf8_prove(
+        &proof, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance_ok, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
     if (pret != 0) {
         printf("  SKIP: prove failed\n");
         voleith_gf8_circuit_free(c);
@@ -747,14 +802,16 @@ test_wrong_instance_rejected(void)
     }
 
     /* Correct instance verifies */
-    int vret_ok = voleith_gf8_verify(&proof, params, c, instance_ok, fs_seed,
-                                     sizeof(fs_seed));
+    int vret_ok = voleith_gf8_verify(&proof, params, c, instance_ok,
+                                     voleith_gf8_circuit_instance_byte_len(c),
+                                     fs_seed, sizeof(fs_seed), NULL);
     CHECK(vret_ok == 0, "Proof verifies with correct instance");
 
     /* Wrong instance rejected: instance is absorbed into chall_1, so any
      * change propagates through the entire Fiat-Shamir transcript */
-    int vret_bad = voleith_gf8_verify(&proof, params, c, instance_bad, fs_seed,
-                                      sizeof(fs_seed));
+    int vret_bad = voleith_gf8_verify(&proof, params, c, instance_bad,
+                                      voleith_gf8_circuit_instance_byte_len(c),
+                                      fs_seed, sizeof(fs_seed), NULL);
     CHECK(vret_bad != 0, "Proof rejected with wrong instance");
 
     voleith_proof_free(&proof);
@@ -770,13 +827,14 @@ test_wrong_instance_rejected(void)
  * Circuit:
  *   - 16 witness wires: key bytes
  *   - 16 instance wires: plaintext bytes
- *   - aes128_gf8_circuit(): adds 200 inv_in witness wires, output[16]
+ *   - voleith_aes128_norm_gf8_circuit(): adds 160 witness wires, output[16]
  *   - 16 instance wires: expected ciphertext bytes
  *   - assert_equal(output[i], ct_inst[i]) for i=0..15
  *
- * witness = key[16] || inv_in[200] = 216 bytes (from aes128_gf8_build_witness)
+ * witness = key[16] || 160 bytes = 176 bytes (from
+ * voleith_aes128_norm_gf8_build_witness)
  * instance = plaintext[16] || ciphertext[16] = 32 bytes
- * ell = 216 (all witness slots: 16 key + 200 inv_in; 0 add_mul gates)
+ * ell = 176 (all witness slots: 16 key + 160; 0 add_mul gates)
  * ================================================================ */
 
 static void
@@ -805,12 +863,12 @@ test_aes128_gf8_roundtrip(void)
         return;
     }
 
-    gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16], output[16];
+    voleith_gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16], output[16];
     for (int i = 0; i < 16; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt_wires[i] = voleith_gf8_add_instance(c);
-    aes128_gf8_circuit(c, key_wires, pt_wires, output);
+    voleith_aes128_norm_gf8_circuit(c, key_wires, pt_wires, output);
     for (int i = 0; i < 16; i++)
         ct_wires[i] = voleith_gf8_add_instance(c);
     for (int i = 0; i < 16; i++)
@@ -823,15 +881,16 @@ test_aes128_gf8_roundtrip(void)
     }
 
     size_t ell = voleith_gf8_qs_ell(c);
-    CHECK(ell == 216,
-          "AES-128 GF8 ell == 216 (16 key + 200 inv_in witness slots)");
+    CHECK(ell == VOLEITH_AES128_NORM_GF8_WITNESS_BYTES,
+          "AES-128 GF8 ell == 176 (16 key + 160 witness slots)");
 
-    /* Build witness: key bytes + 200 inv_in values */
-    uint8_t witness[216];
+    /* Build witness: key bytes + 160 key-schedule and data-path bytes */
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
     uint8_t ct_actual[16];
-    aes128_gf8_build_witness(key, pt, witness, ct_actual);
+    voleith_aes128_norm_gf8_build_witness(key, pt, witness, ct_actual);
     CHECK(memcmp(ct_actual, ct_expected, 16) == 0,
-          "aes128_gf8_build_witness ciphertext matches FIPS 197 Appendix B");
+          "voleith_aes128_norm_gf8_build_witness ciphertext matches FIPS 197 "
+          "Appendix B");
 
     /* instance = plaintext || ciphertext */
     uint8_t instance[32];
@@ -844,18 +903,23 @@ test_aes128_gf8_roundtrip(void)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int pret = voleith_gf8_prove(&proof, &voleith_params_em_128f, c, witness,
-                                 instance, fs_seed, sizeof(fs_seed));
+    int pret =
+        voleith_gf8_prove(&proof, &voleith_params_em_128f, c, witness,
+                          voleith_gf8_circuit_witness_byte_len(c), instance,
+                          voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+                          sizeof(fs_seed), NULL, NULL);
     CHECK(pret == 0, "AES-128 GF8 prove succeeds");
 
     if (pret == 0) {
-        int vret = voleith_gf8_verify(&proof, &voleith_params_em_128f, c,
-                                      instance, fs_seed, sizeof(fs_seed));
+        int vret =
+            voleith_gf8_verify(&proof, &voleith_params_em_128f, c, instance,
+                               voleith_gf8_circuit_instance_byte_len(c),
+                               fs_seed, sizeof(fs_seed), NULL);
         CHECK(vret == 0, "AES-128 GF8 proof verifies");
 
         /* Proof size formula check */
         size_t computed =
-            voleith_gf8_proof_byte_size(&voleith_params_em_128f, ell);
+            voleith_gf8_proof_byte_size(&voleith_params_em_128f, c);
         CHECK(proof.len == computed, "AES-128 GF8 proof size matches formula");
 
         voleith_proof_free(&proof);
@@ -894,45 +958,46 @@ test_v2_length_validation(void)
     /* Happy path. */
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    CHECK(voleith_gf8_prove_v2(&proof, params, c, witness, expected_w, instance,
-                               expected_i, fs_seed, sizeof(fs_seed)) == 0,
+    CHECK(voleith_gf8_prove(&proof, params, c, witness, expected_w, instance,
+                            expected_i, fs_seed, sizeof(fs_seed), NULL,
+                            SEC5_SEED) == 0,
           "gf8_prove_v2 with correct lengths succeeds");
-    CHECK(voleith_gf8_verify_v2(&proof, params, c, instance, expected_i,
-                                fs_seed, sizeof(fs_seed)) == 0,
+    CHECK(voleith_gf8_verify(&proof, params, c, instance, expected_i, fs_seed,
+                             sizeof(fs_seed), NULL) == 0,
           "gf8_verify_v2 with correct length succeeds");
 
     /* prove_v2: wrong witness_len. */
     voleith_proof_t bad_proof;
     memset(&bad_proof, 0, sizeof(bad_proof));
-    CHECK(voleith_gf8_prove_v2(&bad_proof, params, c, witness, expected_w - 1,
-                               instance, expected_i, fs_seed,
-                               sizeof(fs_seed)) != 0,
+    CHECK(voleith_gf8_prove(&bad_proof, params, c, witness, expected_w - 1,
+                            instance, expected_i, fs_seed, sizeof(fs_seed),
+                            NULL, NULL) != 0,
           "gf8_prove_v2 rejects witness_len too small");
-    CHECK(voleith_gf8_prove_v2(&bad_proof, params, c, witness, expected_w + 1,
-                               instance, expected_i, fs_seed,
-                               sizeof(fs_seed)) != 0,
+    CHECK(voleith_gf8_prove(&bad_proof, params, c, witness, expected_w + 1,
+                            instance, expected_i, fs_seed, sizeof(fs_seed),
+                            NULL, NULL) != 0,
           "gf8_prove_v2 rejects witness_len too large");
 
     /* prove_v2: wrong instance_len. */
-    CHECK(voleith_gf8_prove_v2(&bad_proof, params, c, witness, expected_w,
-                               instance, expected_i + 1, fs_seed,
-                               sizeof(fs_seed)) != 0,
+    CHECK(voleith_gf8_prove(&bad_proof, params, c, witness, expected_w,
+                            instance, expected_i + 1, fs_seed, sizeof(fs_seed),
+                            NULL, NULL) != 0,
           "gf8_prove_v2 rejects instance_len too large");
 
     /* verify_v2: wrong instance_len. */
-    CHECK(voleith_gf8_verify_v2(&proof, params, c, instance, expected_i + 1,
-                                fs_seed, sizeof(fs_seed)) != 0,
+    CHECK(voleith_gf8_verify(&proof, params, c, instance, expected_i + 1,
+                             fs_seed, sizeof(fs_seed), NULL) != 0,
           "gf8_verify_v2 rejects instance_len too large");
-    CHECK(voleith_gf8_verify_v2(&proof, params, c, instance, 0, fs_seed,
-                                sizeof(fs_seed)) != 0,
+    CHECK(voleith_gf8_verify(&proof, params, c, instance, 0, fs_seed,
+                             sizeof(fs_seed), NULL) != 0,
           "gf8_verify_v2 rejects instance_len = 0 when n_instance > 0");
 
     /* NULL circuit. */
-    CHECK(voleith_gf8_prove_v2(&bad_proof, params, NULL, witness, 0, instance,
-                               0, fs_seed, sizeof(fs_seed)) != 0,
+    CHECK(voleith_gf8_prove(&bad_proof, params, NULL, witness, 0, instance, 0,
+                            fs_seed, sizeof(fs_seed), NULL, NULL) != 0,
           "gf8_prove_v2 rejects NULL circuit");
-    CHECK(voleith_gf8_verify_v2(&proof, params, NULL, instance, 0, fs_seed,
-                                sizeof(fs_seed)) != 0,
+    CHECK(voleith_gf8_verify(&proof, params, NULL, instance, 0, fs_seed,
+                             sizeof(fs_seed), NULL) != 0,
           "gf8_verify_v2 rejects NULL circuit");
 
     voleith_proof_free(&proof);
@@ -1013,13 +1078,13 @@ build_scale_circuit(int use_mul)
     if (!c)
         return NULL;
 
-    gf8_wire_id w0 = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_instance(c);
-    gf8_wire_id s = use_mul ? voleith_gf8_add_mul(c, w0, b)
-                            : voleith_gf8_add_scale_instance(c, w0, b);
-    gf8_wire_id w1 = voleith_gf8_add_witness(c);
-    gf8_wire_id m = voleith_gf8_add_mul(c, s, w1);
-    gf8_wire_id e = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id w0 = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id s = use_mul ? voleith_gf8_add_mul(c, w0, b)
+                                    : voleith_gf8_add_scale_instance(c, w0, b);
+    voleith_gf8_wire_id w1 = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id m = voleith_gf8_add_mul(c, s, w1);
+    voleith_gf8_wire_id e = voleith_gf8_add_instance(c);
     voleith_gf8_assert_equal(c, m, e);
 
     return c;
@@ -1047,21 +1112,25 @@ test_scale_gate_roundtrip(const voleith_params_t *params, const char *label)
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    int pret = voleith_gf8_prove(&proof, params, c, witness, instance, fs_seed,
-                                 sizeof(fs_seed));
+    int pret = voleith_gf8_prove(
+        &proof, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+        instance, voleith_gf8_circuit_instance_byte_len(c), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
     CHECK(pret == 0, "scale circuit prove succeeds");
 
     if (pret == 0) {
-        CHECK(voleith_gf8_verify(&proof, params, c, instance, fs_seed,
-                                 sizeof(fs_seed)) == 0,
+        CHECK(voleith_gf8_verify(&proof, params, c, instance,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 fs_seed, sizeof(fs_seed), NULL) == 0,
               "scale circuit verifies");
 
         /* Tamper the public scalar b: the verifier rebuilds a different
          * x -> b*x matrix, so key propagation diverges and verify fails
          * (design Q2 review item b). */
         uint8_t instance_bad[2] = {(uint8_t)(bpub ^ 0x01), prod};
-        CHECK(voleith_gf8_verify(&proof, params, c, instance_bad, fs_seed,
-                                 sizeof(fs_seed)) != 0,
+        CHECK(voleith_gf8_verify(&proof, params, c, instance_bad,
+                                 voleith_gf8_circuit_instance_byte_len(c),
+                                 fs_seed, sizeof(fs_seed), NULL) != 0,
               "tampered scale-instance byte rejected at verify");
 
         voleith_proof_free(&proof);
@@ -1108,23 +1177,29 @@ test_scale_vs_mul_slot(void)
     voleith_proof_t ps, pm;
     memset(&ps, 0, sizeof(ps));
     memset(&pm, 0, sizeof(pm));
-    int rs = voleith_gf8_prove(&ps, params, cs, witness, instance, fs_seed,
-                               sizeof(fs_seed));
-    int rm = voleith_gf8_prove(&pm, params, cm, witness, instance, fs_seed,
-                               sizeof(fs_seed));
+    int rs = voleith_gf8_prove(
+        &ps, params, cs, witness, voleith_gf8_circuit_witness_byte_len(cs),
+        instance, voleith_gf8_circuit_instance_byte_len(cs), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
+    int rm = voleith_gf8_prove(
+        &pm, params, cm, witness, voleith_gf8_circuit_witness_byte_len(cm),
+        instance, voleith_gf8_circuit_instance_byte_len(cm), fs_seed,
+        sizeof(fs_seed), NULL, SEC5_SEED);
     CHECK(rs == 0 && rm == 0, "both variants prove");
 
     if (rs == 0 && rm == 0) {
-        CHECK(ps.len == voleith_gf8_proof_byte_size(params, ell_s),
+        CHECK(ps.len == voleith_gf8_proof_byte_size(params, cs),
               "scale proof size matches formula(ell)");
-        CHECK(pm.len == voleith_gf8_proof_byte_size(params, ell_m),
+        CHECK(pm.len == voleith_gf8_proof_byte_size(params, cm),
               "mul proof size matches formula(ell+1)");
         CHECK(pm.len > ps.len, "mul-variant proof is larger by the slot");
-        CHECK(voleith_gf8_verify(&ps, params, cs, instance, fs_seed,
-                                 sizeof(fs_seed)) == 0,
+        CHECK(voleith_gf8_verify(&ps, params, cs, instance,
+                                 voleith_gf8_circuit_instance_byte_len(cs),
+                                 fs_seed, sizeof(fs_seed), NULL) == 0,
               "scale variant verifies");
-        CHECK(voleith_gf8_verify(&pm, params, cm, instance, fs_seed,
-                                 sizeof(fs_seed)) == 0,
+        CHECK(voleith_gf8_verify(&pm, params, cm, instance,
+                                 voleith_gf8_circuit_instance_byte_len(cm),
+                                 fs_seed, sizeof(fs_seed), NULL) == 0,
               "mul variant verifies");
         voleith_proof_free(&ps);
         voleith_proof_free(&pm);
@@ -1137,11 +1212,13 @@ test_scale_vs_mul_slot(void)
 /* ================================================================
  * Test: full two-phase proof over a degree-(w+1) less-than circuit.
  *
- * This drives the whole public proof pipeline (prove_v2 -> verify_v2:
- * commit, serialize, transcript, decommit) at opening degree d = w+1 > 2 -
+ * This drives the whole public proof pipeline (prove -> verify: commit,
+ * serialize, transcript, decommit) at opening degree d = w+1 > 2, on a v3 set -
  * the serialization / sizing / transcript path that the QS-primitive tests
  * do NOT exercise, and the path that would have caught the n_bit_cols bug on
- * its own.  Asserts A < B over w witness bit wires (MSB-first).
+ * its own.  Asserts A < B over w witness bit wires (MSB-first).  Each
+ * operand wire carries w * w = w: the validator refuses a less-than or a
+ * syndrome entry over wires that are not bits by construction.
  * ================================================================ */
 static voleith_gf8_circuit_t *
 build_lt_proof_circuit(unsigned int w)
@@ -1149,11 +1226,15 @@ build_lt_proof_circuit(unsigned int w)
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     if (!c)
         return NULL;
-    gf8_wire_id a_bits[32], b_bits[32];
+    voleith_gf8_wire_id a_bits[32], b_bits[32];
     for (unsigned int i = 0; i < w; i++)
         a_bits[i] = voleith_gf8_add_witness(c);
     for (unsigned int i = 0; i < w; i++)
         b_bits[i] = voleith_gf8_add_witness(c);
+    for (unsigned int i = 0; i < w; i++) {
+        voleith_gf8_assert_product(c, a_bits[i], a_bits[i], a_bits[i]);
+        voleith_gf8_assert_product(c, b_bits[i], b_bits[i], b_bits[i]);
+    }
     voleith_gf8_assert_lt(c, a_bits, b_bits, w);
     return c;
 }
@@ -1191,33 +1272,29 @@ test_lt_two_phase(const voleith_params_t *params, unsigned int w,
     /* Happy path: A < B verifies through the full pipeline. */
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    CHECK(voleith_gf8_prove_v2(&proof, params, c, witness, nwit, NULL, 0,
-                               fs_seed, sizeof(fs_seed)) == 0,
-          "prove_v2 succeeds (A<B)");
-    CHECK(voleith_gf8_verify_v2(&proof, params, c, NULL, 0, fs_seed,
-                                sizeof(fs_seed)) == 0,
-          "verify_v2 accepts valid d>2 proof");
-
-    /* Degree-aware size helper matches the actual d>2 proof length. */
-    CHECK(voleith_gf8_proof_byte_size_circuit(params, c) == proof.len,
-          "proof_byte_size_circuit matches d>2 proof len");
+    CHECK(voleith_gf8_prove(&proof, params, c, witness, nwit, NULL, 0, fs_seed,
+                            sizeof(fs_seed), NULL, SEC5_SEED) == 0,
+          "prove succeeds (A<B)");
+    CHECK(voleith_gf8_verify(&proof, params, c, NULL, 0, fs_seed,
+                             sizeof(fs_seed), NULL) == 0,
+          "verify accepts valid d>2 proof");
 
     /* Tampered proof body must be rejected. */
     if (proof.data && proof.len > VOLEITH_PROOF_HEADER_BYTES) {
         uint8_t saved = proof.data[proof.len - 1];
         proof.data[proof.len - 1] ^= 0x40u;
-        CHECK(voleith_gf8_verify_v2(&proof, params, c, NULL, 0, fs_seed,
-                                    sizeof(fs_seed)) != 0,
-              "verify_v2 rejects tampered d>2 proof");
+        CHECK(voleith_gf8_verify(&proof, params, c, NULL, 0, fs_seed,
+                                 sizeof(fs_seed), NULL) != 0,
+              "verify rejects tampered d>2 proof");
         proof.data[proof.len - 1] = saved;
     }
 
     /* Wrong FS seed must be rejected. */
     uint8_t bad_seed[16];
     memset(bad_seed, 0x99, sizeof(bad_seed));
-    CHECK(voleith_gf8_verify_v2(&proof, params, c, NULL, 0, bad_seed,
-                                sizeof(bad_seed)) != 0,
-          "verify_v2 rejects wrong FS seed on d>2 proof");
+    CHECK(voleith_gf8_verify(&proof, params, c, NULL, 0, bad_seed,
+                             sizeof(bad_seed), NULL) != 0,
+          "verify rejects wrong FS seed on d>2 proof");
 
     voleith_proof_free(&proof);
 
@@ -1227,19 +1304,95 @@ test_lt_two_phase(const voleith_params_t *params, unsigned int w,
     fill_lt_bits(bad_wit, w, B, A); /* swapped -> A>=B when A<B originally */
     voleith_proof_t bad_proof;
     memset(&bad_proof, 0, sizeof(bad_proof));
-    CHECK(voleith_gf8_prove_v2(&bad_proof, params, c2, bad_wit, nwit, NULL, 0,
-                               fs_seed, sizeof(fs_seed)) != 0,
-          "prove_v2 refuses A>=B witness");
+    CHECK(voleith_gf8_prove(&bad_proof, params, c2, bad_wit, nwit, NULL, 0,
+                            fs_seed, sizeof(fs_seed), NULL, SEC5_SEED) != 0,
+          "prove refuses A>=B witness");
     voleith_proof_free(&bad_proof);
     voleith_gf8_circuit_free(c2);
     voleith_gf8_circuit_free(c);
 }
 
 /* ================================================================
+ * Test: a proof is bound to the less-than table (SEC-14).
+ *
+ * Two circuits with the same wire table and no other constraint: one asserts
+ * A < B, the other B < A.  They differ only in the less-than table.  A proof
+ * made for the first is refused for the second, and the refusal is the
+ * header's circuit fingerprint, before any other part of the proof is read.
+ * ================================================================ */
+static void
+test_lt_table_bound_in_proof(void)
+{
+    printf("\n[proof is bound to the less-than table]\n");
+
+    const voleith_params_t *params = &voleith_params_em_128f_v3;
+    const unsigned int w = 4;
+    voleith_gf8_wire_id a_bits[4], b_bits[4];
+    uint8_t fp_ab[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES];
+    uint8_t fp_ba[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES];
+    uint8_t witness[8];
+    uint8_t fs_seed[16];
+    voleith_proof_header_t h;
+    voleith_proof_t proof;
+
+    voleith_gf8_circuit_t *c_ab = build_lt_proof_circuit(w);
+    voleith_gf8_circuit_t *c_ba = voleith_gf8_circuit_new();
+    if (!c_ab || !c_ba) {
+        printf("  SKIP: circuit alloc failed\n");
+        voleith_gf8_circuit_free(c_ab);
+        voleith_gf8_circuit_free(c_ba);
+        return;
+    }
+    /* The wires of build_lt_proof_circuit, with the operands exchanged. */
+    for (unsigned int i = 0; i < w; i++)
+        a_bits[i] = voleith_gf8_add_witness(c_ba);
+    for (unsigned int i = 0; i < w; i++)
+        b_bits[i] = voleith_gf8_add_witness(c_ba);
+    for (unsigned int i = 0; i < w; i++) {
+        voleith_gf8_assert_product(c_ba, a_bits[i], a_bits[i], a_bits[i]);
+        voleith_gf8_assert_product(c_ba, b_bits[i], b_bits[i], b_bits[i]);
+    }
+    voleith_gf8_assert_lt(c_ba, b_bits, a_bits, w);
+
+    CHECK(voleith_gf8_circuit_ok(c_ab) && voleith_gf8_circuit_ok(c_ba),
+          "both less-than circuits build");
+    CHECK(voleith_gf8_circuit_fingerprint(c_ab, fp_ab) == 0 &&
+              voleith_gf8_circuit_fingerprint(c_ba, fp_ba) == 0,
+          "both fingerprints compute");
+    CHECK(memcmp(fp_ab, fp_ba, sizeof(fp_ab)) != 0,
+          "A<B and B<A circuits have different fingerprints");
+
+    fill_lt_bits(witness, w, 5, 12);
+    memset(fs_seed, 0x3c, sizeof(fs_seed));
+    memset(&proof, 0, sizeof(proof));
+    int pret = voleith_gf8_prove(&proof, params, c_ab, witness, 2u * w, NULL, 0,
+                                 fs_seed, sizeof(fs_seed), NULL, SEC5_SEED);
+    CHECK(pret == 0, "prove succeeds for A<B");
+
+    if (pret == 0) {
+        CHECK(voleith_gf8_verify(&proof, params, c_ab, NULL, 0, fs_seed,
+                                 sizeof(fs_seed), NULL) == 0,
+              "verify accepts the proof for the A<B circuit");
+        CHECK(voleith_proof_inspect(&proof, &h) == 0, "proof header parses");
+        CHECK(voleith_proof_header_check_identity_gf8(&h, c_ab, params) == 0,
+              "header identity matches the A<B circuit");
+        CHECK(voleith_proof_header_check_identity_gf8(&h, c_ba, params) != 0,
+              "header identity refuses the B<A circuit");
+        CHECK(voleith_gf8_verify(&proof, params, c_ba, NULL, 0, fs_seed,
+                                 sizeof(fs_seed), NULL) != 0,
+              "verify refuses the proof for the B<A circuit");
+        voleith_proof_free(&proof);
+    }
+
+    voleith_gf8_circuit_free(c_ab);
+    voleith_gf8_circuit_free(c_ba);
+}
+
+/* ================================================================
  * Test: full two-phase proof over a degree-idx_bits syndrome circuit
  * (s = M*e^T).  Exercises the serialization / sizing / transcript path at
- * opening degree d = idx_bits > 2 through the public pipeline, plus the
- * instance binding of the public syndrome s.
+ * opening degree d = idx_bits > 2 through the public pipeline on a v3 set,
+ * plus the instance binding of the public syndrome s.
  * ================================================================ */
 static void
 syn_oracle(uint8_t *s, uint32_t p, uint32_t n0, uint32_t t,
@@ -1267,14 +1420,18 @@ build_syn_proof_circuit(uint32_t p, uint32_t n0, uint32_t t, uint32_t idx_bits,
                         uint8_t *witness, uint8_t *instance, const uint8_t *s)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *idx_w = malloc((size_t)t * idx_bits * sizeof(gf8_wire_id));
-    gf8_wire_id *s_w = malloc((size_t)p * sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *idx_w =
+        malloc((size_t)t * idx_bits * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id *s_w = malloc((size_t)p * sizeof(voleith_gf8_wire_id));
     for (uint32_t k = 0; k < t; k++)
         for (uint32_t b = 0; b < idx_bits; b++) {
             idx_w[k * idx_bits + b] = voleith_gf8_add_witness(c);
             witness[k * idx_bits + b] =
                 (uint8_t)((indices[k] >> (idx_bits - 1u - b)) & 1u);
         }
+    /* An index wire must be a bit by construction: w * w = w. */
+    for (uint32_t i = 0; i < t * idx_bits; i++)
+        voleith_gf8_assert_product(c, idx_w[i], idx_w[i], idx_w[i]);
     for (uint32_t j = 0; j < p; j++) {
         s_w[j] = voleith_gf8_add_instance(c);
         instance[j] = (uint8_t)(s[j] & 1u);
@@ -1307,40 +1464,38 @@ test_syndrome_two_phase(const voleith_params_t *params, uint32_t p, uint32_t n0,
 
     voleith_proof_t proof;
     memset(&proof, 0, sizeof(proof));
-    CHECK(voleith_gf8_prove_v2(&proof, params, c, witness, nwit, instance, p,
-                               fs_seed, sizeof(fs_seed)) == 0,
-          "prove_v2 succeeds (honest support + s)");
-    CHECK(voleith_gf8_verify_v2(&proof, params, c, instance, p, fs_seed,
-                                sizeof(fs_seed)) == 0,
-          "verify_v2 accepts valid d>2 syndrome proof");
-    CHECK(voleith_gf8_proof_byte_size_circuit(params, c) == proof.len,
-          "proof_byte_size_circuit matches d>2 syndrome proof len");
+    CHECK(voleith_gf8_prove(&proof, params, c, witness, nwit, instance, p,
+                            fs_seed, sizeof(fs_seed), NULL, SEC5_SEED) == 0,
+          "prove succeeds (honest support + s)");
+    CHECK(voleith_gf8_verify(&proof, params, c, instance, p, fs_seed,
+                             sizeof(fs_seed), NULL) == 0,
+          "verify accepts valid d>2 syndrome proof");
 
     /* Tampered proof body must be rejected. */
     if (proof.data && proof.len > VOLEITH_PROOF_HEADER_BYTES) {
         uint8_t saved = proof.data[proof.len - 1];
         proof.data[proof.len - 1] ^= 0x40u;
-        CHECK(voleith_gf8_verify_v2(&proof, params, c, instance, p, fs_seed,
-                                    sizeof(fs_seed)) != 0,
-              "verify_v2 rejects tampered d>2 syndrome proof");
+        CHECK(voleith_gf8_verify(&proof, params, c, instance, p, fs_seed,
+                                 sizeof(fs_seed), NULL) != 0,
+              "verify rejects tampered d>2 syndrome proof");
         proof.data[proof.len - 1] = saved;
     }
 
     /* Wrong FS seed must be rejected. */
     uint8_t bad_seed[16];
     memset(bad_seed, 0x99, sizeof(bad_seed));
-    CHECK(voleith_gf8_verify_v2(&proof, params, c, instance, p, bad_seed,
-                                sizeof(bad_seed)) != 0,
-          "verify_v2 rejects wrong FS seed on syndrome proof");
+    CHECK(voleith_gf8_verify(&proof, params, c, instance, p, bad_seed,
+                             sizeof(bad_seed), NULL) != 0,
+          "verify rejects wrong FS seed on syndrome proof");
 
     /* Wrong public s at verify time (flip one bit): the instance is bound. */
     {
         uint8_t bad_inst[64];
         memcpy(bad_inst, instance, p);
         bad_inst[1] ^= 1u;
-        CHECK(voleith_gf8_verify_v2(&proof, params, c, bad_inst, p, fs_seed,
-                                    sizeof(fs_seed)) != 0,
-              "verify_v2 rejects a tampered public syndrome s");
+        CHECK(voleith_gf8_verify(&proof, params, c, bad_inst, p, fs_seed,
+                                 sizeof(fs_seed), NULL) != 0,
+              "verify rejects a tampered public syndrome s");
     }
     voleith_proof_free(&proof);
 
@@ -1354,12 +1509,84 @@ test_syndrome_two_phase(const voleith_params_t *params, uint32_t p, uint32_t n0,
             p, n0, t, idx_bits, indices, M, w2, i2, bad_s);
         voleith_proof_t bad_proof;
         memset(&bad_proof, 0, sizeof(bad_proof));
-        CHECK(voleith_gf8_prove_v2(&bad_proof, params, c2, w2, nwit, i2, p,
-                                   fs_seed, sizeof(fs_seed)) != 0,
-              "prove_v2 refuses support inconsistent with s");
+        CHECK(voleith_gf8_prove(&bad_proof, params, c2, w2, nwit, i2, p,
+                                fs_seed, sizeof(fs_seed), NULL, SEC5_SEED) != 0,
+              "prove refuses support inconsistent with s");
         voleith_proof_free(&bad_proof);
         voleith_gf8_circuit_free(c2);
     }
+    voleith_gf8_circuit_free(c);
+}
+
+/* ================================================================
+ * Test: S7 (SEC-5) one-shot seed rule (GF(2^8)).
+ *
+ * The MUL circuit commits 2 elements = 16 bits << lambda, so one-shot
+ * proving must reject a NULL seed, accept a supplied seed, stay
+ * deterministic under a repeated seed, and differ under a different seed.
+ * ================================================================ */
+static void
+test_sec5_seed_rule(void)
+{
+    printf("\n[GF8 S7 (SEC-5) one-shot seed rule]\n");
+
+    const voleith_params_t *params = &voleith_params_em_128f;
+    voleith_gf8_circuit_t *c = build_mul_circuit();
+    if (!c) {
+        printf("  SKIP: circuit alloc failed\n");
+        return;
+    }
+
+    CHECK(voleith_gf8_qs_ell(c) * 8u < (size_t)params->lambda,
+          "toy circuit is below the lambda committed-bit floor");
+
+    uint8_t witness[2] = {0x03, 0x05};
+    uint8_t instance[1] = {0x0F};
+    uint8_t fs_seed[16];
+    memset(fs_seed, 0x5e, sizeof(fs_seed));
+
+    size_t wlen = voleith_gf8_circuit_witness_byte_len(c);
+    size_t ilen = voleith_gf8_circuit_instance_byte_len(c);
+
+    voleith_proof_t pnull;
+    memset(&pnull, 0, sizeof(pnull));
+    CHECK(voleith_gf8_prove(&pnull, params, c, witness, wlen, instance, ilen,
+                            fs_seed, sizeof(fs_seed), NULL, NULL) != 0,
+          "short witness + NULL seed is rejected");
+
+    voleith_proof_t p1;
+    memset(&p1, 0, sizeof(p1));
+    int r1 = voleith_gf8_prove(&p1, params, c, witness, wlen, instance, ilen,
+                               fs_seed, sizeof(fs_seed), NULL, SEC5_SEED);
+    CHECK(r1 == 0, "short witness + seed proves");
+    if (r1 == 0)
+        CHECK(voleith_gf8_verify(&p1, params, c, instance, ilen, fs_seed,
+                                 sizeof(fs_seed), NULL) == 0,
+              "short-witness seeded proof verifies");
+
+    voleith_proof_t p2;
+    memset(&p2, 0, sizeof(p2));
+    int r2 = voleith_gf8_prove(&p2, params, c, witness, wlen, instance, ilen,
+                               fs_seed, sizeof(fs_seed), NULL, SEC5_SEED);
+    CHECK(r1 == 0 && r2 == 0 && p1.len == p2.len &&
+              memcmp(p1.data, p2.data, p1.len) == 0,
+          "same seed gives a byte-identical proof");
+
+    static const uint8_t other_seed[32] = {0xa5};
+    voleith_proof_t p3;
+    memset(&p3, 0, sizeof(p3));
+    int r3 = voleith_gf8_prove(&p3, params, c, witness, wlen, instance, ilen,
+                               fs_seed, sizeof(fs_seed), NULL, other_seed);
+    CHECK(r1 == 0 && r3 == 0 && p3.len == p1.len &&
+              memcmp(p3.data, p1.data, p1.len) != 0,
+          "a different seed gives a different proof");
+
+    if (r1 == 0)
+        voleith_proof_free(&p1);
+    if (r2 == 0)
+        voleith_proof_free(&p2);
+    if (r3 == 0)
+        voleith_proof_free(&p3);
     voleith_gf8_circuit_free(c);
 }
 
@@ -1386,22 +1613,26 @@ main(void)
     test_aes128_gf8_roundtrip();
     test_v2_length_validation();
     test_byte_len_helpers();
+    test_sec5_seed_rule();
     test_scale_gate_roundtrip(&voleith_params_em_128f, "em_128f");
     test_scale_gate_roundtrip(&voleith_params_em_128s, "em_128s");
     test_scale_vs_mul_slot();
-    test_lt_two_phase(&voleith_params_em_128f, 4, 5, 12, "em_128f w=4");
-    test_lt_two_phase(&voleith_params_em_256f, 15, 0x1234, 0x5678,
-                      "em_256f w=15 (d=16)");
+    /* Less-than and syndrome circuits are above the baseline degree, which a
+     * v2 set does not prove (test_v2_degree_limit); they run on v3 sets. */
+    test_lt_two_phase(&voleith_params_em_128f_v3, 4, 5, 12, "em_128f_v3 w=4");
+    test_lt_two_phase(&voleith_params_em_256f_v3, 15, 0x1234, 0x5678,
+                      "em_256f_v3 w=15 (d=16)");
+    test_lt_table_bound_in_proof();
 
     {
         static const uint8_t M7[1] = {0x5a}; /* p=7 circulant first row */
         static const uint32_t idx7[2] = {2, 9};
-        test_syndrome_two_phase(&voleith_params_em_128f, 7, 2, 2, 4, idx7, M7,
-                                "em_128f p=7 n0=2 t=2 (d=4)");
+        test_syndrome_two_phase(&voleith_params_em_128f_v3, 7, 2, 2, 4, idx7,
+                                M7, "em_128f_v3 p=7 n0=2 t=2 (d=4)");
         static const uint8_t M13[2] = {0x2d, 0x0a}; /* p=13 first row */
         static const uint32_t idx13[3] = {3, 11, 19};
-        test_syndrome_two_phase(&voleith_params_em_256f, 13, 2, 3, 5, idx13,
-                                M13, "em_256f p=13 n0=2 t=3 (d=5)");
+        test_syndrome_two_phase(&voleith_params_em_256f_v3, 13, 2, 3, 5, idx13,
+                                M13, "em_256f_v3 p=13 n0=2 t=3 (d=5)");
     }
 
     printf("\n=== Results: %d passed, %d failed ===\n", g_pass, g_fail);

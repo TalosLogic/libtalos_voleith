@@ -43,7 +43,7 @@ static voleith_circuit_t *
 build_circuit(unsigned int n_wit)
 {
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id *w;
+    voleith_wire_id *w;
     unsigned int i;
 
     if (!c)
@@ -56,7 +56,7 @@ build_circuit(unsigned int n_wit)
     for (i = 0; i < n_wit; i++)
         w[i] = voleith_circuit_add_witness(c);
     for (i = 0; i + 1u < n_wit; i += 2u) {
-        wire_id a = voleith_circuit_add_and(c, w[i], w[i + 1u]);
+        voleith_wire_id a = voleith_circuit_add_and(c, w[i], w[i + 1u]);
         voleith_circuit_assert_zero(c, a);
     }
     free(w);
@@ -81,14 +81,18 @@ run(const char *name, const voleith_params_t *v3,
     }
     memset(fs_seed, 0x5a, sizeof(fs_seed));
 
-    int pr =
-        voleith_prove(&proof, v3, c, witness, NULL, fs_seed, sizeof(fs_seed));
+    int pr = voleith_prove(&proof, v3, c, witness,
+                           voleith_circuit_witness_byte_len(c), NULL,
+                           voleith_circuit_instance_byte_len(c), fs_seed,
+                           sizeof(fs_seed), NULL, NULL);
     snprintf(msg, sizeof(msg), "%s: v3 prove ok", name);
     CHECK(pr == 0, msg);
     if (pr != 0)
         goto out;
 
-    int vr = voleith_verify(&proof, v3, c, NULL, fs_seed, sizeof(fs_seed));
+    int vr = voleith_verify(&proof, v3, c, NULL,
+                            voleith_circuit_instance_byte_len(c), fs_seed,
+                            sizeof(fs_seed), NULL);
     snprintf(msg, sizeof(msg), "%s: v3 verify ok", name);
     CHECK(vr == 0, msg);
 
@@ -98,8 +102,9 @@ run(const char *name, const voleith_params_t *v3,
         size_t step = proof.len / 24u + 1u;
         for (size_t i = 0; i < proof.len; i += step) {
             proof.data[i] ^= 0x01u;
-            if (voleith_verify(&proof, v3, c, NULL, fs_seed, sizeof(fs_seed)) ==
-                0)
+            if (voleith_verify(&proof, v3, c, NULL,
+                               voleith_circuit_instance_byte_len(c), fs_seed,
+                               sizeof(fs_seed), NULL) == 0)
                 all_rejected = 0;
             proof.data[i] ^= 0x01u;
         }
@@ -110,8 +115,9 @@ run(const char *name, const voleith_params_t *v3,
     /* Wrong vole_kind: the v2 twin must reject the v3 proof (discriminator is
      * bound into the params fingerprint in the header). */
     if (v2_twin) {
-        int wr =
-            voleith_verify(&proof, v2_twin, c, NULL, fs_seed, sizeof(fs_seed));
+        int wr = voleith_verify(&proof, v2_twin, c, NULL,
+                                voleith_circuit_instance_byte_len(c), fs_seed,
+                                sizeof(fs_seed), NULL);
         snprintf(msg, sizeof(msg), "%s: v2-twin rejects v3 proof", name);
         CHECK(wr != 0, msg);
     }
@@ -122,12 +128,15 @@ run(const char *name, const voleith_params_t *v3,
     {
         voleith_proof_t bad;
         witness[0] = 0x03u; /* w[0]=w[1]=1 -> AND = 1 -> assert_zero fails */
-        int br =
-            voleith_prove(&bad, v3, c, witness, NULL, fs_seed, sizeof(fs_seed));
+        int br = voleith_prove(&bad, v3, c, witness,
+                               voleith_circuit_witness_byte_len(c), NULL,
+                               voleith_circuit_instance_byte_len(c), fs_seed,
+                               sizeof(fs_seed), NULL, NULL);
         snprintf(msg, sizeof(msg), "%s: wrong witness rejected", name);
         if (br == 0) {
-            int bv =
-                voleith_verify(&bad, v3, c, NULL, fs_seed, sizeof(fs_seed));
+            int bv = voleith_verify(&bad, v3, c, NULL,
+                                    voleith_circuit_instance_byte_len(c),
+                                    fs_seed, sizeof(fs_seed), NULL);
             CHECK(bv != 0, msg);
             voleith_proof_free(&bad);
         } else {

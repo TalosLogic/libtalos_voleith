@@ -11,7 +11,7 @@
  *
  * Unlike the Bristol parser, a Shipshape file declares its own WITNESS /
  * INSTANCE / CONST wires by name, so no caller-supplied input-role
- * configuration is required.  The magic header (".shipshape 1" line per
+ * configuration is required.  The magic header (the ".shipshape 2" line per
  * FORMAT 3.1) is validated on every parse; the filename is never trusted.
  *
  * Parser trust boundary (ISA 1.5): a .ship file is untrusted input.  This
@@ -51,6 +51,30 @@
 
 #define VOLEITH_SHIPSHAPE_MAX_WIRES ((size_t)1 << 28)
 #define VOLEITH_SHIPSHAPE_MAX_GATES ((size_t)1 << 28)
+/*
+ * Constraint count of the lowered circuit (SPEC 3.7): one per entry of the
+ * constraint table; for an entry of a constraint side table, one per wire
+ * id it holds, and for a syndrome entry also one per byte of its matrix.
+ */
+#define VOLEITH_SHIPSHAPE_MAX_CONSTRAINTS ((size_t)1 << 28)
+/*
+ * Call sites after inlining: every call to a user subcircuit or a registry
+ * entry, a call in a body counted once per inlining of that body.  Each is
+ * one region marker.
+ */
+#define VOLEITH_SHIPSHAPE_MAX_REGIONS ((size_t)1 << 20)
+/*
+ * Wires in the arguments of one call, all arguments together.  The largest
+ * registry signature takes 2^20 + 32 (CMAC with a 256-bit key).
+ */
+#define VOLEITH_SHIPSHAPE_MAX_CALL_WIRES ((size_t)1 << 21)
+/*
+ * Call cost of a file (SPEC 3.7): over every call after inlining, the wires
+ * in its arguments, plus, for a call to a user subcircuit, the bytes of the
+ * body's text.  It is what a call costs the parser whatever the body adds:
+ * the arguments are bound and the body is read again.
+ */
+#define VOLEITH_SHIPSHAPE_MAX_CALL_COST ((uint64_t)1 << 32)
 #define VOLEITH_SHIPSHAPE_MAX_INLINE_DEPTH ((size_t)64)
 #define VOLEITH_SHIPSHAPE_MAX_IDENT_LEN ((size_t)256)
 #define VOLEITH_SHIPSHAPE_MAX_MATRIX_BYTES ((size_t)8)
@@ -58,6 +82,33 @@
 #define VOLEITH_SHIPSHAPE_MAX_BLOCKS_PER_OPCODE ((size_t)1 << 20)
 #define VOLEITH_SHIPSHAPE_MAX_FILE_BYTES ((size_t)1 << 26) /* 64 MiB */
 #define VOLEITH_SHIPSHAPE_MAX_LINE_BYTES ((size_t)1 << 16)
+/*
+ * Widest ASSERT_LT, in bits.  The constraint has opening
+ * degree width + 1 and VOLEITH_QS_D_MAX (proof/qs_degree.h) is 32.
+ */
+#define VOLEITH_SHIPSHAPE_MAX_LT_WIDTH ((size_t)31)
+/*
+ * Widest index of an ASSERT_SYNDROME, in bits.  The constraint has opening
+ * degree idx_bits, and the prover takes at most VOLEITH_QS_D_MAX - 1
+ * (proof/gf8_prover.c).
+ */
+#define VOLEITH_SHIPSHAPE_MAX_SYNDROME_INDEX_BITS ((uint32_t)31)
+/*
+ * Most columns n0 * p of the matrix of an ASSERT_SYNDROME.  The prover and
+ * the verifier hold one field element per column and compute n0 * p in 32
+ * bits.
+ */
+#define VOLEITH_SHIPSHAPE_MAX_SYNDROME_COLUMNS ((size_t)1 << 21)
+/*
+ * Syndrome work of a file (SPEC 3.7): over every ASSERT_SYNDROME after
+ * inlining, t * 2^idx_bits + ones * p, where ones is the number of set
+ * bits among the (n0 - 1) * p bits of the matrix.  It is what the
+ * statement costs to prove and to verify, and no other count sees it: the
+ * check visits every leaf of the index tree for each of the t indexes,
+ * whatever n0 * p is, and makes one pass over p field elements for each
+ * set bit of the matrix.
+ */
+#define VOLEITH_SHIPSHAPE_MAX_SYNDROME_WORK ((uint64_t)1 << 32)
 
 /* ================================================================
  * Error codes
@@ -124,12 +175,35 @@ typedef enum {
  * corresponding ceiling above; a field set to 0 selects the ceiling.  A
  * NULL limits pointer passed to a parse function is equivalent to a struct
  * with every field 0 (all ceilings).
+ *
+ * Memory: max_wires, max_gates and max_constraints bound the circuit a
+ * parse builds.  They do not bound everything a parse holds:
+ *
+ *   - The operands of the statement being read (each at most
+ *     VOLEITH_SHIPSHAPE_MAX_VECTOR_LEN wires) and what that statement adds
+ *     before the constraint count is checked: up to about 30 MB, whatever
+ *     the limits.
+ *   - The names bound by calls: about 4 bytes for each unit of call cost,
+ *     kept until the parse ends.  Measured: 1.1 GB for 256 calls of a
+ *     subcircuit that returns its 2^20-wire argument, with max_wires,
+ *     max_gates and max_constraints set low; max_call_cost = 2^26 stopped
+ *     the same file at 64 calls and 302 MB.  Only max_call_cost bounds this
+ *     part, and at its ceiling of 2^32 the same rate gives about 16 GB: a
+ *     caller that parses files it does not trust should set max_call_cost
+ *     to what its memory allows.
+ *
+ * Declare the struct zeroed, or set every field: a field left
+ * uninitialised is a limit of no known value.
  */
 typedef struct {
-    size_t max_wires;      /* 0 => VOLEITH_SHIPSHAPE_MAX_WIRES */
-    size_t max_gates;      /* 0 => VOLEITH_SHIPSHAPE_MAX_GATES */
-    size_t max_file_bytes; /* 0 => VOLEITH_SHIPSHAPE_MAX_FILE_BYTES */
-    size_t max_line_bytes; /* 0 => VOLEITH_SHIPSHAPE_MAX_LINE_BYTES */
+    size_t max_wires;           /* 0 => VOLEITH_SHIPSHAPE_MAX_WIRES */
+    size_t max_gates;           /* 0 => VOLEITH_SHIPSHAPE_MAX_GATES */
+    size_t max_file_bytes;      /* 0 => VOLEITH_SHIPSHAPE_MAX_FILE_BYTES */
+    size_t max_line_bytes;      /* 0 => VOLEITH_SHIPSHAPE_MAX_LINE_BYTES */
+    size_t max_constraints;     /* 0 => VOLEITH_SHIPSHAPE_MAX_CONSTRAINTS */
+    size_t max_regions;         /* 0 => VOLEITH_SHIPSHAPE_MAX_REGIONS */
+    uint64_t max_call_cost;     /* 0 => VOLEITH_SHIPSHAPE_MAX_CALL_COST */
+    uint64_t max_syndrome_work; /* 0 => VOLEITH_SHIPSHAPE_MAX_SYNDROME_WORK */
 } voleith_shipshape_limits_t;
 
 /* ================================================================
@@ -157,14 +231,15 @@ typedef enum {
  *
  * `first_wire` is the circuit wire id of element 0; for a vector it is the
  * first of `length` consecutive wires.  A zero-length vector (`byte[0]`)
- * creates the name with no wires; its `first_wire` is GF8_WIRE_ID_INVALID
+ * creates the name with no wires; its `first_wire` is VOLEITH_GF8_WIRE_ID_INVALID
  * and must not be dereferenced.  A scalar has `length == 1` and
  * `is_vector == 0`.
  */
 typedef struct {
-    const char *name;       /* declared name without the '%' sigil; owned */
-    gf8_wire_id first_wire; /* wire id of element 0 (invalid if length 0) */
-    size_t length;          /* element count: vector N (>= 0); scalar 1 */
+    const char *name; /* declared name without the '%' sigil; owned */
+    voleith_gf8_wire_id
+        first_wire; /* wire id of element 0 (invalid if length 0) */
+    size_t length;  /* element count: vector N (>= 0); scalar 1 */
     voleith_shipshape_decl_kind_t kind;
     int is_bit;    /* 1 if the refinement type is bit, 0 if byte */
     int is_vector; /* 1 if declared with a [N] type, 0 if scalar */
@@ -194,21 +269,37 @@ typedef struct {
     const char *name;     /* fully-qualified subcircuit name; owned */
     size_t first_witness; /* first witness slot introduced by this call */
     size_t n_witness;     /* witness slots introduced (nested calls included) */
-    gf8_wire_id *inputs;  /* owned; signature-order input wire ids, or NULL */
-    size_t n_inputs;      /* count; 0 when no inputs are recorded */
+    voleith_gf8_wire_id
+        *inputs;     /* owned; signature-order input wire ids, or NULL */
+    size_t n_inputs; /* count; 0 when no inputs are recorded */
     /*
-     * Crypto-v2 construction parameters (W8.5a).  Valid only when the region
-     * is a REG_HASH_PARAM bracketed "fqn[type]" construction call: cv2_valid
-     * is 1 then, 0 for every crypto-v1 and user region.  A Tier 2a construction
-     * backend uses these to drive the path walk (node-hash type, tree depth,
-     * leaf / target width) without re-deriving them from the witness span.
+     * Hash-parametric call parameters.  Valid only when the region is a
+     * bracketed "fqn[type]" call of a hash-parametric registry entry:
+     * hash_valid is 1 then, 0 for every other stdlib region and every user
+     * region.  A Tier 2a construction backend uses these to drive the path
+     * walk (node-hash type, tree depth, leaf / target width) without
+     * re-deriving them from the witness span.  hash_depth_param and
+     * hash_leaf_param are the entry's descriptor values; an entry without
+     * a depth or without leaf data (node_hash/inode, merkle/path_from_leaf)
+     * leaves the unused one at 0.
      */
-    uint8_t cv2_valid;
-    uint16_t cv2_type_id;    /* node-hash type id (parser node-hash table)   */
-    uint8_t cv2_n_params;    /* number of valid entries in cv2_params        */
-    uint8_t cv2_depth_param; /* index into cv2_params holding the tree depth */
-    uint8_t cv2_leaf_param;  /* index into cv2_params for the leaf/sk width  */
-    uint32_t cv2_params[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS];
+    uint8_t hash_valid;
+    uint16_t hash_type_id; /* node-hash type id (parser node-hash table)   */
+    uint8_t hash_n_params; /* number of valid entries in hash_params        */
+    uint8_t
+        hash_depth_param;    /* index into hash_params holding the tree depth */
+    uint8_t hash_leaf_param; /* index into hash_params for the leaf/sk width  */
+    uint32_t hash_params[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS];
+    /*
+     * Selector values of a registry call whose entry declares selectors
+     * (`fqn[sel, ...]`, e.g. the KDF output length), in bracket order;
+     * n_sels is 0 for every other region.  `name` carries the same values
+     * in text.  The bytes of a byte-string selector are owned by the parsed
+     * result.  The node-hash type of a hash-parametric call is in
+     * hash_type_id, not here.
+     */
+    uint8_t n_sels;
+    voleith_ss_sel_value_t sels[VOLEITH_SHIPSHAPE_REG_MAX_SELS];
 } voleith_shipshape_region_t;
 
 /*

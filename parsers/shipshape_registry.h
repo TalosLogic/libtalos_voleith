@@ -2,8 +2,9 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * shipshape_registry.h - crypto-v1 Tier 2a registry: types, frozen table,
- * and the live standalone-body builders.
+ * shipshape_registry.h - Tier 2a registry of Shipshape format major 2
+ * (stdlib crypto-v1): types, frozen table, and the live standalone-body
+ * builders.
  *
  * The Shipshape Tier 2a registry (the Shipshape spec §7, the stdlib spec)
  * is a closed set of cryptographic subcircuits, each pinned by a body hash.
@@ -27,6 +28,12 @@
  * body, then take voleith_gf8_circuit_fingerprint() of the result.  No
  * new hash machinery; the fingerprint already pins the full canonical
  * wire and constraint tables.
+ *
+ * Selectors (the Shipshape spec 6.5, 7.1): an entry may declare build-time
+ * values that the call site writes in the bracket after the name, an
+ * integer or a byte string.  They are not wires.  The body is built at
+ * (selectors, integers), and a frozen row carries the selector values its
+ * body hash was taken at.
  */
 
 #ifndef VOLEITH_SHIPSHAPE_REGISTRY_H
@@ -49,10 +56,47 @@ typedef enum {
     VOLEITH_SHIPSHAPE_REG_HASH_PARAM = 2
 } voleith_shipshape_reg_kind_t;
 
+/* An entry declares at most this many selectors. */
+#define VOLEITH_SHIPSHAPE_REG_MAX_SELS 2
+
+/*
+ * Selector kinds.  INT is an integer literal, BYTES a byte-string literal
+ * (`0x` and an even number of hex digits).  No crypto-v1 entry declares a
+ * BYTES selector.  The node-hash type of a
+ * hash-parametric entry is an identifier selector; it is held by that
+ * table's own fields (types, type_id), not by a declaration of this kind.
+ */
+typedef enum {
+    VOLEITH_SS_SEL_INT = 0,
+    VOLEITH_SS_SEL_BYTES = 1
+} voleith_ss_sel_kind_t;
+
+/*
+ * One declared selector: its kind and inclusive range.  For INT the range
+ * is that of the value; for BYTES it is that of the length in bytes.
+ */
+typedef struct {
+    voleith_ss_sel_kind_t kind;
+    uint32_t min;
+    uint32_t max;
+} voleith_ss_sel_decl_t;
+
+/*
+ * One selector value.  INT: `value` is the integer and `bytes` is NULL.
+ * BYTES: `value` is the length and `bytes` points at that many bytes.
+ */
+typedef struct {
+    voleith_ss_sel_kind_t kind;
+    uint32_t value;
+    const uint8_t *bytes;
+} voleith_ss_sel_value_t;
+
 /*
  * One frozen (parameter, body-hash) pair.  FIXED entries carry exactly
  * one with param == 0 (ignored).  PARAMETRIC entries carry the frozen
- * grid: one pair per parameter value the freeze tool snapshots.
+ * grid: one pair per parameter value the freeze tool snapshots.  For an
+ * entry with selectors, row g was taken at the selector values
+ * sel_values[g * n_sels .. g * n_sels + n_sels - 1] of the entry.
  */
 typedef struct {
     uint32_t param;
@@ -67,6 +111,10 @@ typedef struct {
  * callable (1, 2, 3, ...): a file declaring a lower stdlib version is
  * rejected (the Shipshape spec 1.4; registry changes are a new version,
  * never an in-place edit).
+ *
+ * n_sels is the number of selectors the entry declares (0: the entry takes
+ * no bracket) and sels their declarations in bracket order.  sel_values is
+ * NULL when n_sels == 0, else n_bodies * n_sels values, row-major.
  */
 typedef struct {
     const char *fqn;
@@ -77,10 +125,13 @@ typedef struct {
     const voleith_shipshape_reg_body_t *bodies;
     size_t n_bodies;
     uint8_t introduced_version;
+    uint8_t n_sels;
+    voleith_ss_sel_decl_t sels[VOLEITH_SHIPSHAPE_REG_MAX_SELS];
+    const voleith_ss_sel_value_t *sel_values;
 } voleith_shipshape_reg_entry_t;
 
 /*
- * The frozen crypto-v1 table (parsers/shipshape_registry_table.c, generated).
+ * The frozen table (parsers/shipshape_registry_table.c, generated).
  * voleith_shipshape_registry_count entries, in canonical order.
  */
 extern const voleith_shipshape_reg_entry_t voleith_shipshape_registry[];
@@ -115,8 +166,37 @@ int voleith_shipshape_registry_descriptor(size_t idx, const char **fqn,
  */
 size_t voleith_shipshape_registry_grid(size_t idx, uint32_t *out, size_t max);
 
-/* Every crypto-v1 signature has at most this many input arguments. */
-/* Bumped from 2 to 7 for crypto-v2: indexed_merkle/nonmember_secret has 7. */
+/*
+ * Selector declarations of entry idx: writes up to
+ * VOLEITH_SHIPSHAPE_REG_MAX_SELS declarations into out (out may be NULL to
+ * query only) and returns their number.  Returns 0 if the entry declares
+ * none or idx is out of range.
+ */
+size_t voleith_shipshape_registry_selectors(
+    size_t idx, voleith_ss_sel_decl_t out[VOLEITH_SHIPSHAPE_REG_MAX_SELS]);
+
+/*
+ * Selector values of freeze-grid row g of entry idx: a pointer to the
+ * entry's n_sels values for that row, or NULL if the entry declares no
+ * selector or idx or g is out of range.
+ */
+const voleith_ss_sel_value_t *voleith_shipshape_registry_grid_sel(size_t idx,
+                                                                  size_t g);
+
+/*
+ * Check selector values against the declarations of entry idx: `n` must be
+ * the declared number, and each value of the declared kind and inside the
+ * declared range, with `bytes` non-NULL for a non-empty byte string.
+ * Returns 0 if they are accepted; -1 for a wrong number or kind, a NULL
+ * byte string, or idx out of range; -2 for a value or a length outside the
+ * range.  `sel` may be NULL when n == 0.
+ */
+int voleith_shipshape_registry_sel_check(size_t idx,
+                                         const voleith_ss_sel_value_t *sel,
+                                         size_t n);
+
+/* Every signature has at most this many input arguments
+ * (indexed_merkle/nonmember_secret has 7). */
 #define VOLEITH_SHIPSHAPE_REGISTRY_MAX_INPUTS 7
 
 /* Maximum number of inferred parameters for a REG_HASH_PARAM entry. */
@@ -130,13 +210,25 @@ size_t voleith_shipshape_registry_grid(size_t idx, uint32_t *out, size_t max);
 #define VOLEITH_SHIPSHAPE_REGISTRY_PARAM_LEN UINT32_MAX
 
 /*
+ * Sentinel in the out_len slot of an entry whose output has as many
+ * elements as the value of its INT selector k (k <
+ * VOLEITH_SHIPSHAPE_REG_MAX_SELS); the KDF output length is one.
+ * VOLEITH_SHIPSHAPE_REGISTRY_IS_SEL_LEN tells such a slot from a count.
+ */
+#define VOLEITH_SHIPSHAPE_REGISTRY_SEL_LEN(k) (UINT32_MAX - 1u - (uint32_t)(k))
+#define VOLEITH_SHIPSHAPE_REGISTRY_IS_SEL_LEN(len)                             \
+    ((len) != UINT32_MAX &&                                                    \
+     (len) > UINT32_MAX - 1u - (uint32_t)VOLEITH_SHIPSHAPE_REG_MAX_SELS)
+
+/*
  * Signature layout of entry idx, for call-site lowering: the number of
  * input arguments, each argument's element count (in_len, with
  * VOLEITH_SHIPSHAPE_REGISTRY_PARAM_LEN marking the inferred-parameter
  * slot), and the single output's element count and vector-ness (every
  * crypto-v1 entry has exactly one output; a scalar output has
- * out_len == 1 and *out_is_vector == 0).  Any out pointer may be NULL.
- * Returns 0 on success, -1 if idx is out of range.
+ * out_len == 1 and *out_is_vector == 0).  *out_len may be a
+ * VOLEITH_SHIPSHAPE_REGISTRY_SEL_LEN sentinel.  Any out pointer may be
+ * NULL.  Returns 0 on success, -1 if idx is out of range.
  */
 int voleith_shipshape_registry_signature(
     size_t idx, size_t *n_inputs,
@@ -144,7 +236,10 @@ int voleith_shipshape_registry_signature(
     int *out_is_vector);
 
 /*
- * Instantiation cost of entry idx at parameter param, from the normative
+ * Instantiation cost of entry idx at parameter param and selector values
+ * sel (the entry's n_sels values, already accepted by
+ * voleith_shipshape_registry_sel_check; NULL for an entry without
+ * selectors), from the normative
  * the Shipshape spec 7.2 formulas: *blocks receives the derived block
  * count (AES calls for cmac/<...>, compressions for grostl/<...>; 1 for FIXED
  * entries) and *invs the INV count, which equals the witness slots the
@@ -153,8 +248,9 @@ int voleith_shipshape_registry_signature(
  * any gate.  Either out pointer may be NULL.  Returns 0 on success, -1
  * if idx is out of range.
  */
-int voleith_shipshape_registry_cost(size_t idx, uint32_t param, size_t *blocks,
-                                    size_t *invs);
+int voleith_shipshape_registry_cost(size_t idx, uint32_t param,
+                                    const voleith_ss_sel_value_t *sel,
+                                    size_t *blocks, size_t *invs);
 
 /*
  * Emit the canonical body of entry idx at parameter param into circuit
@@ -165,12 +261,16 @@ int voleith_shipshape_registry_cost(size_t idx, uint32_t param, size_t *blocks,
  * sequence is byte-for-byte the one the hand-written circuits/ builder
  * emits (Goal 2(iii) / STDLIB D2 structural identity).
  *
+ * `sel` is as for voleith_shipshape_registry_cost.
+ *
  * Returns 0 on success, -1 on allocation failure (the circuit may hold
  * a partial body; the caller discards it) or if idx is out of range.
  */
 int voleith_shipshape_registry_inline(size_t idx, voleith_gf8_circuit_t *c,
-                                      const gf8_wire_id *in, uint32_t param,
-                                      gf8_wire_id *out);
+                                      const voleith_gf8_wire_id *in,
+                                      uint32_t param,
+                                      const voleith_ss_sel_value_t *sel,
+                                      voleith_gf8_wire_id *out);
 
 /*
  * Build the D3 standalone-witness circuit for entry idx at parameter
@@ -179,30 +279,35 @@ int voleith_shipshape_registry_inline(size_t idx, voleith_gf8_circuit_t *c,
  * fingerprint of the returned circuit is the entry's body hash at param.
  *
  * param is ignored for FIXED entries.  For PARAMETRIC entries it is the
- * inferred vector length (message or input bytes).
+ * inferred vector length (message or input bytes).  `sel` holds the
+ * entry's n_sels selector values and is checked here
+ * (voleith_shipshape_registry_sel_check); pass NULL for an entry without
+ * selectors.
  *
  * Returns a newly allocated circuit (free with voleith_gf8_circuit_free)
- * or NULL on allocation failure or if idx is out of range.
+ * or NULL on allocation failure, if idx is out of range, or if the
+ * selector values are not accepted.
  */
 voleith_gf8_circuit_t *
-voleith_shipshape_registry_build_standalone(size_t idx, uint32_t param);
+voleith_shipshape_registry_build_standalone(size_t idx, uint32_t param,
+                                            const voleith_ss_sel_value_t *sel);
 
 /*
- * Convenience: build the standalone circuit for entry idx at param and
- * write its body hash (gf8 fingerprint) to out.  Returns 0 on success,
+ * Convenience: build the standalone circuit for entry idx at (param, sel)
+ * and write its body hash (gf8 fingerprint) to out.  Returns 0 on success,
  * -1 on error.
  */
 int voleith_shipshape_registry_body_hash(
-    size_t idx, uint32_t param,
+    size_t idx, uint32_t param, const voleith_ss_sel_value_t *sel,
     uint8_t out[VOLEITH_SHIPSHAPE_REGISTRY_BODY_HASH_BYTES]);
 
 /* ================================================================
- * Crypto-v2 hash-parametric registry (REG_HASH_PARAM).
+ * Hash-parametric registry (REG_HASH_PARAM).
  *
- * These entries accept a node-hash type selector (merkle/path_secret,
- * indexed_merkle/nonmember_secret, ring_sig/v1) and are frozen as a
- * parallel table to the crypto-v1 FIXED/PARAMETRIC table above.
- * See the crypto-v2 implementation plan MR2.
+ * These entries take a node-hash type selector in brackets
+ * (node_hash/leaf, node_hash/inode, merkle/path_secret,
+ * merkle/path_from_leaf, indexed_merkle/nonmember_secret, ring_sig/v1)
+ * and are frozen as a parallel table to the FIXED/PARAMETRIC table above.
  * ================================================================ */
 
 /*
@@ -212,17 +317,44 @@ int voleith_shipshape_registry_body_hash(
  * DEPTH_TIMES_NODE: the argument has `params[depth_param]*node_bytes` wires.
  */
 typedef enum {
-    SS_ARGLEN_FIXED = 0, /* exact constant `value` wires            */
-    SS_ARGLEN_PARAM = 1, /* free param index `value`                */
-    SS_ARGLEN_DEPTH_TIMES_NODE =
-        2,             /* == params[depth_param]*node_bytes       */
-    SS_ARGLEN_NODE = 3 /* exactly vt->node_bytes wires            */
-} ss_arglen_kind_t;
+    VOLEITH_SS_ARGLEN_FIXED = 0, /* exact constant `value` wires            */
+    VOLEITH_SS_ARGLEN_PARAM = 1, /* free param index `value`                */
+    VOLEITH_SS_ARGLEN_DEPTH_TIMES_NODE =
+        2,                     /* == params[depth_param]*node_bytes       */
+    VOLEITH_SS_ARGLEN_NODE = 3 /* exactly vt->node_bytes wires            */
+} voleith_ss_arglen_kind_t;
 
 typedef struct {
-    ss_arglen_kind_t kind;
+    voleith_ss_arglen_kind_t kind;
     uint32_t value;
-} ss_arglen_t;
+} voleith_ss_arglen_t;
+
+/*
+ * Leaf rule of a hash-parametric entry: which leaf-data widths the entry
+ * accepts for a node hash that has a fixed-input leaf.  A node hash with a
+ * variable-length leaf (fixed_leaf_bytes == 0 and leaf_block_bytes == 0 in
+ * its vt) accepts any width under every rule.
+ *
+ * NONE:           the entry hashes no leaf data (node_hash/inode,
+ *                 merkle/path_from_leaf).  Nothing is checked.
+ * EXACT:          the leaf data is params[leaf_param] bytes and must equal
+ *                 the vt's fixed_leaf_bytes (ring_sig/v1, as
+ *                 voleith_rs_membership_validate requires).
+ * CAPACITY:       the leaf data is params[leaf_param] bytes and must not
+ *                 exceed the vt's leaf_block_bytes (node_hash/leaf,
+ *                 merkle/path_secret).  A vt with fixed_leaf_bytes != 0
+ *                 and leaf_block_bytes == 0 requires the exact width.
+ * INDEXED_RECORD: the leaf data is the indexed-Merkle record of
+ *                 2 * params[leaf_param] + params[leaf_param + 1] bytes,
+ *                 checked as under CAPACITY
+ *                 (indexed_merkle/nonmember_secret).
+ */
+typedef enum {
+    VOLEITH_SS_LEAF_NONE = 0,
+    VOLEITH_SS_LEAF_EXACT = 1,
+    VOLEITH_SS_LEAF_CAPACITY = 2,
+    VOLEITH_SS_LEAF_INDEXED_RECORD = 3
+} voleith_ss_leaf_rule_t;
 
 /* One frozen (type, param-tuple) -> body-hash row. */
 typedef struct {
@@ -244,15 +376,16 @@ typedef struct {
     uint32_t param_min[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS];
     uint32_t param_max[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS];
     uint8_t n_inputs;
-    ss_arglen_t in[VOLEITH_SHIPSHAPE_REGISTRY_MAX_INPUTS];
+    voleith_ss_arglen_t in[VOLEITH_SHIPSHAPE_REGISTRY_MAX_INPUTS];
     uint8_t out_is_node_vec; /* 1: output = node bytes; 0: none */
     const voleith_shipshape_reg_hash_body_t *bodies;
     size_t n_bodies;
-    uint8_t introduced_version; /* min stdlib version (crypto-vN) */
+    uint8_t introduced_version;       /* min stdlib version (crypto-vN) */
+    voleith_ss_leaf_rule_t leaf_rule; /* see voleith_ss_leaf_rule_t */
 } voleith_shipshape_reg_hash_entry_t;
 
 /*
- * The frozen crypto-v2 hash-parametric table
+ * The frozen hash-parametric table
  * (parsers/shipshape_registry_table.c, generated).
  */
 extern const voleith_shipshape_reg_hash_entry_t voleith_shipshape_reg_hash[];
@@ -275,6 +408,27 @@ uint8_t voleith_shipshape_registry_introduced_version(size_t idx);
 uint8_t voleith_shipshape_reg_hash_introduced_version(size_t idx);
 
 /*
+ * Leaf rule of live hash-parametric entry idx.  Returns
+ * VOLEITH_SS_LEAF_NONE if idx is out of range.  Consumed by the freeze
+ * tool (to emit the frozen table's leaf_rule column), by the parser (which
+ * refuses a call when the frozen and the live value differ) and by the
+ * consistency tests.
+ */
+voleith_ss_leaf_rule_t voleith_shipshape_reg_hash_leaf_rule(size_t idx);
+
+/*
+ * Apply the leaf rule of live entry idx to node hash vt and the bound
+ * parameters params[] (VOLEITH_SHIPSHAPE_REG_MAX_PARAMS entries).  Returns
+ * 0 if the entry accepts this leaf width for this node hash, -1 if it does
+ * not or if idx or vt is invalid.  The parser and
+ * voleith_shipshape_reg_hash_build_standalone both call it, so a call site
+ * and a frozen row are accepted under one rule.
+ */
+int voleith_shipshape_reg_hash_leaf_check(size_t idx,
+                                          const voleith_node_hash_vt *vt,
+                                          const uint32_t *params);
+
+/*
  * Metadata for hash-parametric entry idx.  Any out pointer may be NULL.
  * Returns 0 on success, -1 if idx is out of range.
  */
@@ -284,7 +438,7 @@ int voleith_shipshape_reg_hash_descriptor(
     uint8_t *depth_param, uint8_t *leaf_param,
     uint32_t param_min[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS],
     uint32_t param_max[VOLEITH_SHIPSHAPE_REG_MAX_PARAMS], uint8_t *n_inputs,
-    ss_arglen_t in[VOLEITH_SHIPSHAPE_REGISTRY_MAX_INPUTS],
+    voleith_ss_arglen_t in[VOLEITH_SHIPSHAPE_REGISTRY_MAX_INPUTS],
     uint8_t *out_is_node_vec);
 
 /*
@@ -314,7 +468,8 @@ int voleith_shipshape_reg_hash_cost(size_t idx, const voleith_node_hash_vt *vt,
 int voleith_shipshape_reg_hash_inline(size_t idx, voleith_gf8_circuit_t *c,
                                       const voleith_node_hash_vt *vt,
                                       const uint32_t *params,
-                                      const gf8_wire_id *in, gf8_wire_id *out);
+                                      const voleith_gf8_wire_id *in,
+                                      voleith_gf8_wire_id *out);
 
 /*
  * D3 standalone-witness circuit for entry idx at (type_id, params):

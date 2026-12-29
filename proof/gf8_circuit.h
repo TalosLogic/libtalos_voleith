@@ -27,12 +27,12 @@
  *
  * Usage pattern:
  *   voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
- *   gf8_wire_id k  = voleith_gf8_add_witness(c);     // key byte
- *   gf8_wire_id k2 = voleith_gf8_add_square(c, k);   // k² (free)
- *   gf8_wire_id ki = voleith_gf8_add_witness(c);      // k⁻¹ (inv witness)
+ *   voleith_gf8_wire_id k  = voleith_gf8_add_witness(c);     // key byte
+ *   voleith_gf8_wire_id k2 = voleith_gf8_add_square(c, k);   // k² (free)
+ *   voleith_gf8_wire_id ki = voleith_gf8_add_witness(c);      // k⁻¹ (inv witness)
  *   // assert k² · ki == k  and  k · ki² == ki  (Proposition 6.4)
  *   voleith_gf8_assert_product(c, k2, ki, k);
- *   gf8_wire_id ki2 = voleith_gf8_add_square(c, ki);
+ *   voleith_gf8_wire_id ki2 = voleith_gf8_add_square(c, ki);
  *   voleith_gf8_assert_product(c, k, ki2, ki);
  *   voleith_gf8_circuit_free(c);
  */
@@ -44,10 +44,10 @@
 #include <stddef.h>
 
 /* Wire identifier - index into the circuit's wire table */
-typedef uint32_t gf8_wire_id;
+typedef uint32_t voleith_gf8_wire_id;
 
 /* Sentinel for "no wire" / invalid wire */
-#define GF8_WIRE_ID_INVALID UINT32_MAX
+#define VOLEITH_GF8_WIRE_ID_INVALID UINT32_MAX
 
 /*
  * Wire kinds - determines how the wire's GF(2⁸) value is computed.
@@ -59,27 +59,27 @@ typedef uint32_t gf8_wire_id;
  * MUL wires cost one VOLE slot each (the QuickSilver multiplication check).
  */
 typedef enum {
-    GF8_WIRE_WITNESS,    /* private input: GF(2⁸) element from witness */
-    GF8_WIRE_INSTANCE,   /* public input:  GF(2⁸) element from instance */
-    GF8_WIRE_CONST,      /* constant element; value in const_val */
-    GF8_WIRE_XOR,        /* output = a XOR b          (free: GF(2)-linear) */
-    GF8_WIRE_XOR_CONST,  /* output = a XOR const_val  (free: GF(2)-linear) */
-    GF8_WIRE_LINEAR_MAP, /* output = M·a for 8×8 GF(2) matrix M (free) */
-    GF8_WIRE_SQUARE,     /* output = a² = Frobenius(a) (free: GF(2)-linear) */
-    GF8_WIRE_MUL, /* output = a · b in GF(2⁸)  (costs one VOLE slot) */
-    GF8_WIRE_SCALE_INSTANCE, /* output = a · b, b MUST be an instance wire
+    VOLEITH_GF8_WIRE_WITNESS, /* private input: GF(2⁸) element from witness */
+    VOLEITH_GF8_WIRE_INSTANCE, /* public input:  GF(2⁸) element from instance */
+    VOLEITH_GF8_WIRE_CONST,    /* constant element; value in const_val */
+    VOLEITH_GF8_WIRE_XOR, /* output = a XOR b          (free: GF(2)-linear) */
+    VOLEITH_GF8_WIRE_XOR_CONST, /* output = a XOR const_val  (free: GF(2)-linear) */
+    VOLEITH_GF8_WIRE_LINEAR_MAP, /* output = M·a for 8×8 GF(2) matrix M (free) */
+    VOLEITH_GF8_WIRE_SQUARE, /* output = a² = Frobenius(a) (free: GF(2)-linear) */
+    VOLEITH_GF8_WIRE_MUL, /* output = a · b in GF(2⁸)  (costs one VOLE slot) */
+    VOLEITH_GF8_WIRE_SCALE_INSTANCE, /* output = a · b, b MUST be an instance wire
                               * (free: b is public, so a·b is GF(2)-linear
                               * in a via the runtime matrix of x -> b·x) */
-} gf8_wire_kind_t;
+} voleith_gf8_wire_kind_t;
 
 /*
  * A single wire entry.
  *
  * For primary inputs (WITNESS/INSTANCE/CONST), the input wire fields are
- * unused (GF8_WIRE_ID_INVALID).
+ * unused (VOLEITH_GF8_WIRE_ID_INVALID).
  *
  * For unary gates (LINEAR_MAP, SQUARE, XOR_CONST): a holds the input, b is
- * GF8_WIRE_ID_INVALID.
+ * VOLEITH_GF8_WIRE_ID_INVALID.
  *
  * For binary gates (XOR, MUL, SCALE_INSTANCE): both a and b hold input wire
  * IDs.  For SCALE_INSTANCE, b must reference an INSTANCE wire.
@@ -93,12 +93,14 @@ typedef enum {
  *          of the input element.)
  */
 typedef struct {
-    gf8_wire_kind_t kind;
-    gf8_wire_id a;     /* first input wire, or GF8_WIRE_ID_INVALID */
-    gf8_wire_id b;     /* second input wire, or GF8_WIRE_ID_INVALID */
+    voleith_gf8_wire_kind_t kind;
+    voleith_gf8_wire_id
+        a; /* first input wire, or VOLEITH_GF8_WIRE_ID_INVALID */
+    voleith_gf8_wire_id
+        b;             /* second input wire, or VOLEITH_GF8_WIRE_ID_INVALID */
     uint8_t const_val; /* for CONST and XOR_CONST */
     uint8_t matrix[8]; /* for LINEAR_MAP: row i of the 8×8 GF(2) matrix */
-} gf8_wire_entry_t;
+} voleith_gf8_wire_entry_t;
 
 /*
  * Constraint types - assertions that the verifier checks.
@@ -116,31 +118,29 @@ typedef struct {
  *           unchanged a_tilde width).  The fourth operand uses field `d`.
  */
 typedef enum {
-    GF8_CONSTRAINT_ZERO,     /* assert wire a == 0x00 */
-    GF8_CONSTRAINT_EQUAL,    /* assert wire a == wire b */
-    GF8_CONSTRAINT_PRODUCT,  /* assert wire a · wire b == wire c */
-    GF8_CONSTRAINT_PRODUCT3, /* assert wire a · wire b · wire c == wire d */
-} gf8_constraint_kind_t;
+    VOLEITH_GF8_CONSTRAINT_ZERO,    /* assert wire a == 0x00 */
+    VOLEITH_GF8_CONSTRAINT_EQUAL,   /* assert wire a == wire b */
+    VOLEITH_GF8_CONSTRAINT_PRODUCT, /* assert wire a · wire b == wire c */
+    VOLEITH_GF8_CONSTRAINT_PRODUCT3, /* assert wire a · wire b · wire c == wire d */
+} voleith_gf8_constraint_kind_t;
 
 /*
  * A single constraint entry.
- * For ZERO:     a is the checked wire; b, c, d are GF8_WIRE_ID_INVALID.
- * For EQUAL:    a and b are the checked wires; c, d are GF8_WIRE_ID_INVALID.
- * For PRODUCT:  a, b, c are used (a · b == c); d is GF8_WIRE_ID_INVALID.
+ * For ZERO:     a is the checked wire; b, c, d are VOLEITH_GF8_WIRE_ID_INVALID.
+ * For EQUAL:    a and b are the checked wires; c, d are VOLEITH_GF8_WIRE_ID_INVALID.
+ * For PRODUCT:  a, b, c are used (a · b == c); d is VOLEITH_GF8_WIRE_ID_INVALID.
  * For PRODUCT3: a, b, c, d are all used (a · b · c == d).
  *
  * The fourth operand `d` is meaningful only for PRODUCT3.  It is serialized
- * into the circuit fingerprint only for PRODUCT3 (gf8_circuit_fingerprint.c),
- * so ZERO/EQUAL/PRODUCT fingerprints remain byte-identical to pre-PRODUCT3
- * circuits.
+ * into the circuit fingerprint only for PRODUCT3 (gf8_circuit_fingerprint.h).
  */
 typedef struct {
-    gf8_constraint_kind_t kind;
-    gf8_wire_id a;
-    gf8_wire_id b;
-    gf8_wire_id c;
-    gf8_wire_id d;
-} gf8_constraint_entry_t;
+    voleith_gf8_constraint_kind_t kind;
+    voleith_gf8_wire_id a;
+    voleith_gf8_wire_id b;
+    voleith_gf8_wire_id c;
+    voleith_gf8_wire_id d;
+} voleith_gf8_constraint_entry_t;
 
 /*
  * Less-than constraint (degree-(width+1) QuickSilver, zero VOLE slots).
@@ -151,7 +151,7 @@ typedef struct {
  * bits are pool[bits_off .. bits_off+width-1] and the B bits are
  * pool[bits_off+width .. bits_off+2*width-1].
  *
- * Kept in a table separate from gf8_constraint_entry_t so the fixed-degree
+ * Kept in a table separate from voleith_gf8_constraint_entry_t so the fixed-degree
  * ZERO/EQUAL/PRODUCT accumulation path is unchanged (d=2 stays byte-identical).
  * A circuit with any LT constraint raises its QS opening degree to width+1
  * (voleith_gf8_circuit_qs_degree).
@@ -159,7 +159,7 @@ typedef struct {
 typedef struct {
     size_t bits_off;
     unsigned int width;
-} gf8_lt_entry_t;
+} voleith_gf8_lt_entry_t;
 
 /*
  * Syndrome constraint (degree-b QuickSilver, zero VOLE slots).
@@ -185,7 +185,7 @@ typedef struct {
  * voleith_rs_opener_argus_syndrome() consumes.  The implicit-identity last
  * block (systematic form) is not stored.
  *
- * Kept in a table separate from gf8_constraint_entry_t and gf8_lt_entry_t so
+ * Kept in a table separate from voleith_gf8_constraint_entry_t and voleith_gf8_lt_entry_t so
  * the fixed-degree constraint path stays byte-identical (d=2 unchanged).  A
  * circuit with any syndrome constraint raises its QS opening degree to
  * idx_bits.
@@ -199,7 +199,7 @@ typedef struct {
     uint32_t n0;       /* number of circulant blocks; n = n0 * p          */
     const uint8_t *M;  /* owned copy: (n0-1) * block_bytes                 */
     size_t m_bytes;    /* length of the M copy                            */
-} gf8_syndrome_entry_t;
+} voleith_gf8_syndrome_entry_t;
 
 /*
  * AES norm S-box round-pair constraint (FAEST paired-round norm, opening count
@@ -215,7 +215,7 @@ typedef struct {
  * through the same zk_hash_3 accumulator as PRODUCT / PRODUCT3, so a circuit
  * with norm round-pairs keeps qs_degree = 2.
  *
- * Kept in a table separate from gf8_constraint_entry_t (like the LT and
+ * Kept in a table separate from voleith_gf8_constraint_entry_t (like the LT and
  * syndrome tables) so the fixed-degree ZERO/EQUAL/PRODUCT/PRODUCT3 path stays
  * byte-identical.  The per-byte isolated norm relation c * a^2 * a^16 = a is NOT
  * stored here: it is emitted through the ordinary PRODUCT3 builder.  This entry
@@ -241,11 +241,11 @@ typedef struct {
     unsigned int nst; /* state bytes (16 for AES) */
     int last_pair;    /* 1 if the pair's second round is the final round
                            (no MixColumns), else 0 */
-} gf8_norm_entry_t;
+} voleith_gf8_norm_entry_t;
 
 /*
  * Grostl norm S-box round-pair constraint (FAEST paired-round norm; sibling of
- * gf8_norm_entry_t for Grostl's linear layer).  Grostl's S-box IS the AES
+ * voleith_gf8_norm_entry_t for Grostl's linear layer).  Grostl's S-box IS the AES
  * S-box, so the inversion/affine math and the two folded degree-R=3/d=2
  * relations are identical; what differs is the linear layer (ShiftBytes +
  * MixBytes instead of ShiftRows + MixColumns) and the round add (a public
@@ -272,7 +272,7 @@ typedef struct {
     uint8_t shift[8];  /* ShiftBytes row shifts for this permutation */
     uint8_t odd_round; /* round number of the pair's odd (second) round */
     uint8_t is_q;      /* 1 = Q permutation ARC, 0 = P */
-} gf8_grostl_norm_entry_t;
+} voleith_gf8_grostl_norm_entry_t;
 
 /*
  * degree-7 S-box evaluation constraint (FAEST v3 sections 7.4 / A.2), the
@@ -291,7 +291,7 @@ typedef struct {
  * already pinned as GF8_NORM_AFFINE_C.  A circuit with any d7 S-box raises its
  * QS opening degree to 7.
  *
- * Kept in a table separate from gf8_constraint_entry_t (like the LT, syndrome
+ * Kept in a table separate from voleith_gf8_constraint_entry_t (like the LT, syndrome
  * and norm tables) so the fixed-degree path stays byte-identical.
  *
  * Wire layout in the shared d7 bit pool for this entry (2 * nst ids):
@@ -302,7 +302,7 @@ typedef struct {
 typedef struct {
     size_t wires_off; /* pool offset of the 2*nst wire ids (in then out) */
     unsigned int nst; /* number of S-boxes in this batch */
-} gf8_d7_entry_t;
+} voleith_gf8_d7_entry_t;
 
 /*
  * AES degree-7 meet-in-the-middle round-pair constraint (adapted from FAEST
@@ -332,12 +332,12 @@ typedef struct {
 typedef struct {
     size_t wires_off; /* pool offset of the 3*nst wire ids */
     unsigned int nst; /* state bytes (16 for AES) */
-} gf8_aes_d7_entry_t;
+} voleith_gf8_aes_d7_entry_t;
 
 /*
  * Grostl degree-7 meet-in-the-middle round-pair constraint (ticket G1), the
  * Grostl-specific wrapper around the d7 S-box core, sibling of
- * gf8_aes_d7_entry_t.  Like the AES d7 round pair it matches a forward round
+ * voleith_gf8_aes_d7_entry_t.  Like the AES d7 round pair it matches a forward round
  * evaluation against a backward one per state byte, but with Grostl's P/Q
  * ShiftBytes + MixBytes linear layer and a PUBLIC AddRoundConstant (no secret
  * round key).  It therefore carries the same (cols, shift, is_q, odd_round)
@@ -370,7 +370,7 @@ typedef struct {
     uint8_t shift[8];  /* ShiftBytes row shifts for this permutation */
     uint8_t odd_round; /* round number of the pair's odd (second) round */
     uint8_t is_q;      /* 1 = Q permutation ARC, 0 = P */
-} gf8_grostl_d7_entry_t;
+} voleith_gf8_grostl_d7_entry_t;
 
 /*
  * The GF(2⁸) circuit - opaque type, constructed via the builder API below.
@@ -398,7 +398,7 @@ void voleith_gf8_circuit_free(voleith_gf8_circuit_t *c);
  * which is the default for a newly created circuit, so circuits built without
  * calling this behave exactly as before (identical wire/constraint tables and
  * fingerprint).  When a ceiling is set, the builder's add_* calls fail
- * (returning GF8_WIRE_ID_INVALID and clearing voleith_gf8_circuit_ok()) the
+ * (returning VOLEITH_GF8_WIRE_ID_INVALID and clearing voleith_gf8_circuit_ok()) the
  * moment an append would cross it, bounding a bulk emitter's allocation rather
  * than detecting the overflow only after the fact.
  */
@@ -408,7 +408,7 @@ void voleith_gf8_circuit_set_limits(voleith_gf8_circuit_t *c, size_t max_wires,
 /* ================================================================
  * Builder API - add wires and gates
  *
- * All functions returning gf8_wire_id return GF8_WIRE_ID_INVALID on
+ * All functions returning voleith_gf8_wire_id return VOLEITH_GF8_WIRE_ID_INVALID on
  * allocation failure. Void functions silently discard errors (callers
  * may check voleith_gf8_circuit_ok() after construction).
  * ================================================================ */
@@ -417,30 +417,32 @@ void voleith_gf8_circuit_set_limits(voleith_gf8_circuit_t *c, size_t max_wires,
  * Declare a witness (private input) wire.
  * Assigned VOLE slot index = (current witness count before this call).
  */
-gf8_wire_id voleith_gf8_add_witness(voleith_gf8_circuit_t *c);
+voleith_gf8_wire_id voleith_gf8_add_witness(voleith_gf8_circuit_t *c);
 
 /*
  * Declare an instance (public input) wire.
  * Not assigned a VOLE slot - both prover and verifier know its value.
  */
-gf8_wire_id voleith_gf8_add_instance(voleith_gf8_circuit_t *c);
+voleith_gf8_wire_id voleith_gf8_add_instance(voleith_gf8_circuit_t *c);
 
 /*
  * Add a constant wire carrying the fixed GF(2⁸) element `val`.
  */
-gf8_wire_id voleith_gf8_add_const(voleith_gf8_circuit_t *c, uint8_t val);
+voleith_gf8_wire_id voleith_gf8_add_const(voleith_gf8_circuit_t *c,
+                                          uint8_t val);
 
 /*
  * Add an XOR gate: output = a XOR b. Free in QuickSilver.
  */
-gf8_wire_id voleith_gf8_add_xor(voleith_gf8_circuit_t *c, gf8_wire_id a,
-                                gf8_wire_id b);
+voleith_gf8_wire_id voleith_gf8_add_xor(voleith_gf8_circuit_t *c,
+                                        voleith_gf8_wire_id a,
+                                        voleith_gf8_wire_id b);
 
 /*
  * Add an XOR-with-constant gate: output = a XOR k. Free in QuickSilver.
  */
-gf8_wire_id voleith_gf8_add_xor_const(voleith_gf8_circuit_t *c, gf8_wire_id a,
-                                      uint8_t k);
+voleith_gf8_wire_id voleith_gf8_add_xor_const(voleith_gf8_circuit_t *c,
+                                              voleith_gf8_wire_id a, uint8_t k);
 
 /*
  * Add a GF(2)-linear map gate: output = M · a for 8×8 GF(2) matrix M.
@@ -450,15 +452,17 @@ gf8_wire_id voleith_gf8_add_xor_const(voleith_gf8_circuit_t *c, gf8_wire_id a,
  * Typical use: basis change (AES ↔ tower field) and Frobenius squaring as
  * an explicit matrix.
  */
-gf8_wire_id voleith_gf8_add_linear_map(voleith_gf8_circuit_t *c, gf8_wire_id a,
-                                       const uint8_t M[8]);
+voleith_gf8_wire_id voleith_gf8_add_linear_map(voleith_gf8_circuit_t *c,
+                                               voleith_gf8_wire_id a,
+                                               const uint8_t M[8]);
 
 /*
  * Add a Frobenius squaring gate: output = a² in GF(2⁸). Free in QuickSilver.
  * Equivalent to add_linear_map with the squaring matrix for the AES field,
  * but provided as a dedicated primitive for clarity.
  */
-gf8_wire_id voleith_gf8_add_square(voleith_gf8_circuit_t *c, gf8_wire_id a);
+voleith_gf8_wire_id voleith_gf8_add_square(voleith_gf8_circuit_t *c,
+                                           voleith_gf8_wire_id a);
 
 /*
  * Add a nibble-select gate: output is the low (which == 0) or high
@@ -468,8 +472,9 @@ gf8_wire_id voleith_gf8_add_square(voleith_gf8_circuit_t *c, gf8_wire_id a);
  * Used by the norm S-box builders, which pack two adjacent even-round 4-bit
  * subfield norms into one witness byte (FAEST's `(i % 2) * 4` layout).
  */
-gf8_wire_id voleith_gf8_add_nibble(voleith_gf8_circuit_t *c, gf8_wire_id packed,
-                                   unsigned int which);
+voleith_gf8_wire_id voleith_gf8_add_nibble(voleith_gf8_circuit_t *c,
+                                           voleith_gf8_wire_id packed,
+                                           unsigned int which);
 
 /*
  * Add a norm-embed gate: map a 4-bit GF(2⁴) subfield norm (the low nibble of
@@ -483,16 +488,17 @@ gf8_wire_id voleith_gf8_add_nibble(voleith_gf8_circuit_t *c, gf8_wire_id packed,
  * degree-3 norm relation c · a² · a¹⁶ = a (voleith_gf8_assert_product3), with
  * a² and a¹⁶ as free Frobenius images of the S-box input.
  */
-gf8_wire_id voleith_gf8_add_norm_embed(voleith_gf8_circuit_t *c,
-                                       gf8_wire_id nib);
+voleith_gf8_wire_id voleith_gf8_add_norm_embed(voleith_gf8_circuit_t *c,
+                                               voleith_gf8_wire_id nib);
 
 /*
  * Add a multiplication gate: output = a · b in GF(2⁸).
  * Costs one VOLE slot - the QuickSilver prover commits to the output.
  * VOLE slot index = n_witness + (mul gate count before this call).
  */
-gf8_wire_id voleith_gf8_add_mul(voleith_gf8_circuit_t *c, gf8_wire_id a,
-                                gf8_wire_id b);
+voleith_gf8_wire_id voleith_gf8_add_mul(voleith_gf8_circuit_t *c,
+                                        voleith_gf8_wire_id a,
+                                        voleith_gf8_wire_id b);
 
 /*
  * Add a 2-to-1 MUX gate: output = (sel == 0x00) ? a : b.
@@ -501,8 +507,10 @@ gf8_wire_id voleith_gf8_add_mul(voleith_gf8_circuit_t *c, gf8_wire_id a,
  * sel is a wire expected to carry 0x00 or 0x01 - the circuit does not
  * enforce this; the caller must constrain sel to be a bit if required.
  */
-gf8_wire_id voleith_gf8_add_mux(voleith_gf8_circuit_t *c, gf8_wire_id a,
-                                gf8_wire_id b, gf8_wire_id sel);
+voleith_gf8_wire_id voleith_gf8_add_mux(voleith_gf8_circuit_t *c,
+                                        voleith_gf8_wire_id a,
+                                        voleith_gf8_wire_id b,
+                                        voleith_gf8_wire_id sel);
 
 /*
  * Add a scale-by-instance gate: output = a · b in GF(2⁸), where b MUST be an
@@ -511,12 +519,13 @@ gf8_wire_id voleith_gf8_add_mux(voleith_gf8_circuit_t *c, gf8_wire_id a,
  * so no VOLE slot is consumed (unlike add_mul).
  *
  * a may be any wire.  If b does not reference an INSTANCE wire, the call fails
- * (returns GF8_WIRE_ID_INVALID and clears voleith_gf8_circuit_ok()); the same
+ * (returns VOLEITH_GF8_WIRE_ID_INVALID and clears voleith_gf8_circuit_ok()); the same
  * kind check is re-run by voleith_gf8_circuit_validate() so a hand-forged wire
  * table cannot route a witness operand through the free path.
  */
-gf8_wire_id voleith_gf8_add_scale_instance(voleith_gf8_circuit_t *c,
-                                           gf8_wire_id a, gf8_wire_id b);
+voleith_gf8_wire_id voleith_gf8_add_scale_instance(voleith_gf8_circuit_t *c,
+                                                   voleith_gf8_wire_id a,
+                                                   voleith_gf8_wire_id b);
 
 /*
  * Add a slot-free 2-to-1 MUX gate: output = (sel == 0x00) ? a : b, where sel
@@ -528,16 +537,19 @@ gf8_wire_id voleith_gf8_add_scale_instance(voleith_gf8_circuit_t *c,
  * circuit does not enforce this: a non-boolean public sel yields the algebraic
  * result a XOR sel·(b XOR a), not a selection.
  */
-gf8_wire_id voleith_gf8_add_mux_instance(voleith_gf8_circuit_t *c,
-                                         gf8_wire_id a, gf8_wire_id b,
-                                         gf8_wire_id sel);
+voleith_gf8_wire_id voleith_gf8_add_mux_instance(voleith_gf8_circuit_t *c,
+                                                 voleith_gf8_wire_id a,
+                                                 voleith_gf8_wire_id b,
+                                                 voleith_gf8_wire_id sel);
 
 /*
  * Build the 8×8 GF(2) matrix (row-major, as consumed by add_linear_map and the
  * evaluator) of the GF(2⁸)-linear map x -> c·x for a fixed scalar c.  Column j
  * is c·αʲ; out[i] bit j is set iff bit i of c·αʲ is set.  Used by the scale-
  * instance gate's prover/verifier tag propagation, where c is the known public
- * value on the instance operand.
+ * value on the instance operand.  The function itself does not branch on c;
+ * the tag propagation that consumes the matrix does (it skips the zero bits
+ * of a row), so the matrix must stay a public value.
  */
 void voleith_gf8_mul_matrix(uint8_t out[8], uint8_t c);
 
@@ -548,13 +560,13 @@ void voleith_gf8_mul_matrix(uint8_t out[8], uint8_t c);
 /*
  * Assert that wire w evaluates to 0x00.
  */
-void voleith_gf8_assert_zero(voleith_gf8_circuit_t *c, gf8_wire_id w);
+void voleith_gf8_assert_zero(voleith_gf8_circuit_t *c, voleith_gf8_wire_id w);
 
 /*
  * Assert that wire a equals wire b.
  */
-void voleith_gf8_assert_equal(voleith_gf8_circuit_t *c, gf8_wire_id a,
-                              gf8_wire_id b);
+void voleith_gf8_assert_equal(voleith_gf8_circuit_t *c, voleith_gf8_wire_id a,
+                              voleith_gf8_wire_id b);
 
 /*
  * Assert that a · b == c_expected in GF(2⁸).
@@ -566,8 +578,9 @@ void voleith_gf8_assert_equal(voleith_gf8_circuit_t *c, gf8_wire_id a,
  *   assert_product(x², x⁻¹, x)   →  x² · x⁻¹ == x
  *   assert_product(x, (x⁻¹)², x⁻¹) → x · (x⁻¹)² == x⁻¹
  */
-void voleith_gf8_assert_product(voleith_gf8_circuit_t *c, gf8_wire_id a,
-                                gf8_wire_id b, gf8_wire_id c_expected);
+void voleith_gf8_assert_product(voleith_gf8_circuit_t *c, voleith_gf8_wire_id a,
+                                voleith_gf8_wire_id b,
+                                voleith_gf8_wire_id c_expected);
 
 /*
  * Assert that a · b · c == d_expected in GF(2⁸): a three-way (degree R = 3)
@@ -585,10 +598,16 @@ void voleith_gf8_assert_product(voleith_gf8_circuit_t *c, gf8_wire_id a,
  * a_tilde width as assert_product) and no VOLEITH_QS_D_MAX change is needed.
  * The primitive is layout-agnostic in a, b, c, d; it imposes no Frobenius
  * relationship among them (that is the caller's circuit's concern).
+ *
+ * v2 parameter sets only.  The constraint has degree 3, like the norm round
+ * pairs, and does not raise the circuit's degree; on a v3 set the check
+ * degree is the circuit's degree, so prove and verify return an error for a
+ * circuit with any three-way product on a v3 set (proof/gf8_proof.c).
  */
-void voleith_gf8_assert_product3(voleith_gf8_circuit_t *circuit, gf8_wire_id a,
-                                 gf8_wire_id b, gf8_wire_id c,
-                                 gf8_wire_id d_expected);
+void voleith_gf8_assert_product3(voleith_gf8_circuit_t *circuit,
+                                 voleith_gf8_wire_id a, voleith_gf8_wire_id b,
+                                 voleith_gf8_wire_id c,
+                                 voleith_gf8_wire_id d_expected);
 
 /* ================================================================
  * Introspection
@@ -626,6 +645,10 @@ void voleith_gf8_circuit_set_max_qs_degree(voleith_gf8_circuit_t *c,
  * bits.  d is the maximum over all constraint families (baseline 2 for the
  * MUL/assert_product path, plus any LT, syndrome, or high-degree assert); it is
  * derived per-circuit and is NOT transmitted on the wire.
+ *
+ * A v2 parameter set proves d == 2 only (VOLEITH_QS_D_V2, qs_degree.h): prove
+ * and verify return an error for a circuit with d > 2 on a v2 set.  LT,
+ * syndrome and d7 constraints therefore need a v3 set (em_*_v3).
  */
 unsigned int voleith_gf8_circuit_qs_degree(const voleith_gf8_circuit_t *c);
 
@@ -657,10 +680,43 @@ int voleith_gf8_circuit_ok(const voleith_gf8_circuit_t *c);
  * (WITNESS, INSTANCE, CONST) carry no wire references and are
  * skipped.
  *
- * Returns 0 on success, -1 if any reference is out of range or c is
- * NULL.  Called automatically by the GF(2⁸) prove / verify entry
- * points to fail fast on a malformed circuit (covering L-N2 from the
- * 1.2.0 security review).  Available as a public function so callers
+ * Each side-table entry is checked the same way, and for its shape: an AES
+ * round pair (norm or degree-7) has a state of 16 bytes, a Grostl round
+ * pair a state of 8 bytes per column and at most 16 columns, and a
+ * syndrome entry a column count n0 * p that fits in 32 bits.  A less-than
+ * entry has a width of at most VOLEITH_QS_D_MAX - 1 (31; the macro is in
+ * proof/qs_degree.h).
+ *
+ * Bits by construction.  The less-than and the syndrome relation hold over
+ * wires that carry 0x00 or 0x01, and a wire of this circuit carries any
+ * byte.  The validator refuses a less-than operand wire or a syndrome index
+ * wire that is not a bit by construction.  A wire is one when it is
+ *
+ *   - a constant 0x00 or 0x01;
+ *   - a linear map whose rows other than row 0 are zero (one output bit);
+ *   - a wire w with the constraint voleith_gf8_assert_product(c, w, w, w);
+ *   - the output of voleith_gf8_add_xor, voleith_gf8_add_mul or
+ *     voleith_gf8_add_square over such wires, or of voleith_gf8_add_xor_const
+ *     over one with a constant 0x00 or 0x01.
+ *
+ * A witness or an instance wire is a bit only with the product constraint.
+ * Every other wire is refused, also one that happens to be a bit for
+ * another reason: the rule is a sufficient condition the validator can
+ * check on the circuit, not a decision procedure.  Refused for that reason
+ * are the outputs of voleith_gf8_add_scale_instance and
+ * voleith_gf8_add_mux_instance over bits (a bit scaled or selected by an
+ * instance bit), a nibble, a norm embedding, a wire with
+ * voleith_gf8_assert_product3(c, w, w, w, w), and a wire with the product
+ * constraint in other positions (w * x = w).  Such a wire becomes an
+ * operand with voleith_gf8_assert_product(c, w, w, w) on it, which costs no
+ * VOLE slot.
+ *
+ * Returns 0 on success, -1 if any reference is out of range, an entry is
+ * malformed, an operand wire is not a bit by construction, c is NULL, or
+ * an allocation failed (a circuit with a less-than or a syndrome entry
+ * needs one).  Called automatically by the GF(2⁸) prove /
+ * verify entry points to fail fast on a malformed circuit (covering L-N2
+ * from the 1.2.0 security review).  Available as a public function so callers
  * that accept circuits from less-trusted sources can validate
  * up-front.
  */
@@ -671,37 +727,43 @@ int voleith_gf8_circuit_validate(const voleith_gf8_circuit_t *c);
  * Returns pointer to the internal array of wire_count entries.
  * Valid until the next modification of the circuit.
  */
-const gf8_wire_entry_t *
+const voleith_gf8_wire_entry_t *
 voleith_gf8_circuit_wires(const voleith_gf8_circuit_t *c);
 
 /*
  * Read-only access to the constraint table.
  */
-const gf8_constraint_entry_t *
+const voleith_gf8_constraint_entry_t *
 voleith_gf8_circuit_constraints(const voleith_gf8_circuit_t *c);
 
 /*
  * Assert value(A) < value(B) as unsigned width-bit integers.  a_bits and
  * b_bits are MSB-first arrays of `width` bit wires each, every wire holding
- * 0x00 or 0x01 (the builder does not enforce boolean-ness; extract bits via a
- * free linear map so they are auto-boolean).  Zero VOLE slots.  Raises the
- * circuit's QS opening degree to width+1.
+ * 0x00 or 0x01.  The builder takes any wire; voleith_gf8_circuit_validate
+ * (and so prove and verify) refuses an operand wire that is not a bit by
+ * construction (see there: a one-bit linear map, or a wire w with
+ * voleith_gf8_assert_product(c, w, w, w)), and a width above
+ * VOLEITH_QS_D_MAX - 1 (31).  Zero VOLE slots.  Raises the circuit's QS opening
+ * degree to width+1.
  */
-void voleith_gf8_assert_lt(voleith_gf8_circuit_t *c, const gf8_wire_id *a_bits,
-                           const gf8_wire_id *b_bits, unsigned int width);
+void voleith_gf8_assert_lt(voleith_gf8_circuit_t *c,
+                           const voleith_gf8_wire_id *a_bits,
+                           const voleith_gf8_wire_id *b_bits,
+                           unsigned int width);
 
 /*
  * Read-only access to the less-than constraint table and its shared bit pool
  * (for QuickSilver prove/verify and evaluation).
  */
 size_t voleith_gf8_circuit_lt_count(const voleith_gf8_circuit_t *c);
-const gf8_lt_entry_t *
+const voleith_gf8_lt_entry_t *
 voleith_gf8_circuit_lt_constraints(const voleith_gf8_circuit_t *c);
-const gf8_wire_id *voleith_gf8_circuit_lt_bits(const voleith_gf8_circuit_t *c);
+const voleith_gf8_wire_id *
+voleith_gf8_circuit_lt_bits(const voleith_gf8_circuit_t *c);
 
 /*
  * Assert one AES norm S-box round-pair (FAEST paired-round norm; see
- * gf8_norm_entry_t).  Emits the paired-round reset relation for `nst` state
+ * voleith_gf8_norm_entry_t).  Emits the paired-round reset relation for `nst` state
  * bytes as a zero-slot, d = 2 constraint family (qs_degree unchanged).  The
  * isolated per-byte norm relation c * a^2 * a^16 = a is emitted separately by
  * the caller through voleith_gf8_assert_product3.
@@ -712,14 +774,15 @@ const gf8_wire_id *voleith_gf8_circuit_lt_bits(const voleith_gf8_circuit_t *c);
  *             not the raw nibble).
  *   s_tilde   nst committed odd-round reset-state wires.
  *   k0        nst round-key wires added in the odd round.
- *   nst       state size in bytes (16 for AES).
+ *   nst       state size in bytes.  MUST be 16: the validator refuses an
+ *             entry of any other size.
  *   last_pair 1 if this pair's second round is the final round (no MixColumns).
  */
 void voleith_gf8_assert_aes_norm_roundpair(voleith_gf8_circuit_t *c,
-                                           const gf8_wire_id *state_in,
-                                           const gf8_wire_id *norm,
-                                           const gf8_wire_id *s_tilde,
-                                           const gf8_wire_id *k0,
+                                           const voleith_gf8_wire_id *state_in,
+                                           const voleith_gf8_wire_id *norm,
+                                           const voleith_gf8_wire_id *s_tilde,
+                                           const voleith_gf8_wire_id *k0,
                                            unsigned int nst, int last_pair);
 
 /*
@@ -727,9 +790,9 @@ void voleith_gf8_assert_aes_norm_roundpair(voleith_gf8_circuit_t *c,
  * pool (for QuickSilver prove/verify and evaluation).
  */
 size_t voleith_gf8_circuit_norm_count(const voleith_gf8_circuit_t *c);
-const gf8_norm_entry_t *
+const voleith_gf8_norm_entry_t *
 voleith_gf8_circuit_norm_constraints(const voleith_gf8_circuit_t *c);
-const gf8_wire_id *
+const voleith_gf8_wire_id *
 voleith_gf8_circuit_norm_wires(const voleith_gf8_circuit_t *c);
 
 /*
@@ -753,9 +816,9 @@ voleith_gf8_circuit_norm_wires(const voleith_gf8_circuit_t *c);
  *             public AddRoundConstant added before the odd SubBytes.
  */
 void voleith_gf8_assert_grostl_norm_roundpair(
-    voleith_gf8_circuit_t *c, const gf8_wire_id *state_in,
-    const gf8_wire_id *norm, const gf8_wire_id *s_tilde, unsigned int nst,
-    unsigned int cols, const uint8_t shift[8], int is_q,
+    voleith_gf8_circuit_t *c, const voleith_gf8_wire_id *state_in,
+    const voleith_gf8_wire_id *norm, const voleith_gf8_wire_id *s_tilde,
+    unsigned int nst, unsigned int cols, const uint8_t shift[8], int is_q,
     unsigned int odd_round);
 
 /*
@@ -763,14 +826,14 @@ void voleith_gf8_assert_grostl_norm_roundpair(
  * shared wire pool (for QuickSilver prove/verify and evaluation).
  */
 size_t voleith_gf8_circuit_grostl_norm_count(const voleith_gf8_circuit_t *c);
-const gf8_grostl_norm_entry_t *
+const voleith_gf8_grostl_norm_entry_t *
 voleith_gf8_circuit_grostl_norm_constraints(const voleith_gf8_circuit_t *c);
-const gf8_wire_id *
+const voleith_gf8_wire_id *
 voleith_gf8_circuit_grostl_norm_wires(const voleith_gf8_circuit_t *c);
 
 /*
  * Assert nst degree-7 AES S-box evaluations out[i] = Sbox(in[i]) (see
- * gf8_d7_entry_t).  The cipher-agnostic degree-7 S-box core: AES (A2) and
+ * voleith_gf8_d7_entry_t).  The cipher-agnostic degree-7 S-box core: AES (A2) and
  * Grostl (G1) call it per S-box and wrap their own linear-layer / MitM asserts
  * around it, exactly as both call voleith_gf8_assert_product3 for the norm
  * twins.  Zero VOLE slots (no intermediate commitments).  Raises the circuit's
@@ -780,20 +843,23 @@ voleith_gf8_circuit_grostl_norm_wires(const voleith_gf8_circuit_t *c);
  *   out  nst S-box output byte wires (caller-chosen kind).
  *   nst  number of S-boxes.
  */
-void voleith_gf8_assert_d7_sbox(voleith_gf8_circuit_t *c, const gf8_wire_id *in,
-                                const gf8_wire_id *out, unsigned int nst);
+void voleith_gf8_assert_d7_sbox(voleith_gf8_circuit_t *c,
+                                const voleith_gf8_wire_id *in,
+                                const voleith_gf8_wire_id *out,
+                                unsigned int nst);
 
 /*
  * Read-only access to the degree-7 S-box constraint table and its shared wire
  * pool (for QuickSilver prove/verify and evaluation).
  */
 size_t voleith_gf8_circuit_d7_count(const voleith_gf8_circuit_t *c);
-const gf8_d7_entry_t *
+const voleith_gf8_d7_entry_t *
 voleith_gf8_circuit_d7_constraints(const voleith_gf8_circuit_t *c);
-const gf8_wire_id *voleith_gf8_circuit_d7_wires(const voleith_gf8_circuit_t *c);
+const voleith_gf8_wire_id *
+voleith_gf8_circuit_d7_wires(const voleith_gf8_circuit_t *c);
 
 /*
- * Assert one AES degree-7 meet-in-the-middle round pair (see gf8_aes_d7_entry_t):
+ * Assert one AES degree-7 meet-in-the-middle round pair (see voleith_gf8_aes_d7_entry_t):
  * matches the forward round evaluation of `state_in` under round key `k_odd`
  * against the backward reconstruction from the committed post-ShiftRows state
  * `s_tilde`, per state byte.  Zero VOLE slots.  Raises the circuit's QS opening
@@ -802,12 +868,13 @@ const gf8_wire_id *voleith_gf8_circuit_d7_wires(const voleith_gf8_circuit_t *c);
  *   state_in  nst round-(2r+1) S-box input byte wires.
  *   s_tilde   nst committed post-ShiftRows state byte wires of round 2r+2.
  *   k_odd     nst round-key wires (k_{2r+1}).
- *   nst       state size in bytes (16 for AES).
+ *   nst       state size in bytes.  MUST be 16: the validator refuses an
+ *             entry of any other size.
  */
 void voleith_gf8_assert_aes_d7_roundpair(voleith_gf8_circuit_t *c,
-                                         const gf8_wire_id *state_in,
-                                         const gf8_wire_id *s_tilde,
-                                         const gf8_wire_id *k_odd,
+                                         const voleith_gf8_wire_id *state_in,
+                                         const voleith_gf8_wire_id *s_tilde,
+                                         const voleith_gf8_wire_id *k_odd,
                                          unsigned int nst);
 
 /*
@@ -815,14 +882,14 @@ void voleith_gf8_assert_aes_d7_roundpair(voleith_gf8_circuit_t *c,
  * wire pool (for QuickSilver prove/verify and evaluation).
  */
 size_t voleith_gf8_circuit_aes_d7_count(const voleith_gf8_circuit_t *c);
-const gf8_aes_d7_entry_t *
+const voleith_gf8_aes_d7_entry_t *
 voleith_gf8_circuit_aes_d7_constraints(const voleith_gf8_circuit_t *c);
-const gf8_wire_id *
+const voleith_gf8_wire_id *
 voleith_gf8_circuit_aes_d7_wires(const voleith_gf8_circuit_t *c);
 
 /*
  * Assert one Grostl degree-7 meet-in-the-middle round pair (see
- * gf8_grostl_d7_entry_t): the Grostl sibling of
+ * voleith_gf8_grostl_d7_entry_t): the Grostl sibling of
  * voleith_gf8_assert_aes_d7_roundpair, matching the forward evaluation of the
  * even-round S-box input `state_in` through the odd-round AddRoundConstant
  * against the backward reconstruction from the committed odd-round reset state
@@ -842,8 +909,8 @@ voleith_gf8_circuit_aes_d7_wires(const voleith_gf8_circuit_t *c);
  *   odd_round the round number of the pair's odd (second) round.
  */
 void voleith_gf8_assert_grostl_d7_roundpair(voleith_gf8_circuit_t *c,
-                                            const gf8_wire_id *state_in,
-                                            const gf8_wire_id *s_tilde,
+                                            const voleith_gf8_wire_id *state_in,
+                                            const voleith_gf8_wire_id *s_tilde,
                                             unsigned int nst, unsigned int cols,
                                             const uint8_t shift[8], int is_q,
                                             unsigned int odd_round);
@@ -853,19 +920,25 @@ void voleith_gf8_assert_grostl_d7_roundpair(voleith_gf8_circuit_t *c,
  * wire pool (for QuickSilver prove/verify and evaluation).
  */
 size_t voleith_gf8_circuit_grostl_d7_count(const voleith_gf8_circuit_t *c);
-const gf8_grostl_d7_entry_t *
+const voleith_gf8_grostl_d7_entry_t *
 voleith_gf8_circuit_grostl_d7_constraints(const voleith_gf8_circuit_t *c);
-const gf8_wire_id *
+const voleith_gf8_wire_id *
 voleith_gf8_circuit_grostl_d7_wires(const voleith_gf8_circuit_t *c);
 
 /*
  * Assert the QC-MDPC syndrome relation s = M * e^T (global-bit
- * equality-polynomial form; see gf8_syndrome_entry_t).
+ * equality-polynomial form; see voleith_gf8_syndrome_entry_t).
  *
  *   idx_bit_wires  t*idx_bits MSB-first index bit wires (index k, bit b at
- *                  idx_bit_wires[k*idx_bits + b]); each wire holds 0x00/0x01
- *                  (extract via a free linear map so they are auto-boolean).
- *   s_bit_wires    p syndrome bit wires (public / instance), s_j at [j].
+ *                  idx_bit_wires[k*idx_bits + b]); each wire holds 0x00/0x01.
+ *                  voleith_gf8_circuit_validate refuses an index wire that
+ *                  is not a bit by construction (see there).
+ *   s_bit_wires    p syndrome bit wires, s_j at [j].  Each MUST be public:
+ *                  an instance wire, a constant, or a gate with no VOLE
+ *                  slot over public wires.  The prover and the verifier
+ *                  take s as known values, so a proof over a committed s
+ *                  does not verify; voleith_gf8_circuit_validate (and so
+ *                  prove and verify) refuses such an entry.
  *   M              (n0-1) circulant first-row blocks of block_bytes each,
  *                  the buffer voleith_rs_opener_argus_syndrome() consumes;
  *                  copied into the circuit.  NULL only if n0 == 1.
@@ -874,18 +947,18 @@ voleith_gf8_circuit_grostl_d7_wires(const voleith_gf8_circuit_t *c);
  * QS opening degree to idx_bits.
  */
 void voleith_gf8_assert_syndrome(voleith_gf8_circuit_t *c,
-                                 const gf8_wire_id *idx_bit_wires,
-                                 const gf8_wire_id *s_bit_wires, uint32_t t,
-                                 uint32_t idx_bits, uint32_t p, uint32_t n0,
-                                 const uint8_t *M);
+                                 const voleith_gf8_wire_id *idx_bit_wires,
+                                 const voleith_gf8_wire_id *s_bit_wires,
+                                 uint32_t t, uint32_t idx_bits, uint32_t p,
+                                 uint32_t n0, const uint8_t *M);
 
 /*
  * Read-only access to the syndrome constraint table and its shared bit pool.
  */
 size_t voleith_gf8_circuit_syndrome_count(const voleith_gf8_circuit_t *c);
-const gf8_syndrome_entry_t *
+const voleith_gf8_syndrome_entry_t *
 voleith_gf8_circuit_syndrome_constraints(const voleith_gf8_circuit_t *c);
-const gf8_wire_id *
+const voleith_gf8_wire_id *
 voleith_gf8_circuit_syndrome_bits(const voleith_gf8_circuit_t *c);
 
 /* ================================================================
@@ -905,7 +978,14 @@ voleith_gf8_circuit_syndrome_bits(const voleith_gf8_circuit_t *c);
  *             wire_vals[i] is the GF(2⁸) value of wire i.
  *
  * Returns 1 if all constraints are satisfied, 0 otherwise.
- * Returns -1 on error (NULL circuit or NULL output buffer).
+ * Returns -1 on error: a NULL circuit or output buffer, or a failed
+ * allocation (the check of a syndrome entry allocates).
+ *
+ * A syndrome entry does not hold when one of its syndrome wires or index
+ * wires has a value other than 0x00 or 0x01, and a less-than entry does not
+ * hold when one of its operand wires has: the prover and the verifier use
+ * the whole value.  The evaluator does not validate; it says so for a
+ * circuit the validator would refuse as well.
  */
 int voleith_gf8_circuit_eval(const voleith_gf8_circuit_t *c,
                              const uint8_t *witness, const uint8_t *instance,
@@ -915,7 +995,8 @@ int voleith_gf8_circuit_eval(const voleith_gf8_circuit_t *c,
  * Check whether all constraints are satisfied given a wire_vals buffer
  * produced by voleith_gf8_circuit_eval().
  *
- * Returns 1 if all constraints pass, 0 if any fail.
+ * Returns 1 if all constraints pass, 0 if any fail, -1 if an allocation
+ * failed (the check of a syndrome entry allocates).
  */
 int voleith_gf8_circuit_check_constraints(const voleith_gf8_circuit_t *c,
                                           const uint8_t *wire_vals);

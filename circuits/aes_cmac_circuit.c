@@ -22,6 +22,7 @@
 
 #include "aes_cmac_circuit.h"
 #include "aes_circuit.h"
+#include "circuit_fail.h"
 
 /* ================================================================
  * Internal helpers
@@ -51,11 +52,12 @@
  * The conditional XOR uses only XOR gates - no AND gates.
  */
 static void
-shift_xor_rb(voleith_circuit_t *c, const wire_id in[128], wire_id out[128])
+shift_xor_rb(voleith_circuit_t *c, const voleith_wire_id in[128],
+             voleith_wire_id out[128])
 {
-    wire_id msb = in[7]; /* MSB of block = bit 7 of byte 0 */
+    voleith_wire_id msb = in[7]; /* MSB of block = bit 7 of byte 0 */
 
-    wire_id shifted[128];
+    voleith_wire_id shifted[128];
     for (int k = 0; k < 15; k++) {
         for (int b = 1; b < 8; b++)
             shifted[8 * k + b] = in[8 * k + b - 1];
@@ -76,18 +78,18 @@ shift_xor_rb(voleith_circuit_t *c, const wire_id in[128], wire_id out[128])
 }
 
 static void
-aes_call(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
-         const wire_id inp[128], wire_id outp[128])
+aes_call(voleith_circuit_t *c, const voleith_wire_id *key, size_t key_bits,
+         const voleith_wire_id inp[128], voleith_wire_id outp[128])
 {
     if (key_bits == 128)
-        aes128_circuit(c, key, inp, outp);
+        voleith_aes128_circuit(c, key, inp, outp);
     else
-        aes256_circuit(c, key, inp, outp);
+        voleith_aes256_circuit(c, key, inp, outp);
 }
 
 static void
-xor_blocks(voleith_circuit_t *c, const wire_id a[128], const wire_id b[128],
-           wire_id out[128])
+xor_blocks(voleith_circuit_t *c, const voleith_wire_id a[128],
+           const voleith_wire_id b[128], voleith_wire_id out[128])
 {
     for (int i = 0; i < 128; i++)
         out[i] = voleith_circuit_add_xor(c, a[i], b[i]);
@@ -98,20 +100,37 @@ xor_blocks(voleith_circuit_t *c, const wire_id a[128], const wire_id b[128],
  * ================================================================ */
 
 void
-aes_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
-                 const wire_id *message, size_t message_bits, wire_id tag[128])
+voleith_aes_cmac_circuit(voleith_circuit_t *c, const voleith_wire_id *key,
+                         size_t key_bits, const voleith_wire_id *message,
+                         size_t message_bits, voleith_wire_id tag[128])
 {
+    /*
+     * The block structure below counts whole bytes, and aes_call takes any
+     * key length other than 128 as 256.  A message that is not a whole number
+     * of bytes would lose its trailing bits and a 192-bit key would be read
+     * as a longer one, each with the circuit still reporting ok.  Refuse
+     * both: nothing is added and the ok flag is cleared.
+     */
+    if (key == NULL || tag == NULL || (key_bits != 128 && key_bits != 256) ||
+        (message_bits % 8) != 0 || (message == NULL && message_bits != 0)) {
+        if (tag != NULL)
+            for (int i = 0; i < 128; i++)
+                tag[i] = VOLEITH_WIRE_ID_INVALID;
+        voleith_circuit_fail(c);
+        return;
+    }
+
     /* ------------------------------------------------------------------
      * Subkey generation.
      * ------------------------------------------------------------------ */
-    wire_id zero[128];
+    voleith_wire_id zero[128];
     for (int i = 0; i < 128; i++)
         zero[i] = voleith_circuit_add_const(c, 0);
 
-    wire_id L[128];
+    voleith_wire_id L[128];
     aes_call(c, key, key_bits, zero, L);
 
-    wire_id K1[128], K2[128];
+    voleith_wire_id K1[128], K2[128];
     shift_xor_rb(c, L, K1);
     shift_xor_rb(c, K1, K2);
 
@@ -127,7 +146,7 @@ aes_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
      * CBC-MAC: X0 = 0^128.
      * Process complete blocks except the last one.
      * ------------------------------------------------------------------ */
-    wire_id X[128];
+    voleith_wire_id X[128];
     for (int i = 0; i < 128; i++)
         X[i] = voleith_circuit_add_const(c, 0);
 
@@ -135,7 +154,7 @@ aes_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
                          ? n_full_blocks
                          : (n_full_blocks > 0 ? n_full_blocks - 1 : 0);
     for (size_t blk = 0; blk < n_inner; blk++) {
-        wire_id inp[128];
+        voleith_wire_id inp[128];
         xor_blocks(c, X, message + blk * 128, inp);
         aes_call(c, key, key_bits, inp, X);
     }
@@ -143,11 +162,11 @@ aes_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
     /* ------------------------------------------------------------------
      * Last block: M_last XOR chaining value.
      * ------------------------------------------------------------------ */
-    wire_id last_inp[128];
+    voleith_wire_id last_inp[128];
 
     if (!needs_padding) {
         /* M_last = M[n_full_blocks-1] XOR K1 */
-        wire_id m_xor_k[128];
+        voleith_wire_id m_xor_k[128];
         xor_blocks(c, message + (n_full_blocks - 1) * 128, K1, m_xor_k);
         xor_blocks(c, X, m_xor_k, last_inp);
     } else {
@@ -158,7 +177,7 @@ aes_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
          *   Bytes (last_bytes+1)..15: 0x00
          * Then XOR with K2 and the chaining value X.
          */
-        wire_id padded[128];
+        voleith_wire_id padded[128];
 
         for (size_t b = 0; b < last_bytes; b++)
             for (int bit = 0; bit < 8; bit++)
@@ -174,7 +193,7 @@ aes_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
             for (int bit = 0; bit < 8; bit++)
                 padded[b * 8 + bit] = voleith_circuit_add_const(c, 0);
 
-        wire_id m_xor_k[128];
+        voleith_wire_id m_xor_k[128];
         xor_blocks(c, padded, K2, m_xor_k);
         xor_blocks(c, X, m_xor_k, last_inp);
     }

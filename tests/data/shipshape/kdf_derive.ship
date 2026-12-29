@@ -1,0 +1,16 @@
+# Key derivation with a public result: prove you know the key-derivation
+# key K such that KDF(K, fixed)[0 .. 31] = okm, for a public 20-byte fixed
+# input.  The KDF is the counter mode of NIST SP 800-108 over AES-CMAC.
+# Demonstrates a selector: the output length, 32, is written in the bracket
+# after the entry name; it is a build-time value, not a wire.  The entry is
+# the norm S-box form, for the v2 parameter sets; kdf/ctr_cmac_aes_128_d7 is
+# the same statement for the v3 sets.
+.shipshape 2
+field GF(2^8) irreducible 0x11B
+stdlib crypto-v1
+
+WITNESS  -> %key   : byte[16]
+INSTANCE -> %fixed : byte[20]
+INSTANCE -> %okm   : byte[32]
+stdlib/crypto/kdf/ctr_cmac_aes_128_norm[32](%key, %fixed) -> %derived
+ASSERT_EQUAL %derived %okm

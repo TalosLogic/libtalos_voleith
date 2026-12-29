@@ -5,13 +5,11 @@
  * node_hash_grostl_norm_gf8.c - fixed-input Grostl node-hash vts with
  * the FAEST paired-round norm S-box.  See node_hash_grostl_norm_gf8.h.
  *
- * The construction bodies and IV constants are shared with the frozen
- * vts through node_hash_grostl_gf8_internal.h; this file is the norm
- * instantiation, driving the shared vt macros with norm = 1.  Same node
- * output as the frozen vts, smaller witness (a clean 0.75: Grostl has
- * no key schedule, so every S-box shrinks).  The software helpers
- * (leaf_hash / inode_hash) are reused unchanged: the node output is
- * identical, so they carry no norm flag.
+ * The construction bodies and IV constants are shared with the d7 vts
+ * through node_hash_grostl_gf8_internal.h; this file is the norm
+ * instantiation, driving the shared vt macros with norm = 1.  The
+ * software helpers (leaf_hash / inode_hash) are shared too: the node
+ * output does not depend on the data path, so they carry no norm flag.
  */
 
 #include "node_hash_grostl_norm_gf8.h"

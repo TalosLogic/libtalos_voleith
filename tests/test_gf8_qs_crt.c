@@ -59,15 +59,15 @@ field_mul(unsigned int lambda, const uint8_t *a, const uint8_t *b, uint8_t *r)
     gf2x_t ga, gb, gm, gr;
     unsigned int k;
 
-    gf2x_load_bytes(&ga, a, lb);
-    gf2x_load_bytes(&gb, b, lb);
-    gf2x_zero(&gm);
-    gf2x_setbit(&gm, lambda);
+    voleith_gf2x_load_bytes(&ga, a, lb);
+    voleith_gf2x_load_bytes(&gb, b, lb);
+    voleith_gf2x_zero(&gm);
+    voleith_gf2x_setbit(&gm, lambda);
     for (k = 0; k < 12u; k++)
         if ((red >> k) & 1u)
-            gf2x_setbit(&gm, k);
-    gf2x_mulmod(&gr, &ga, &gb, &gm);
-    gf2x_store_bytes(&gr, r, lb);
+            voleith_gf2x_setbit(&gm, k);
+    voleith_gf2x_mulmod(&gr, &ga, &gb, &gm);
+    voleith_gf2x_store_bytes(&gr, r, lb);
 }
 
 static void
@@ -82,10 +82,10 @@ run(unsigned int lambda)
     uint8_t witness[2] = {val_a, val_b};
     uint8_t instance[1];
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb);
-    gf8_wire_id wexp = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb);
+    voleith_gf8_wire_id wexp = voleith_gf8_add_instance(c);
 
     size_t ell = voleith_gf8_qs_ell(c);
     size_t n_cbits = ell * 8u;
@@ -150,7 +150,7 @@ run(unsigned int lambda)
         a_out[i] = ad + (size_t)i * nb;
 
     pr = voleith_gf8_qs_prove_crt(c, witness, instance, lambda, u, Vc, ubar,
-                                  vbar, chall_2, d_out, a_out);
+                                  vbar, chall_2, d_out, a_out, 0);
     snprintf(name, sizeof(name), "lambda=%u prove_crt ok", lambda);
     check(name, pr == 0);
 
@@ -158,7 +158,7 @@ run(unsigned int lambda)
     for (i = 1; i <= d; i++)
         a_in[i] = a_out[i];
     vr = voleith_gf8_qs_verify_crt(c, instance, lambda, Qc, d_out, qbar, delta,
-                                   chall_2, a_in, a0_v);
+                                   chall_2, a_in, a0_v, 0);
     snprintf(name, sizeof(name), "lambda=%u verify_crt ok", lambda);
     check(name, vr == 0);
 
@@ -173,7 +173,7 @@ run(unsigned int lambda)
         a_out[1][0] ^= 0x01u;
         a_in[1] = a_out[1];
         voleith_gf8_qs_verify_crt(c, instance, lambda, Qc, d_out, qbar, delta,
-                                  chall_2, a_in, a0_v);
+                                  chall_2, a_in, a0_v, 0);
         snprintf(name, sizeof(name), "lambda=%u tamper a1 detected", lambda);
         check(name, memcmp(a_out[0], a0_v, nb) != 0);
         a_out[1][0] = saved;

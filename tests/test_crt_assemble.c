@@ -73,21 +73,22 @@ place_identity(const vcrt_tables_t *t, const vcrt_place_algo_t *alg)
 
     for (unsigned int i = 0; i < t->lambda; i++) {
         for (unsigned int c = 0; c < alg->nres; c++)
-            gf2x_zero(&rhs[c]);
+            voleith_gf2x_zero(&rhs[c]);
         for (unsigned int e = 0; e < alg->ngate; e++) {
-            if (!gf2x_getbit(&alg->F[e], i))
+            if (!voleith_gf2x_getbit(&alg->F[e], i))
                 continue;
             for (unsigned int c = 0; c < alg->nres; c++)
                 if ((alg->O[c] >> e) & 1)
-                    gf2x_add(&rhs[c], &rhs[c], &alg->G[e]);
+                    voleith_gf2x_add(&rhs[c], &rhs[c], &alg->G[e]);
         }
         for (unsigned int j = 0; j < t->n_delta; j++) {
             gf2x_t f;
 
-            gf2x_shl(&f, &t->wcrt[j], i); /* x^i . delta = x^i . wcrt[j] */
+            voleith_gf2x_shl(&f, &t->wcrt[j],
+                             i); /* x^i . delta = x^i . wcrt[j] */
             for (unsigned int c = 0; c < alg->nres; c++) {
                 unsigned int lhs = dot(&alg->resN[c], &f);
-                unsigned int r = gf2x_getbit(&rhs[c], j);
+                unsigned int r = voleith_gf2x_getbit(&rhs[c], j);
 
                 if (lhs != r)
                     return 0;
@@ -114,7 +115,8 @@ main(void)
         int all = 1, sizes = 1;
 
         snprintf(name, sizeof(name), "%s build", set_names[s]);
-        if (vcrt_build(t, sets[s]) != 0 || vcrt_portfolio_build(t, pf) != 0) {
+        if (voleith_vcrt_build(t, sets[s]) != 0 ||
+            voleith_vcrt_portfolio_build(t, pf) != 0) {
             check(name, 0);
             continue;
         }
@@ -123,7 +125,7 @@ main(void)
         for (unsigned int p = 0; p < pf->n_places; p++) {
             const vcrt_place_t *place = &pf->place[p];
 
-            if (vcrt_place_algo_build(t, place, alg) != 0) {
+            if (voleith_vcrt_place_algo_build(t, place, alg) != 0) {
                 all = 0;
                 sizes = 0;
                 break;

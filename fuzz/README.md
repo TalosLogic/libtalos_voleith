@@ -8,10 +8,11 @@ deterministic adversarial regression corpus build on it.
 
 | Harness | Entry point | Source |
 |---------|-------------|--------|
-| `fuzz_shipshape` | `voleith_shipshape_parse_buffer` | `fuzz_shipshape.c` |
+| `fuzz_shipshape` | `voleith_shipshape_parse_buffer`, then `voleith_shipshape_witness_gen` on what parsed | `fuzz_shipshape.c` |
 | `fuzz_bristol` | `voleith_bristol_parse_buffer` | `fuzz_bristol.c` |
 | `fuzz_rs_unpack` | `voleith_rs_sig_unpack` | `fuzz_rs_unpack.c` |
 | `fuzz_rs_verify` | `voleith_rs_verify` | `fuzz_rs_verify.c` |
+| `fuzz_verify` | `voleith_verify`, `voleith_gf8_verify`, `voleith_gf16_verify` | `fuzz_verify.c` |
 
 The two `fuzz_rs_*` harnesses are the 1.8.0 security-review follow-up: fuzz the
 two attacker-controlled entry points of the composable ring signature, the
@@ -82,12 +83,13 @@ jobs already wrap the harnesses in `setarch -R`.
 ### Bounding resource use
 
 The Shipshape harness passes tight `voleith_shipshape_limits_t` values, so no
-single input drives a large allocation. The Bristol parser has no
-resource-limit struct: the header counts `n_wires` and `n_output_values` each
-drive an unbounded `calloc` (out-of-scope-by-policy: the caller must impose
-limits), so the harness caps them to 2^20 and skips any
-input that exceeds the cap before parsing. Without that cap the fuzzer
-trivially finds a giant-header input and reports a spurious out-of-memory.
+single input drives a large allocation. After a successful parse it runs
+`voleith_shipshape_witness_gen` on all-zero inputs with the self-check and
+ignores the result; it makes and verifies no proof. The Bristol parser bounds its header
+counts against the length of the input and against
+`voleith_bristol_config_t.max_wires` (`parsers/bristol.h`, "Untrusted files");
+the harness sets `max_wires` to 2^20 and does not inspect the header counts
+itself, so an out-of-memory report from `fuzz_bristol` is a finding.
 Keep `-rss_limit_mb` as defense in depth:
 
 ```sh
@@ -132,6 +134,42 @@ just with shallower coverage. A short bounded smoke run:
 setarch -R ./build-fuzz/fuzz/fuzz_rs_verify -max_total_time=60 \
     fuzz/corpus-work/rs_verify
 ```
+
+## CI
+
+`.gitlab-ci.yml` runs `fuzz_shipshape` and `fuzz_verify` (jobs `fuzz-short`
+on merge requests and branches when parser, proof, VOLE, CRT, core or
+harness code changed; `fuzz-long` on a schedule). The runner allows one hour
+for a pipeline, all jobs together, so the fuzzing time is one budget for the
+job: `FUZZ_TOTAL_SECONDS` (60 for the short job, 600 for the long one) is
+divided equally among the `FUZZ_HARNESSES` harnesses the script runs. A
+harness added to the script takes its share from the others and does not
+lengthen the job. `fuzz_bristol`, `fuzz_rs_unpack` and `fuzz_rs_verify` are
+built by hand only.
+
+## Raw-verifier harness
+
+`fuzz_verify` feeds the fuzzer's bytes to the three raw verifiers as a
+proof. The trusted side is fixed in `fuzz_verify_common.h`: a small circuit
+per field, the public instance and the `fs_seed`. The first input byte
+selects one of six cases (GF(2), GF(2^8), GF(2^16), each under `em_128f` and
+`em_128f_v3`); the rest is the proof, header included.
+
+A proof has one valid length per case and random bytes do not pass the
+header check, so `fuzz_verify_seedgen` writes one valid proof per case. Like
+the ring-signature seeds they are binary and regenerable and go under
+`corpus-work/`:
+
+```sh
+mkdir -p fuzz/corpus-work/verify
+./build-fuzz/fuzz/fuzz_verify_seedgen fuzz/corpus-work
+setarch -R ./build-fuzz/fuzz/fuzz_verify -max_total_time=60 \
+    fuzz/corpus-work/verify
+```
+
+The harness ignores the verdict: it is for memory safety and termination.
+One execution is a full verification (about 2 ms on a small statement), so
+it runs a few hundred inputs a second.
 
 ## Seed corpus
 

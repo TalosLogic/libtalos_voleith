@@ -152,13 +152,13 @@ eval_kdf_circuit(const uint8_t *key, int key_bits, const uint8_t *fixed_input,
         return;
     }
 
-    wire_id key_wires[256];
+    voleith_wire_id key_wires[256];
     for (int i = 0; i < key_bits; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
 
-    wire_id *fi_wires = NULL;
+    voleith_wire_id *fi_wires = NULL;
     if (fixed_input_bytes > 0) {
-        fi_wires = calloc(fixed_input_bytes * 8, sizeof(wire_id));
+        fi_wires = calloc(fixed_input_bytes * 8, sizeof(voleith_wire_id));
         if (!fi_wires) {
             voleith_circuit_free(c);
             memset(output, 0, output_bytes);
@@ -169,7 +169,7 @@ eval_kdf_circuit(const uint8_t *key, int key_bits, const uint8_t *fixed_input,
     }
 
     size_t output_bits = output_bytes * 8;
-    wire_id *out_wires = calloc(output_bits, sizeof(wire_id));
+    voleith_wire_id *out_wires = calloc(output_bits, sizeof(voleith_wire_id));
     if (!out_wires) {
         free(fi_wires);
         voleith_circuit_free(c);
@@ -177,8 +177,8 @@ eval_kdf_circuit(const uint8_t *key, int key_bits, const uint8_t *fixed_input,
         return;
     }
 
-    kdf_ctr_cmac_circuit(c, key_wires, (size_t)key_bits, fi_wires,
-                         fixed_input_bytes * 8, out_wires, output_bits);
+    voleith_kdf_ctr_cmac_circuit(c, key_wires, (size_t)key_bits, fi_wires,
+                                 fixed_input_bytes * 8, out_wires, output_bits);
 
     size_t n_wires = voleith_circuit_wire_count(c);
     uint8_t *vals = calloc((n_wires + 7) / 8, 1);
@@ -196,7 +196,7 @@ eval_kdf_circuit(const uint8_t *key, int key_bits, const uint8_t *fixed_input,
     for (size_t byte_idx = 0; byte_idx < output_bytes; byte_idx++) {
         output[byte_idx] = 0;
         for (int bit = 0; bit < 8; bit++) {
-            wire_id w = out_wires[byte_idx * 8 + bit];
+            voleith_wire_id w = out_wires[byte_idx * 8 + bit];
             output[byte_idx] |=
                 (uint8_t)(((vals[w / 8] >> (w % 8)) & 1) << bit);
         }
@@ -350,35 +350,35 @@ test_and_gate_counts(void)
     /*
      * Case A: empty fixed_input, n=1.
      *   msg_bytes = 4, needs_padding=true, n_cbc_blocks=1.
-     *   CMAC AES calls = 1 + 1 = 2.  AND = 1 × 2 × 7200 = 14400.
+     *   CMAC AES calls = 1 + 1 = 2.  AND = 1 × 2 × 6400 = 12800.
      */
     {
         voleith_circuit_t *c = voleith_circuit_new();
-        wire_id key[128];
+        voleith_wire_id key[128];
         for (int i = 0; i < 128; i++)
             key[i] = voleith_circuit_add_witness(c);
-        wire_id out[128];
-        kdf_ctr_cmac_circuit(c, key, 128, NULL, 0, out, 128);
+        voleith_wire_id out[128];
+        voleith_kdf_ctr_cmac_circuit(c, key, 128, NULL, 0, out, 128);
         size_t got = voleith_circuit_and_gate_count(c);
-        check("KDF AND gates: empty fixed_input, n=1: 1×2×7200 = 14400",
-              got == 14400);
+        check("KDF AND gates: empty fixed_input, n=1: 1×2×6400 = 12800",
+              got == 12800);
         voleith_circuit_free(c);
     }
 
     /*
      * Case B: empty fixed_input, n=2.
-     *   Same 4-byte message per call.  AND = 2 × 2 × 7200 = 28800.
+     *   Same 4-byte message per call.  AND = 2 × 2 × 6400 = 25600.
      */
     {
         voleith_circuit_t *c = voleith_circuit_new();
-        wire_id key[128];
+        voleith_wire_id key[128];
         for (int i = 0; i < 128; i++)
             key[i] = voleith_circuit_add_witness(c);
-        wire_id out[256];
-        kdf_ctr_cmac_circuit(c, key, 128, NULL, 0, out, 256);
+        voleith_wire_id out[256];
+        voleith_kdf_ctr_cmac_circuit(c, key, 128, NULL, 0, out, 256);
         size_t got = voleith_circuit_and_gate_count(c);
-        check("KDF AND gates: empty fixed_input, n=2: 2×2×7200 = 28800",
-              got == 28800);
+        check("KDF AND gates: empty fixed_input, n=2: 2×2×6400 = 25600",
+              got == 25600);
         voleith_circuit_free(c);
     }
 
@@ -386,21 +386,21 @@ test_and_gate_counts(void)
      * Case C: 28-byte fixed_input, n=1.
      *   msg_bytes = 4 + 28 = 32 bytes = 2 full blocks, no padding.
      *   n_inner = 1, CMAC AES calls = 1 + 2 = 3.
-     *   AND = 1 × 3 × 7200 = 21600.
+     *   AND = 1 × 3 × 6400 = 19200.
      */
     {
         voleith_circuit_t *c = voleith_circuit_new();
-        wire_id key[128];
+        voleith_wire_id key[128];
         for (int i = 0; i < 128; i++)
             key[i] = voleith_circuit_add_witness(c);
-        wire_id fi[28 * 8];
+        voleith_wire_id fi[28 * 8];
         for (int i = 0; i < 28 * 8; i++)
             fi[i] = voleith_circuit_add_instance(c);
-        wire_id out[128];
-        kdf_ctr_cmac_circuit(c, key, 128, fi, 28 * 8, out, 128);
+        voleith_wire_id out[128];
+        voleith_kdf_ctr_cmac_circuit(c, key, 128, fi, 28 * 8, out, 128);
         size_t got = voleith_circuit_and_gate_count(c);
-        check("KDF AND gates: 28-byte fixed_input, n=1: 1×3×7200 = 21600",
-              got == 21600);
+        check("KDF AND gates: 28-byte fixed_input, n=1: 1×3×6400 = 19200",
+              got == 19200);
         voleith_circuit_free(c);
     }
 }

@@ -40,12 +40,12 @@ gf2x_low_u32(const gf2x_t *p)
 static void
 place_modulus(const vcrt_place_t *place, gf2x_t *m)
 {
-    gf2x_copy(m, &place->q);
+    voleith_gf2x_copy(m, &place->q);
     for (unsigned int e = 1; e < place->mult; e++) {
         gf2x_t tmp;
 
-        gf2x_mul(&tmp, m, &place->q);
-        gf2x_copy(m, &tmp);
+        voleith_gf2x_mul(&tmp, m, &place->q);
+        voleith_gf2x_copy(m, &tmp);
     }
 }
 
@@ -62,17 +62,17 @@ irred_residue_rows(const gf2x_t *mod, unsigned int nres, unsigned int width,
     gf2x_t xk;
 
     for (unsigned int c = 0; c < nres; c++)
-        gf2x_zero(&rows[c]);
-    gf2x_zero(&xk);
-    gf2x_setbit(&xk, 0); /* x^0 = 1 */
+        voleith_gf2x_zero(&rows[c]);
+    voleith_gf2x_zero(&xk);
+    voleith_gf2x_setbit(&xk, 0); /* x^0 = 1 */
     for (unsigned int k = 0; k < width; k++) {
         gf2x_t tmp;
 
         for (unsigned int c = 0; c < nres; c++)
-            if (gf2x_getbit(&xk, c))
-                gf2x_setbit(&rows[c], k);
-        gf2x_shl(&tmp, &xk, 1);
-        gf2x_mod(&xk, &tmp, mod);
+            if (voleith_gf2x_getbit(&xk, c))
+                voleith_gf2x_setbit(&rows[c], k);
+        voleith_gf2x_shl(&tmp, &xk, 1);
+        voleith_gf2x_mod(&xk, &tmp, mod);
     }
 }
 
@@ -87,24 +87,24 @@ residue_rows(const vcrt_place_t *place, const gf2x_t *mod, unsigned int nres,
              unsigned int width, gf2x_t *rows)
 {
     for (unsigned int c = 0; c < nres; c++)
-        gf2x_zero(&rows[c]);
+        voleith_gf2x_zero(&rows[c]);
 
     switch (place->kind) {
     case VCRT_PLACE_X:
         for (unsigned int c = 0; c < nres; c++)
             if (c < width)
-                gf2x_setbit(&rows[c], c);
+                voleith_gf2x_setbit(&rows[c], c);
         break;
     case VCRT_PLACE_X_PLUS_1:
         for (unsigned int c = 0; c < nres; c++)
             for (unsigned int k = 0; k < width; k++)
                 if ((k & c) == c)
-                    gf2x_setbit(&rows[c], k);
+                    voleith_gf2x_setbit(&rows[c], k);
         break;
     case VCRT_PLACE_INFINITY:
         for (unsigned int c = 0; c < nres; c++)
             if (c < width)
-                gf2x_setbit(&rows[c], width - 1 - c);
+                voleith_gf2x_setbit(&rows[c], width - 1 - c);
         break;
     default: /* VCRT_PLACE_IRRED: coefficient c of x^k mod q^e */
         irred_residue_rows(mod, nres, width, rows);
@@ -113,8 +113,8 @@ residue_rows(const vcrt_place_t *place, const gf2x_t *mod, unsigned int nres,
 }
 
 int
-vcrt_place_algo_build(const vcrt_tables_t *t, const vcrt_place_t *place,
-                      vcrt_place_algo_t *out)
+voleith_vcrt_place_algo_build(const vcrt_tables_t *t, const vcrt_place_t *place,
+                              vcrt_place_algo_t *out)
 {
     gf2x_t mod;
     gf2x_t rho_l[VCRT_PLACE_DEG_MAX], rho_n[VCRT_PLACE_DEG_MAX];
@@ -132,19 +132,19 @@ vcrt_place_algo_build(const vcrt_tables_t *t, const vcrt_place_t *place,
     case VCRT_PLACE_INFINITY:
     case VCRT_PLACE_X:
     case VCRT_PLACE_X_PLUS_1:
-        if (vcrt_bilin_short(place->mult, &a) != 0)
+        if (voleith_vcrt_bilin_short(place->mult, &a) != 0)
             return -1;
         nres = place->mult;
         break;
     default: /* VCRT_PLACE_IRRED */
         place_modulus(place, &mod);
         if ((place->qdeg == 6 || place->qdeg == 8) && place->mult == 1) {
-            if (vcrt_bilin_residue_f4(gf2x_low_u32(&place->q), place->qdeg,
-                                      &a) != 0)
+            if (voleith_vcrt_bilin_residue_f4(gf2x_low_u32(&place->q),
+                                              place->qdeg, &a) != 0)
                 return -1;
             nres = place->qdeg;
         } else {
-            if (vcrt_bilin_full(place->degree, &a) != 0)
+            if (voleith_vcrt_bilin_full(place->degree, &a) != 0)
                 return -1;
             nres = place->degree;
             full_based = 1;
@@ -163,25 +163,25 @@ vcrt_place_algo_build(const vcrt_tables_t *t, const vcrt_place_t *place,
     for (unsigned int e = 0; e < a.ngate; e++) {
         gf2x_t gpre;
 
-        gf2x_zero(&out->F[e]);
+        voleith_gf2x_zero(&out->F[e]);
         for (unsigned int c = 0; c < nres; c++)
             if ((a.L[e] >> c) & 1)
-                gf2x_add(&out->F[e], &out->F[e], &rho_l[c]);
+                voleith_gf2x_add(&out->F[e], &out->F[e], &rho_l[c]);
 
-        gf2x_zero(&gpre);
+        voleith_gf2x_zero(&gpre);
         for (unsigned int c = 0; c < nres; c++)
             if ((a.R[e] >> c) & 1)
-                gf2x_add(&gpre, &gpre, &rho_n[c]);
-        gf2x_zero(&out->G[e]);
+                voleith_gf2x_add(&gpre, &gpre, &rho_n[c]);
+        voleith_gf2x_zero(&out->G[e]);
         for (unsigned int j = 0; j < t->n_delta; j++) {
             gf2x_t tmp;
             int bit = 0;
 
-            gf2x_copy(&tmp, &gpre);
+            voleith_gf2x_copy(&tmp, &gpre);
             for (unsigned int w = 0; w < GF2X_WORDS; w++)
                 bit ^= __builtin_popcountll(tmp.w[w] & t->wcrt[j].w[w]);
             if (bit & 1)
-                gf2x_setbit(&out->G[e], j);
+                voleith_gf2x_setbit(&out->G[e], j);
         }
     }
 
@@ -198,7 +198,7 @@ vcrt_place_algo_build(const vcrt_tables_t *t, const vcrt_place_t *place,
         for (unsigned int c = 0; c < nres; c++) {
             out->O[c] = 0;
             for (unsigned int k = 0; k < a.nout; k++)
-                if (gf2x_getbit(&red[c], k))
+                if (voleith_gf2x_getbit(&red[c], k))
                     out->O[c] ^= a.O[k];
         }
     }
@@ -249,11 +249,11 @@ field_poly(unsigned int lambda, gf2x_t *p)
     default:
         return -1;
     }
-    gf2x_zero(p);
-    gf2x_setbit(p, lambda);
+    voleith_gf2x_zero(p);
+    voleith_gf2x_setbit(p, lambda);
     for (unsigned int b = 0; b < 32; b++)
         if ((low >> b) & 1u)
-            gf2x_setbit(p, b);
+            voleith_gf2x_setbit(p, b);
     return 0;
 }
 
@@ -273,8 +273,8 @@ struct assemble_scratch {
 };
 
 int
-vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
-                    vcrt_assembled_t *out)
+voleith_vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
+                            vcrt_assembled_t *out)
 {
     gf2x_t p;
     struct assemble_scratch *s;
@@ -308,18 +308,18 @@ vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
     for (unsigned int pidx = 0; pidx < pf->n_places; pidx++) {
         const vcrt_place_algo_t *a;
 
-        if (vcrt_place_algo_build(t, &pf->place[pidx], &s->alg) != 0)
+        if (voleith_vcrt_place_algo_build(t, &pf->place[pidx], &s->alg) != 0)
             goto done;
         a = &s->alg;
         if (gate_base + a->ngate > VCRT_NMULT_MAX ||
             res_base + a->nres > VCRT_NRES_MAX)
             goto done;
         for (unsigned int e = 0; e < a->ngate; e++) {
-            gf2x_copy(&out->F[gate_base + e], &a->F[e]);
-            gf2x_copy(&out->G[gate_base + e], &a->G[e]);
+            voleith_gf2x_copy(&out->F[gate_base + e], &a->F[e]);
+            voleith_gf2x_copy(&out->G[gate_base + e], &a->G[e]);
         }
         for (unsigned int c = 0; c < a->nres; c++) {
-            gf2x_copy(&s->ev[res_base + c], &a->resN[c]);
+            voleith_gf2x_copy(&s->ev[res_base + c], &a->resN[c]);
             for (unsigned int e = 0; e < a->ngate; e++)
                 if ((a->O[c] >> e) & 1)
                     gatemask_setbit(&s->gO[res_base + c], gate_base + e);
@@ -332,9 +332,9 @@ vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
     /* Step 3a: left inverse X of ev by Gauss-Jordan over the N product
      * columns, each row tagged with its residue-coordinate provenance. */
     for (unsigned int r = 0; r < nres_total; r++) {
-        gf2x_copy(&s->Arow[r], &s->ev[r]);
-        gf2x_zero(&s->tag[r]);
-        gf2x_setbit(&s->tag[r], r);
+        voleith_gf2x_copy(&s->Arow[r], &s->ev[r]);
+        voleith_gf2x_zero(&s->tag[r]);
+        voleith_gf2x_setbit(&s->tag[r], r);
     }
     for (unsigned int c = 0; c < N; c++)
         s->pivrow[c] = -1;
@@ -342,24 +342,24 @@ vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
     for (unsigned int c = 0; c < N && piv < nres_total; c++) {
         unsigned int sel = piv;
 
-        while (sel < nres_total && !gf2x_getbit(&s->Arow[sel], c))
+        while (sel < nres_total && !voleith_gf2x_getbit(&s->Arow[sel], c))
             sel++;
         if (sel == nres_total)
             continue;
         if (sel != piv) {
             gf2x_t tmp;
 
-            gf2x_copy(&tmp, &s->Arow[piv]);
-            gf2x_copy(&s->Arow[piv], &s->Arow[sel]);
-            gf2x_copy(&s->Arow[sel], &tmp);
-            gf2x_copy(&tmp, &s->tag[piv]);
-            gf2x_copy(&s->tag[piv], &s->tag[sel]);
-            gf2x_copy(&s->tag[sel], &tmp);
+            voleith_gf2x_copy(&tmp, &s->Arow[piv]);
+            voleith_gf2x_copy(&s->Arow[piv], &s->Arow[sel]);
+            voleith_gf2x_copy(&s->Arow[sel], &tmp);
+            voleith_gf2x_copy(&tmp, &s->tag[piv]);
+            voleith_gf2x_copy(&s->tag[piv], &s->tag[sel]);
+            voleith_gf2x_copy(&s->tag[sel], &tmp);
         }
         for (unsigned int i = 0; i < nres_total; i++) {
-            if (i != piv && gf2x_getbit(&s->Arow[i], c)) {
-                gf2x_add(&s->Arow[i], &s->Arow[i], &s->Arow[piv]);
-                gf2x_add(&s->tag[i], &s->tag[i], &s->tag[piv]);
+            if (i != piv && voleith_gf2x_getbit(&s->Arow[i], c)) {
+                voleith_gf2x_add(&s->Arow[i], &s->Arow[i], &s->Arow[piv]);
+                voleith_gf2x_add(&s->tag[i], &s->tag[i], &s->tag[piv]);
             }
         }
         s->pivrow[c] = (int)piv;
@@ -368,7 +368,7 @@ vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
     for (unsigned int c = 0; c < N; c++) {
         if (s->pivrow[c] < 0)
             goto done; /* ev lacks full column rank N */
-        gf2x_copy(&s->Xmat[c], &s->tag[s->pivrow[c]]);
+        voleith_gf2x_copy(&s->Xmat[c], &s->tag[s->pivrow[c]]);
     }
 
     /* Step 3b: reduction rows R of f -> f mod P_lambda over N columns. */
@@ -381,15 +381,15 @@ vcrt_assemble_build(const vcrt_tables_t *t, const vcrt_portfolio_t *pf,
     for (unsigned int r = 0; r < t->lambda; r++) {
         gf2x_t sigma;
 
-        gf2x_zero(&sigma);
+        voleith_gf2x_zero(&sigma);
         for (unsigned int c = 0; c < N; c++)
-            if (gf2x_getbit(&s->R[r], c))
-                gf2x_add(&sigma, &sigma, &s->Xmat[c]);
+            if (voleith_gf2x_getbit(&s->R[r], c))
+                voleith_gf2x_add(&sigma, &sigma, &s->Xmat[c]);
         for (unsigned int j = 0; j < ntree; j++)
-            if (gf2x_getbit(&sigma, j))
-                gf2x_setbit(&out->Wtree[r], j);
+            if (voleith_gf2x_getbit(&sigma, j))
+                voleith_gf2x_setbit(&out->Wtree[r], j);
         for (unsigned int j = ntree; j < nres_total; j++)
-            if (gf2x_getbit(&sigma, j))
+            if (voleith_gf2x_getbit(&sigma, j))
                 gatemask_xor(&out->Wgate[r], &s->gO[j]);
     }
 

@@ -16,24 +16,11 @@ set(EXAMPLE_NAMES
     example_aes_cmac_gf8
     example_kdf
     example_kdf_gf8
-    example_merkle
-    example_merkle_gf8
-    example_merkle_grostl_gf8
     example_merkle_hirose_gf8
     example_membership_vt_norm_d7_gf8
     example_membership_bit_vt_fips202
     example_grostl_fixed_merkle
-    example_hirose_gf8
-    example_hirose_leaf_gf8
-    example_hirose_inode_gf8
-    example_indexed_merkle
     example_indexed_merkle_gf8
-    example_indexed_merkle_grostl_gf8
-    example_kvac_pq
-    example_kvac_pq_gf8
-    example_kvac_pq_gf8_depth12
-    example_kvac_pq_grostl_gf8
-    example_kvac_pq_grostl_gf8_depth12
     example_ring_sig_v1_gf8
     example_ring_sig_v1_bit_fips202
     example_rs_bit_composite_fips202
@@ -59,6 +46,8 @@ set(EXAMPLE_NAMES
     example_threading_verify_membership_vt_gf8
     example_threading_rlnc_gf16
     example_keccak_sponge
+    example_v3_size_report
+    example_v3_lowdeg_report
     example_bench_release
     example_shipshape_parse_prove
     example_shipshape_anon_membership

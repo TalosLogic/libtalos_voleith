@@ -12,7 +12,7 @@
  * via the generic Shipshape witness generator + prover.
  *
  * Statement proved: "I am one of N enrolled members in the ring whose public
- * root is R (a depth-d secret-direction Merkle tree under hirose_fixed_32),
+ * root is R (a depth-d secret-direction Merkle tree under hirose_fixed_32_norm),
  * and I am binding the message m to this signature via Fiat-Shamir."
  *
  * Anonymity: the signer's per-level directions are secret (witness), so the
@@ -34,23 +34,15 @@
  * ring_sig/v1 construction (assertion-only entry), so there is no ASSERT_EQUAL
  * block in the .ship file.
  *
- * Hash choice: ring_sig/v1[hirose_fixed_32] uses 32-byte nodes (128-bit
+ * Hash choice: ring_sig/v1[hirose_fixed_32_norm] uses 32-byte nodes (128-bit
  * collision resistance).  The secret key IS the signer's leaf record: sk_bytes
  * is frozen at 32 (fixed_leaf_bytes = 32) and node_bytes = 32.
  *
  *   ./example_shipshape_ring_sig [path/to/file.ship]
  */
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "hash.h"
-#include "merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "shipshape.h"
-#include "shipshape_witgen_construction.h"
-#include "shipshape_witgen_dispatch.h"
-#include "shipshape_witness.h"
-#include "util.h"
+#include "voleith.h"
+#include "voleith_gf8.h"
+#include "voleith_parsers.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -63,7 +55,7 @@
 
 /*
  * Ring shape: depth 5 (32-member ring); the hidden signer sits at index 5.
- * The node width is fixed at 32 bytes (hirose_fixed_32, sk_bytes frozen at
+ * The node width is fixed at 32 bytes (hirose_fixed_32_norm, sk_bytes frozen at
  * 32), so depth scales by changing only RING_DEPTH: sib = RING_DEPTH * 32,
  * dirs = RING_DEPTH, N_MEMBERS = 2^RING_DEPTH.
  *
@@ -85,7 +77,7 @@ main(int argc, char **argv)
                                   : VOLEITH_SHIPSHAPE_DATA_DIR
                            "/ring_sig_v1_hirose.ship";
     const voleith_params_t *params = &voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_fixed32;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_hirose_fixed32_norm;
     voleith_shipshape_parsed_t p;
     voleith_proof_t proof;
     uint8_t sk[RING_SK_BYTES];
@@ -137,7 +129,7 @@ main(int argc, char **argv)
     printf("  constraints:  %zu\n\n",
            voleith_gf8_circuit_constraint_count(p.circuit));
 
-    /* Confirm the file matches the depth-5 hirose_fixed_32 ring layout. */
+    /* Confirm the file matches the depth-5 hirose_fixed_32_norm ring layout. */
     ext_len = voleith_shipshape_external_witness_len(&p);
     inst_count = voleith_gf8_circuit_instance_count(p.circuit);
     if (ext_len != sizeof(ext) || inst_count != node_bytes) {
@@ -209,9 +201,9 @@ main(int argc, char **argv)
     memcpy(ext + RING_SK_BYTES + RING_DEPTH, sib, RING_DEPTH * RING_NODE_BYTES);
 
     /*
-     * 5. Register the W8 Tier 2a native hirose construction backend so witness
+     * 5. Register the Tier 2a native hirose construction backend so witness
      * dispatch uses the fast path.  The generic Tier 1 evaluator is an
-     * always-correct fallback when no backend is registered (the W8
+     * always-correct fallback when no backend is registered (the
      * fail-closed speed layer).
      */
     voleith_shipshape_witgen_reset();
@@ -239,8 +231,8 @@ main(int argc, char **argv)
     }
     printf("Generated witness: %zu bytes\n", witness_len);
 
-    r = voleith_gf8_prove_v2(&proof, params, p.circuit, witness, witness_len,
-                             root, node_bytes, fs_seed, sizeof(fs_seed));
+    r = voleith_gf8_prove(&proof, params, p.circuit, witness, witness_len, root,
+                          node_bytes, fs_seed, sizeof(fs_seed), NULL, NULL);
     if (r != 0) {
         fprintf(stderr, "prove failed (%d)\n", r);
         goto out_witness;
@@ -248,8 +240,8 @@ main(int argc, char **argv)
     printf("Signature (proof): %zu bytes\n\n", proof.len);
 
     /* 7. Verify the signature under the message-derived seed. */
-    r = voleith_gf8_verify_v2(&proof, params, p.circuit, root, node_bytes,
-                              fs_seed, sizeof(fs_seed));
+    r = voleith_gf8_verify(&proof, params, p.circuit, root, node_bytes, fs_seed,
+                           sizeof(fs_seed), NULL);
     sig_ok = (r == 0);
     printf("Signature verifies: %s\n", sig_ok ? "PASS" : "FAIL");
 
@@ -269,8 +261,8 @@ main(int argc, char **argv)
         voleith_sha3_256(digest2, tampered, message_len);
         memcpy(fs_seed2, digest2, sizeof(fs_seed2));
 
-        r = voleith_gf8_verify_v2(&proof, params, p.circuit, root, node_bytes,
-                                  fs_seed2, sizeof(fs_seed2));
+        r = voleith_gf8_verify(&proof, params, p.circuit, root, node_bytes,
+                               fs_seed2, sizeof(fs_seed2), NULL);
         tamper_ok = (r != 0);
         printf("Tampered-message signature rejected: %s\n",
                tamper_ok ? "PASS" : "FAIL");

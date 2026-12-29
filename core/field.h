@@ -16,6 +16,18 @@
  *
  * Elements are stored in little-endian bit ordering: bit 0 of byte 0 is the
  * coefficient of alpha^0 (the constant term).
+ *
+ * Byte order (N7 / SEC-11).  The byte layout above is fixed by the
+ * specification and does not depend on the host.  The *_from_bytes /
+ * *_to_bytes functions below convert explicitly (voleith_load64_le /
+ * voleith_store64_le), so they give that layout on any host; on a
+ * little-endian host they compile to plain word loads and stores.
+ *
+ * Big-endian hosts are nevertheless not supported yet, and a big-endian build
+ * is refused at compile time below: the rest of the library and its
+ * libtalos_ichor dependency have not been audited for host-order assumptions,
+ * and nothing has been run on such a host.  An unverified build that emits
+ * proofs no other build verifies is worse than no build.
  */
 
 #ifndef VOLEITH_FIELD_H
@@ -24,6 +36,35 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) &&                \
+    __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#error "libtalos_voleith supports little-endian hosts only (see core/field.h)"
+#endif
+
+/* Loads a 64-bit word from 8 little-endian bytes, on any host. */
+static inline uint64_t
+voleith_load64_le(const uint8_t *p)
+{
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) |
+           ((uint64_t)p[3] << 24) | ((uint64_t)p[4] << 32) |
+           ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48) |
+           ((uint64_t)p[7] << 56);
+}
+
+/* Stores a 64-bit word as 8 little-endian bytes, on any host. */
+static inline void
+voleith_store64_le(uint8_t *p, uint64_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+    p[4] = (uint8_t)(v >> 32);
+    p[5] = (uint8_t)(v >> 40);
+    p[6] = (uint8_t)(v >> 48);
+    p[7] = (uint8_t)(v >> 56);
+}
 
 /* Reduction constants (low bits of irreducible polynomial, excluding x^k term) */
 #define VOLEITH_GF8_REDUCE UINT8_C(0x1B)     /* x^4+x^3+x+1 */
@@ -137,21 +178,30 @@ void voleith_gf128_mul(voleith_gf128_t *c, const voleith_gf128_t *a,
 static inline void
 voleith_gf128_from_bytes(voleith_gf128_t *r, const uint8_t buf[16])
 {
-    memcpy(r->v, buf, 16);
+    r->v[0] = voleith_load64_le(buf + 0);
+    r->v[1] = voleith_load64_le(buf + 8);
 }
 
 /* Stores a GF(2^128) element to a 16-byte little-endian buffer. */
 static inline void
 voleith_gf128_to_bytes(uint8_t buf[16], const voleith_gf128_t *a)
 {
-    memcpy(buf, a->v, 16);
+    voleith_store64_le(buf + 0, a->v[0]);
+    voleith_store64_le(buf + 8, a->v[1]);
 }
 
-/* Returns 1 if a == b, 0 otherwise. Not constant-time. */
+/*
+ * Returns 1 if a == b, 0 otherwise.  Every limb of both operands is read:
+ * the differences are ORed and tested once, so the comparison does not stop
+ * at the first limb that differs.  The same holds for voleith_gf192_eq and
+ * voleith_gf256_eq.
+ */
 static inline int
 voleith_gf128_eq(const voleith_gf128_t *a, const voleith_gf128_t *b)
 {
-    return (a->v[0] == b->v[0]) && (a->v[1] == b->v[1]);
+    uint64_t d = (a->v[0] ^ b->v[0]) | (a->v[1] ^ b->v[1]);
+
+    return d == 0;
 }
 
 /* ========================================================================
@@ -187,19 +237,26 @@ void voleith_gf192_mul(voleith_gf192_t *c, const voleith_gf192_t *a,
 static inline void
 voleith_gf192_from_bytes(voleith_gf192_t *r, const uint8_t buf[24])
 {
-    memcpy(r->v, buf, 24);
+    r->v[0] = voleith_load64_le(buf + 0);
+    r->v[1] = voleith_load64_le(buf + 8);
+    r->v[2] = voleith_load64_le(buf + 16);
 }
 
 static inline void
 voleith_gf192_to_bytes(uint8_t buf[24], const voleith_gf192_t *a)
 {
-    memcpy(buf, a->v, 24);
+    voleith_store64_le(buf + 0, a->v[0]);
+    voleith_store64_le(buf + 8, a->v[1]);
+    voleith_store64_le(buf + 16, a->v[2]);
 }
 
 static inline int
 voleith_gf192_eq(const voleith_gf192_t *a, const voleith_gf192_t *b)
 {
-    return (a->v[0] == b->v[0]) && (a->v[1] == b->v[1]) && (a->v[2] == b->v[2]);
+    uint64_t d =
+        (a->v[0] ^ b->v[0]) | (a->v[1] ^ b->v[1]) | (a->v[2] ^ b->v[2]);
+
+    return d == 0;
 }
 
 /* ========================================================================
@@ -236,20 +293,28 @@ void voleith_gf256_mul(voleith_gf256_t *c, const voleith_gf256_t *a,
 static inline void
 voleith_gf256_from_bytes(voleith_gf256_t *r, const uint8_t buf[32])
 {
-    memcpy(r->v, buf, 32);
+    r->v[0] = voleith_load64_le(buf + 0);
+    r->v[1] = voleith_load64_le(buf + 8);
+    r->v[2] = voleith_load64_le(buf + 16);
+    r->v[3] = voleith_load64_le(buf + 24);
 }
 
 static inline void
 voleith_gf256_to_bytes(uint8_t buf[32], const voleith_gf256_t *a)
 {
-    memcpy(buf, a->v, 32);
+    voleith_store64_le(buf + 0, a->v[0]);
+    voleith_store64_le(buf + 8, a->v[1]);
+    voleith_store64_le(buf + 16, a->v[2]);
+    voleith_store64_le(buf + 24, a->v[3]);
 }
 
 static inline int
 voleith_gf256_eq(const voleith_gf256_t *a, const voleith_gf256_t *b)
 {
-    return (a->v[0] == b->v[0]) && (a->v[1] == b->v[1]) &&
-           (a->v[2] == b->v[2]) && (a->v[3] == b->v[3]);
+    uint64_t d = (a->v[0] ^ b->v[0]) | (a->v[1] ^ b->v[1]) |
+                 (a->v[2] ^ b->v[2]) | (a->v[3] ^ b->v[3]);
+
+    return d == 0;
 }
 
 /* ========================================================================

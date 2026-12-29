@@ -32,7 +32,8 @@
 /*
  * Upper bound on the per-vector depth k = (lambda - w_grind) / tau + 1.
  *
- * Enforced at the public API boundary by voleith_params_validate.  Two
+ * Enforced by voleith_vc_params_init, which like voleith_params_validate
+ * accepts the named sets only, all within it (k is at most 12).  Two
  * downstream sites depend on this bound being respected:
  *
  *   - vole/convert.c sizes a stack array `v_ptrs[VOLEITH_MAX_K]` in
@@ -42,11 +43,11 @@
  *     leaf-seed allocation; the shift becomes undefined behaviour at
  *     k >= 32 (operand-width cliff).
  *
- * All six predefined FAEST-EM parameter sets satisfy k <= 12 with
+ * All twelve named FAEST-EM parameter sets satisfy k <= 12 with
  * room to spare, so the bound is non-binding for any shipping
- * configuration; it exists to reject custom voleith_params_t structs
- * whose tau is small enough relative to lambda to drive k past the
- * downstream cliffs.
+ * configuration; it exists to reject a direct voleith_vc_params_init
+ * caller whose tau is small enough relative to lambda to drive k past
+ * the downstream cliffs.
  *
  * L-N4 (size_t overflow): several allocations in vole/vc.c are sized
  * as `size_t` products of derived quantities (e.g. `Ni * com_bytes`,
@@ -70,7 +71,7 @@ typedef struct {
     int tau0;      /* number of smaller (k-1 bit) instances */
     int k;         /* bit-length of larger instances */
     size_t L;      /* total number of leaves in the GGM tree */
-    int n_leafcom; /* lambda-bit blocks per leaf commitment (2=EM, 3=FAEST) */
+    int n_leafcom; /* lambda-bit blocks per leaf commitment (2 = EM only) */
     int w_grind;   /* grinding parameter */
     int T_open; /* max number of revealed seeds in opening (FAEST spec Table 3.2) */
 } voleith_vc_params_t;
@@ -81,14 +82,38 @@ typedef struct {
  * lambda:    security parameter (128, 192, or 256)
  * tau:       number of VOLE instances
  * w_grind:   grinding parameter
- * n_leafcom: lambda-bit blocks per leaf commitment (2 for FAEST-EM, 3 for FAEST)
+ * n_leafcom: lambda-bit blocks per leaf commitment; must be 2 (FAEST-EM).
+ *            3 (FAEST's LeafHash) is not implemented and is rejected.
  * T_open:    max number of revealed seeds in opening (from FAEST spec Table 3.2)
+ *
+ * (lambda, tau, w_grind, T_open) must be the tuple of one of the twelve
+ * named parameter sets (voleith_params_em_*, proof/proof.h): nine tuples.
+ * Any other tuple is refused, also one whose values are each in range;
+ * before 2.0.0 this function checked ranges only.
  *
  * Computes k, tau1, tau0, L per FAEST spec Table 5.1.
  * Returns 0 on success, -1 on invalid parameters.
  */
 int voleith_vc_params_init(voleith_vc_params_t *params, int lambda, int tau,
                            int w_grind, int n_leafcom, int T_open);
+
+/*
+ * 1 if *params is what voleith_vc_params_init makes for a named set: the
+ * tuple is one of the nine and k, tau0, tau1 and L are the values derived
+ * from it.  0 otherwise, also for NULL.
+ *
+ * voleith_bavc_commit, voleith_bavc_open and voleith_bavc_reconstruct_ex
+ * return -1 for a struct that fails this test, and every commit, open and
+ * reconstruct function of this directory goes through one of the three: the
+ * fields are public, and a struct filled by hand with another tuple is
+ * refused there as the initializer refuses the tuple.
+ *
+ * What this layer does not know is whether a set is v2 or v3.  The tuple of
+ * em_128f_v3, (128, 17, 8, 105), is a named one and the v2 functions run on
+ * it; the pairing of a tuple with its VOLE kind is voleith_params_validate's
+ * (proof/proof.h).
+ */
+int voleith_vc_params_is_named(const voleith_vc_params_t *params);
 
 /*
  * Compute N_i - the field size (number of leaves) for the i-th VOLE instance.
@@ -278,9 +303,25 @@ typedef struct {
  * i_delta:  array of τ challenge indices, i_delta[i] ∈ [0..N_i)
  * opening:  output structure (caller-allocated, contents will be malloc'd)
  *
- * Returns 0 on success, -1 on error (allocation failure or too many marked nodes).
- * Caller must call voleith_bavc_opening_free() to release allocated memory.
+ * Returns:
+ *    0                        success; the caller must call
+ *                             voleith_bavc_opening_free().
+ *    VOLEITH_BAVC_OPEN_RETRY  the opening at these indices needs more than
+ *                             T_open nodes (FAEST: BAVC.Open returns bottom).
+ *                             Nothing is allocated.  This is the one result
+ *                             on which a prover moves to the next counter.
+ *   -1                        an error: an allocation failed, or an index is
+ *                             out of range.  Nothing is allocated.
+ *
+ * A prover MUST NOT treat -1 as VOLEITH_BAVC_OPEN_RETRY.  The retry result
+ * is a function of the indices alone; an allocation failure is not.  A
+ * prover that moved to the next counter after a failed allocation would
+ * publish, for one commitment, another opening than the run without the
+ * failure publishes, and the two openings together reveal every seed of
+ * each tree whose index differs, hence the witness.
  */
+#define VOLEITH_BAVC_OPEN_RETRY 1
+
 int voleith_bavc_open(voleith_bavc_opening_t *opening,
                       const voleith_bavc_t *bavc,
                       const voleith_vc_params_t *params, const size_t *i_delta);

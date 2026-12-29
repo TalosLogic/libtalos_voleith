@@ -69,12 +69,12 @@ test_wire_id_assignment(void)
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     check("circuit_new returns non-NULL", c != NULL);
 
-    gf8_wire_id w0 = voleith_gf8_add_witness(c);
-    gf8_wire_id w1 = voleith_gf8_add_witness(c);
-    gf8_wire_id i0 = voleith_gf8_add_instance(c);
-    gf8_wire_id k0 = voleith_gf8_add_const(c, 0x00);
-    gf8_wire_id k1 = voleith_gf8_add_const(c, 0xFF);
-    gf8_wire_id m0 = voleith_gf8_add_mul(c, w0, w1);
+    voleith_gf8_wire_id w0 = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id w1 = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id i0 = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id k0 = voleith_gf8_add_const(c, 0x00);
+    voleith_gf8_wire_id k1 = voleith_gf8_add_const(c, 0xFF);
+    voleith_gf8_wire_id m0 = voleith_gf8_add_mul(c, w0, w1);
 
     check("wire IDs are sequential",
           w0 == 0 && w1 == 1 && i0 == 2 && k0 == 3 && k1 == 4 && m0 == 5);
@@ -92,13 +92,13 @@ test_counter_tracking(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
 
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id p = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id p = voleith_gf8_add_instance(c);
 
-    gf8_wire_id xab = voleith_gf8_add_xor(c, a, b);
-    gf8_wire_id m1 = voleith_gf8_add_mul(c, a, b);
-    gf8_wire_id m2 = voleith_gf8_add_mul(c, m1, p);
+    voleith_gf8_wire_id xab = voleith_gf8_add_xor(c, a, b);
+    voleith_gf8_wire_id m1 = voleith_gf8_add_mul(c, a, b);
+    voleith_gf8_wire_id m2 = voleith_gf8_add_mul(c, m1, p);
     (void)xab;
 
     /* assert_product does not create a wire, just a constraint */
@@ -126,18 +126,18 @@ test_ell_formula(void)
     /* ell = 0 initially */
     check("ell = 0 for empty circuit", voleith_gf8_qs_ell(c) == 0);
 
-    gf8_wire_id w0 = voleith_gf8_add_witness(c);
-    gf8_wire_id w1 = voleith_gf8_add_witness(c);
-    gf8_wire_id w2 = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id w0 = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id w1 = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id w2 = voleith_gf8_add_witness(c);
     check("ell = 3 after 3 witnesses", voleith_gf8_qs_ell(c) == 3);
 
     /* Free operations do not increase ell */
-    gf8_wire_id s = voleith_gf8_add_square(c, w0);
+    voleith_gf8_wire_id s = voleith_gf8_add_square(c, w0);
     (void)s;
     check("ell = 3 after square (free)", voleith_gf8_qs_ell(c) == 3);
 
     /* Each add_mul adds 1 to ell */
-    gf8_wire_id m = voleith_gf8_add_mul(c, w0, w1);
+    voleith_gf8_wire_id m = voleith_gf8_add_mul(c, w0, w1);
     check("ell = 4 after one mul", voleith_gf8_qs_ell(c) == 4);
 
     /* assert_product does not increase ell */
@@ -145,8 +145,8 @@ test_ell_formula(void)
     check("ell = 4 after assert_product (free)", voleith_gf8_qs_ell(c) == 4);
 
     /* add_mux adds 1 mul internally */
-    gf8_wire_id sel = w2;
-    gf8_wire_id mx = voleith_gf8_add_mux(c, w0, w1, sel);
+    voleith_gf8_wire_id sel = w2;
+    voleith_gf8_wire_id mx = voleith_gf8_add_mux(c, w0, w1, sel);
     (void)mx;
     check("ell = 5 after mux (1 internal mul)", voleith_gf8_qs_ell(c) == 5);
 
@@ -162,23 +162,25 @@ test_topological_order(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
 
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id x = voleith_gf8_add_xor(c, a, b);
-    gf8_wire_id y = voleith_gf8_add_mul(c, a, x);
-    gf8_wire_id z = voleith_gf8_add_square(c, y);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id x = voleith_gf8_add_xor(c, a, b);
+    voleith_gf8_wire_id y = voleith_gf8_add_mul(c, a, x);
+    voleith_gf8_wire_id z = voleith_gf8_add_square(c, y);
     (void)z;
 
-    const gf8_wire_entry_t *wires = voleith_gf8_circuit_wires(c);
+    const voleith_gf8_wire_entry_t *wires = voleith_gf8_circuit_wires(c);
     size_t n = voleith_gf8_circuit_wire_count(c);
 
     int ok = 1;
     for (size_t i = 0; i < n; i++) {
-        if (wires[i].a != GF8_WIRE_ID_INVALID && wires[i].a >= (gf8_wire_id)i) {
+        if (wires[i].a != VOLEITH_GF8_WIRE_ID_INVALID &&
+            wires[i].a >= (voleith_gf8_wire_id)i) {
             ok = 0;
             break;
         }
-        if (wires[i].b != GF8_WIRE_ID_INVALID && wires[i].b >= (gf8_wire_id)i) {
+        if (wires[i].b != VOLEITH_GF8_WIRE_ID_INVALID &&
+            wires[i].b >= (voleith_gf8_wire_id)i) {
             ok = 0;
             break;
         }
@@ -195,9 +197,9 @@ static void
 test_xor_eval(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id x = voleith_gf8_add_xor(c, a, b);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id x = voleith_gf8_add_xor(c, a, b);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -225,8 +227,8 @@ static void
 test_xor_const_eval(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id x = voleith_gf8_add_xor_const(c, a, 0xAB);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id x = voleith_gf8_add_xor_const(c, a, 0xAB);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -251,9 +253,9 @@ static void
 test_mul_eval(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id m = voleith_gf8_add_mul(c, a, b);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id m = voleith_gf8_add_mul(c, a, b);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -298,8 +300,8 @@ static void
 test_square_all_inputs(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id s = voleith_gf8_add_square(c, a);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id s = voleith_gf8_add_square(c, a);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -336,8 +338,8 @@ test_linear_map_identity(void)
                                   0x10, 0x20, 0x40, 0x80};
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id o = voleith_gf8_add_linear_map(c, a, I8);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id o = voleith_gf8_add_linear_map(c, a, I8);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -363,8 +365,8 @@ test_linear_map_bit_reverse(void)
                                   0x08, 0x04, 0x02, 0x01};
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id o = voleith_gf8_add_linear_map(c, a, R8);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id o = voleith_gf8_add_linear_map(c, a, R8);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -391,10 +393,10 @@ static void
 test_mux_eval(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id sel = voleith_gf8_add_witness(c);
-    gf8_wire_id out = voleith_gf8_add_mux(c, a, b, sel);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id sel = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id out = voleith_gf8_add_mux(c, a, b, sel);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -435,12 +437,12 @@ static void
 test_mux_slot_count(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id sel = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id sel = voleith_gf8_add_witness(c);
 
     check("mul_count = 0 before mux", voleith_gf8_circuit_mul_count(c) == 0);
-    gf8_wire_id mx = voleith_gf8_add_mux(c, a, b, sel);
+    voleith_gf8_wire_id mx = voleith_gf8_add_mux(c, a, b, sel);
     (void)mx;
     check("mul_count = 1 after one mux", voleith_gf8_circuit_mul_count(c) == 1);
     check("ell = 4 (3 witnesses + 1 mux mul)", voleith_gf8_qs_ell(c) == 4);
@@ -471,10 +473,10 @@ test_inverse_circuit_structure(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
 
-    gf8_wire_id x = voleith_gf8_add_witness(c);    /* slot 0 */
-    gf8_wire_id y = voleith_gf8_add_witness(c);    /* slot 1 (= x⁻¹) */
-    gf8_wire_id x2 = voleith_gf8_add_square(c, x); /* free */
-    gf8_wire_id y2 = voleith_gf8_add_square(c, y); /* free */
+    voleith_gf8_wire_id x = voleith_gf8_add_witness(c); /* slot 0 */
+    voleith_gf8_wire_id y = voleith_gf8_add_witness(c); /* slot 1 (= x⁻¹) */
+    voleith_gf8_wire_id x2 = voleith_gf8_add_square(c, x); /* free */
+    voleith_gf8_wire_id y2 = voleith_gf8_add_square(c, y); /* free */
 
     voleith_gf8_assert_product(c, x2, y, x); /* x²·y = x */
     voleith_gf8_assert_product(c, x, y2, y); /* x·y² = y */
@@ -498,10 +500,10 @@ static void
 test_inverse_circuit_valid(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id x = voleith_gf8_add_witness(c);
-    gf8_wire_id y = voleith_gf8_add_witness(c);
-    gf8_wire_id x2 = voleith_gf8_add_square(c, x);
-    gf8_wire_id y2 = voleith_gf8_add_square(c, y);
+    voleith_gf8_wire_id x = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id y = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id x2 = voleith_gf8_add_square(c, x);
+    voleith_gf8_wire_id y2 = voleith_gf8_add_square(c, y);
     voleith_gf8_assert_product(c, x2, y, x);
     voleith_gf8_assert_product(c, x, y2, y);
     (void)x2;
@@ -552,10 +554,10 @@ static void
 test_inverse_circuit_invalid(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id x = voleith_gf8_add_witness(c);
-    gf8_wire_id y = voleith_gf8_add_witness(c);
-    gf8_wire_id x2 = voleith_gf8_add_square(c, x);
-    gf8_wire_id y2 = voleith_gf8_add_square(c, y);
+    voleith_gf8_wire_id x = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id y = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id x2 = voleith_gf8_add_square(c, x);
+    voleith_gf8_wire_id y2 = voleith_gf8_add_square(c, y);
     voleith_gf8_assert_product(c, x2, y, x);
     voleith_gf8_assert_product(c, x, y2, y);
     (void)x2;
@@ -587,9 +589,9 @@ static void
 test_assert_zero(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id d = voleith_gf8_add_xor(c, a, b);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id d = voleith_gf8_add_xor(c, a, b);
     voleith_gf8_assert_zero(c, d); /* assert a XOR b = 0, i.e., a = b */
 
     size_t n = voleith_gf8_circuit_wire_count(c);
@@ -613,7 +615,7 @@ test_assert_zero(void)
     /* zero wire directly */
     voleith_gf8_circuit_free(c);
     c = voleith_gf8_circuit_new();
-    gf8_wire_id z = voleith_gf8_add_const(c, 0x00);
+    voleith_gf8_wire_id z = voleith_gf8_add_const(c, 0x00);
     voleith_gf8_assert_zero(c, z);
     n = voleith_gf8_circuit_wire_count(c);
     vals = realloc(vals, n);
@@ -632,8 +634,8 @@ static void
 test_assert_equal(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_instance(c);
     voleith_gf8_assert_equal(c, a, b);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
@@ -663,9 +665,9 @@ static void
 test_assert_product(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_witness(c);
-    gf8_wire_id p = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id p = voleith_gf8_add_witness(c);
     /* assert a * b == p */
     voleith_gf8_assert_product(c, a, b, p);
 
@@ -705,9 +707,9 @@ test_instance_wires(void)
 {
     /* Circuit: witness a, instance b → assert a + b = 0, i.e., a = b */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_instance(c);
-    gf8_wire_id d = voleith_gf8_add_xor(c, a, b);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id d = voleith_gf8_add_xor(c, a, b);
     voleith_gf8_assert_zero(c, d);
 
     check("witness count = 1, instance count = 1",
@@ -740,8 +742,8 @@ test_resource_caps(void)
     /* Default: a circuit with no caps is unlimited (0 == unlimited). */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id a = voleith_gf8_add_witness(c);
-        gf8_wire_id b = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
 
         for (int i = 0; i < 100; i++)
             voleith_gf8_add_xor(c, a, b);
@@ -754,7 +756,7 @@ test_resource_caps(void)
     /* wire_cap bounds the total wire count, inputs included. */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id w0, w1, w2, over;
+        voleith_gf8_wire_id w0, w1, w2, over;
 
         voleith_gf8_circuit_set_limits(c, 3, 0);
         w0 = voleith_gf8_add_witness(c);
@@ -764,7 +766,8 @@ test_resource_caps(void)
               w0 == 0 && w1 == 1 && w2 == 2 && voleith_gf8_circuit_ok(c) == 1);
         over = voleith_gf8_add_xor(c, w0, w1);
         check("caps: wire past wire_cap => INVALID + !ok",
-              over == GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(c) == 0);
+              over == VOLEITH_GF8_WIRE_ID_INVALID &&
+                  voleith_gf8_circuit_ok(c) == 0);
         check("caps: wire_count pinned at wire_cap",
               voleith_gf8_circuit_wire_count(c) == 3);
         voleith_gf8_circuit_free(c);
@@ -773,24 +776,28 @@ test_resource_caps(void)
     /* gate_cap bounds gate (non-input) wires only; inputs are exempt. */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id a, b, k, g0, g1, g2;
+        voleith_gf8_wire_id a, b, k, g0, g1, g2;
 
         voleith_gf8_circuit_set_limits(c, 0, 2);
         a = voleith_gf8_add_witness(c);
         b = voleith_gf8_add_instance(c);
         k = voleith_gf8_add_const(c, 0x01);
         check("caps: inputs do not count toward gate_cap",
-              a != GF8_WIRE_ID_INVALID && b != GF8_WIRE_ID_INVALID &&
-                  k != GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(c) == 1);
+              a != VOLEITH_GF8_WIRE_ID_INVALID &&
+                  b != VOLEITH_GF8_WIRE_ID_INVALID &&
+                  k != VOLEITH_GF8_WIRE_ID_INVALID &&
+                  voleith_gf8_circuit_ok(c) == 1);
         g0 = voleith_gf8_add_xor(c, a, b);
         g1 = voleith_gf8_add_xor(c, a, b);
         check("caps: gates up to gate_cap succeed",
-              g0 != GF8_WIRE_ID_INVALID && g1 != GF8_WIRE_ID_INVALID &&
+              g0 != VOLEITH_GF8_WIRE_ID_INVALID &&
+                  g1 != VOLEITH_GF8_WIRE_ID_INVALID &&
                   voleith_gf8_circuit_ok(c) == 1 &&
                   voleith_gf8_circuit_gate_count(c) == 2);
         g2 = voleith_gf8_add_xor(c, a, b);
         check("caps: gate past gate_cap => INVALID + !ok",
-              g2 == GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(c) == 0);
+              g2 == VOLEITH_GF8_WIRE_ID_INVALID &&
+                  voleith_gf8_circuit_ok(c) == 0);
         check("caps: gate_count pinned at gate_cap",
               voleith_gf8_circuit_gate_count(c) == 2);
         voleith_gf8_circuit_free(c);
@@ -806,17 +813,18 @@ static void
 test_scale_instance_value_equiv(void)
 {
     voleith_gf8_circuit_t *cm = voleith_gf8_circuit_new();
-    gf8_wire_id ma = voleith_gf8_add_witness(cm);
-    gf8_wire_id mb = voleith_gf8_add_witness(cm);
-    gf8_wire_id mprod = voleith_gf8_add_mul(cm, ma, mb);
+    voleith_gf8_wire_id ma = voleith_gf8_add_witness(cm);
+    voleith_gf8_wire_id mb = voleith_gf8_add_witness(cm);
+    voleith_gf8_wire_id mprod = voleith_gf8_add_mul(cm, ma, mb);
 
     voleith_gf8_circuit_t *cs = voleith_gf8_circuit_new();
-    gf8_wire_id sa = voleith_gf8_add_witness(cs);
-    gf8_wire_id sb = voleith_gf8_add_instance(cs);
-    gf8_wire_id sprod = voleith_gf8_add_scale_instance(cs, sa, sb);
+    voleith_gf8_wire_id sa = voleith_gf8_add_witness(cs);
+    voleith_gf8_wire_id sb = voleith_gf8_add_instance(cs);
+    voleith_gf8_wire_id sprod = voleith_gf8_add_scale_instance(cs, sa, sb);
 
     check("scale_instance: builder ok (b is instance)",
-          sprod != GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(cs) == 1);
+          sprod != VOLEITH_GF8_WIRE_ID_INVALID &&
+              voleith_gf8_circuit_ok(cs) == 1);
 
     size_t nm = voleith_gf8_circuit_wire_count(cm);
     size_t ns = voleith_gf8_circuit_wire_count(cs);
@@ -856,14 +864,14 @@ static void
 test_scale_instance_slot_count(void)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c);
-    gf8_wire_id b = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id b = voleith_gf8_add_instance(c);
 
     check("scale: mul_count = 0 before", voleith_gf8_circuit_mul_count(c) == 0);
     check("scale: ell = 1 before (one witness)", voleith_gf8_qs_ell(c) == 1);
 
-    gf8_wire_id s0 = voleith_gf8_add_scale_instance(c, a, b);
-    gf8_wire_id s1 = voleith_gf8_add_scale_instance(c, s0, b);
+    voleith_gf8_wire_id s0 = voleith_gf8_add_scale_instance(c, a, b);
+    voleith_gf8_wire_id s1 = voleith_gf8_add_scale_instance(c, s0, b);
     (void)s1;
 
     check("scale: mul_count still 0 after two gates",
@@ -883,32 +891,35 @@ test_scale_instance_rejects_nonpublic(void)
     /* scale_instance with a witness b is rejected. */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id a = voleith_gf8_add_witness(c);
-        gf8_wire_id b = voleith_gf8_add_witness(c);
-        gf8_wire_id s = voleith_gf8_add_scale_instance(c, a, b);
+        voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id s = voleith_gf8_add_scale_instance(c, a, b);
         check("scale: witness b => INVALID + !ok",
-              s == GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(c) == 0);
+              s == VOLEITH_GF8_WIRE_ID_INVALID &&
+                  voleith_gf8_circuit_ok(c) == 0);
         voleith_gf8_circuit_free(c);
     }
     /* scale_instance with a const b is rejected (public but not INSTANCE). */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id a = voleith_gf8_add_witness(c);
-        gf8_wire_id b = voleith_gf8_add_const(c, 0x02);
-        gf8_wire_id s = voleith_gf8_add_scale_instance(c, a, b);
+        voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id b = voleith_gf8_add_const(c, 0x02);
+        voleith_gf8_wire_id s = voleith_gf8_add_scale_instance(c, a, b);
         check("scale: const b => INVALID + !ok",
-              s == GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(c) == 0);
+              s == VOLEITH_GF8_WIRE_ID_INVALID &&
+                  voleith_gf8_circuit_ok(c) == 0);
         voleith_gf8_circuit_free(c);
     }
     /* mux_instance with a witness sel is rejected. */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id a = voleith_gf8_add_witness(c);
-        gf8_wire_id b = voleith_gf8_add_witness(c);
-        gf8_wire_id sel = voleith_gf8_add_witness(c);
-        gf8_wire_id m = voleith_gf8_add_mux_instance(c, a, b, sel);
+        voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id sel = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id m = voleith_gf8_add_mux_instance(c, a, b, sel);
         check("mux_instance: witness sel => INVALID + !ok",
-              m == GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(c) == 0);
+              m == VOLEITH_GF8_WIRE_ID_INVALID &&
+                  voleith_gf8_circuit_ok(c) == 0);
         voleith_gf8_circuit_free(c);
     }
 }
@@ -920,19 +931,20 @@ static void
 test_mux_instance_equiv(void)
 {
     voleith_gf8_circuit_t *cm = voleith_gf8_circuit_new();
-    gf8_wire_id ma = voleith_gf8_add_witness(cm);
-    gf8_wire_id mb = voleith_gf8_add_witness(cm);
-    gf8_wire_id msel = voleith_gf8_add_witness(cm);
-    gf8_wire_id mout = voleith_gf8_add_mux(cm, ma, mb, msel);
+    voleith_gf8_wire_id ma = voleith_gf8_add_witness(cm);
+    voleith_gf8_wire_id mb = voleith_gf8_add_witness(cm);
+    voleith_gf8_wire_id msel = voleith_gf8_add_witness(cm);
+    voleith_gf8_wire_id mout = voleith_gf8_add_mux(cm, ma, mb, msel);
 
     voleith_gf8_circuit_t *ci = voleith_gf8_circuit_new();
-    gf8_wire_id ia = voleith_gf8_add_witness(ci);
-    gf8_wire_id ib = voleith_gf8_add_witness(ci);
-    gf8_wire_id isel = voleith_gf8_add_instance(ci);
-    gf8_wire_id iout = voleith_gf8_add_mux_instance(ci, ia, ib, isel);
+    voleith_gf8_wire_id ia = voleith_gf8_add_witness(ci);
+    voleith_gf8_wire_id ib = voleith_gf8_add_witness(ci);
+    voleith_gf8_wire_id isel = voleith_gf8_add_instance(ci);
+    voleith_gf8_wire_id iout = voleith_gf8_add_mux_instance(ci, ia, ib, isel);
 
     check("mux_instance: builder ok (sel is instance)",
-          iout != GF8_WIRE_ID_INVALID && voleith_gf8_circuit_ok(ci) == 1);
+          iout != VOLEITH_GF8_WIRE_ID_INVALID &&
+              voleith_gf8_circuit_ok(ci) == 1);
     check("mux_instance: adds zero VOLE slots (ell = 2 witnesses)",
           voleith_gf8_qs_ell(ci) == 2 &&
               voleith_gf8_circuit_mul_count(ci) == 0);
@@ -981,8 +993,8 @@ test_mul_matrix(void)
         voleith_gf8_mul_matrix(M, (uint8_t)c);
 
         voleith_gf8_circuit_t *circ = voleith_gf8_circuit_new();
-        gf8_wire_id a = voleith_gf8_add_witness(circ);
-        gf8_wire_id o = voleith_gf8_add_linear_map(circ, a, M);
+        voleith_gf8_wire_id a = voleith_gf8_add_witness(circ);
+        voleith_gf8_wire_id o = voleith_gf8_add_linear_map(circ, a, M);
         size_t n = voleith_gf8_circuit_wire_count(circ);
         uint8_t *vals = calloc(n, 1);
 
@@ -1009,9 +1021,9 @@ test_scale_instance_validate_fingerprint(void)
 {
     /* A well-formed scale-instance circuit validates. */
     voleith_gf8_circuit_t *cs = voleith_gf8_circuit_new();
-    gf8_wire_id sa = voleith_gf8_add_witness(cs);
-    gf8_wire_id sb = voleith_gf8_add_instance(cs);
-    gf8_wire_id sprod = voleith_gf8_add_scale_instance(cs, sa, sb);
+    voleith_gf8_wire_id sa = voleith_gf8_add_witness(cs);
+    voleith_gf8_wire_id sb = voleith_gf8_add_instance(cs);
+    voleith_gf8_wire_id sprod = voleith_gf8_add_scale_instance(cs, sa, sb);
     voleith_gf8_assert_zero(cs, sprod);
     check("scale: well-formed circuit validates",
           voleith_gf8_circuit_validate(cs) == 0);
@@ -1030,9 +1042,9 @@ test_scale_instance_validate_fingerprint(void)
      * fingerprint (the wire kind byte differs), so the free gate is not
      * confusable with a MUL gate in the transcript. */
     voleith_gf8_circuit_t *cm = voleith_gf8_circuit_new();
-    gf8_wire_id ma = voleith_gf8_add_witness(cm);
-    gf8_wire_id mb = voleith_gf8_add_instance(cm);
-    gf8_wire_id mprod = voleith_gf8_add_mul(cm, ma, mb);
+    voleith_gf8_wire_id ma = voleith_gf8_add_witness(cm);
+    voleith_gf8_wire_id mb = voleith_gf8_add_instance(cm);
+    voleith_gf8_wire_id mprod = voleith_gf8_add_mul(cm, ma, mb);
     voleith_gf8_assert_zero(cm, mprod);
     uint8_t fp_m[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES];
     check("mul variant: fingerprint computes",

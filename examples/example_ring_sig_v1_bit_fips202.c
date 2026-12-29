@@ -8,10 +8,7 @@
  * the "VRB1" envelope.  Parallel to example_ring_sig_v1_gf8, but with an
  * all-FIPS-202 Merkle tree under the v3 base prover.
  */
-
-#include "ring_sig_v1_bit.h"
-#include "node_hash_bit_vt.h"
-#include "proof.h"
+#include "voleith.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -53,7 +50,7 @@ main(void)
 
     if (voleith_rsv1_bit_sign(&sig, &cfg, params, sks + signer * cfg.sk_bytes,
                               root, &paths[signer], NULL, NULL, msg,
-                              sizeof(msg)) != 0) {
+                              sizeof(msg), NULL, NULL) != 0) {
         fprintf(stderr, "sign failed\n");
         goto fail;
     }
@@ -61,7 +58,7 @@ main(void)
            sig.len);
 
     if (voleith_rsv1_bit_verify(&sig, &cfg, params, root, NULL, msg,
-                                sizeof(msg)) != 0) {
+                                sizeof(msg), NULL) != 0) {
         fprintf(stderr, "verify failed\n");
         goto fail;
     }

@@ -104,14 +104,52 @@ test_roundtrip_wrapper(void)
     check("v6 wrapper sign",
           voleith_rs_epoch_bit_sign(&sig, &states[signer], &cfg, P, NULL,
                                     &paths[signer], NULL, NULL, &pub, msg,
-                                    sizeof(msg)) == 0);
-    check("v6 wrapper verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                                    sizeof(msg), NULL, NULL) == 0);
+    check("v6 wrapper verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                                     sizeof(msg), NULL) == 0);
+
+    /* The wrapper forwards opts and seed: a seed changes the signature and
+     * is reproducible; the worker count does not change the bytes. */
+    {
+        uint8_t seed[32];
+        voleith_threading_opts_t two = {2, NULL};
+        voleith_rs_bit_sig_t s1 = {0}, s1b = {0}, s1t = {0};
+        int ok;
+
+        for (size_t j = 0; j < sizeof(seed); j++)
+            seed[j] = (uint8_t)(0x3cu ^ (j * 11u));
+        ok = voleith_rs_epoch_bit_sign(&s1, &states[signer], &cfg, P, NULL,
+                                       &paths[signer], NULL, NULL, &pub, msg,
+                                       sizeof(msg), NULL, seed) == 0 &&
+             voleith_rs_epoch_bit_sign(&s1b, &states[signer], &cfg, P, NULL,
+                                       &paths[signer], NULL, NULL, &pub, msg,
+                                       sizeof(msg), NULL, seed) == 0 &&
+             voleith_rs_epoch_bit_sign(&s1t, &states[signer], &cfg, P, NULL,
+                                       &paths[signer], NULL, NULL, &pub, msg,
+                                       sizeof(msg), &two, seed) == 0;
+        check("v6 wrapper sign with a seed", ok);
+        check("v6 seeded signature verifies",
+              ok && voleith_rs_bit_verify(&s1, &cfg, P, &pub, msg, sizeof(msg),
+                                          &two) == 0);
+        check("v6 seed changes the signature",
+              ok && s1.len == sig.len &&
+                  memcmp(s1.data, sig.data, sig.len) != 0);
+        check("v6 same seed, same signature",
+              ok && s1.len == s1b.len &&
+                  memcmp(s1.data, s1b.data, s1.len) == 0);
+        check("v6 worker count does not change the signature",
+              ok && s1.len == s1t.len &&
+                  memcmp(s1.data, s1t.data, s1.len) == 0);
+        voleith_rs_bit_sig_free(&s1);
+        voleith_rs_bit_sig_free(&s1b);
+        voleith_rs_bit_sig_free(&s1t);
+    }
 
     /* Wrong epoch in pub must not verify. */
     pub.epoch = 4u;
     check("v6 wrong-epoch reject",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) != 0);
+          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg), NULL) !=
+              0);
 
     voleith_rs_bit_sig_free(&sig);
     free_states(states);
@@ -153,9 +191,9 @@ test_explicit_path(void)
 
     check("v6 explicit sign",
           voleith_rs_bit_sign(&sig, &cfg, P, NULL, NULL, &paths[signer], NULL,
-                              NULL, &pub, msg, sizeof(msg)) == 0);
-    check("v6 explicit verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                              NULL, &pub, msg, sizeof(msg), NULL, NULL) == 0);
+    check("v6 explicit verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                                      sizeof(msg), NULL) == 0);
 
     voleith_rs_bit_sig_free(&sig);
     free_states(states);
@@ -194,9 +232,10 @@ test_forward_security(void)
     check("v6 sign after advance",
           voleith_rs_epoch_bit_sign(&sig, &states[signer], &cfg, P, NULL,
                                     &paths[signer], NULL, NULL, &pub, msg,
-                                    sizeof(msg)) == 0);
+                                    sizeof(msg), NULL, NULL) == 0);
     check("v6 verify after advance",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg), NULL) ==
+              0);
 
     voleith_rs_bit_sig_free(&sig);
     free_states(states);
@@ -242,9 +281,10 @@ test_serialize_load(void)
     check("v6 sign from loaded state",
           voleith_rs_epoch_bit_sign(&sig, &loaded, &cfg, P, NULL,
                                     &paths[signer], NULL, NULL, &pub, msg,
-                                    sizeof(msg)) == 0);
+                                    sizeof(msg), NULL, NULL) == 0);
     check("v6 verify from loaded state",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg), NULL) ==
+              0);
 
     /*
      * A truncated buffer must be rejected.  Clear the successfully-loaded
@@ -305,14 +345,14 @@ test_epoch_nullifier(void)
     check("v6+nullifier sign",
           voleith_rs_epoch_bit_sign(&sig, &states[signer], &cfg, P, NULL,
                                     &paths[signer], NULL, NULL, &pub, msg,
-                                    sizeof(msg)) == 0);
-    check("v6+nullifier verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                                    sizeof(msg), NULL, NULL) == 0);
+    check("v6+nullifier verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                                       sizeof(msg), NULL) == 0);
 
     /* Published T must match the signing epoch's nullifier. */
     pub.nullifier = t6;
-    check("v6 wrong-T reject",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) != 0);
+    check("v6 wrong-T reject", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                                     sizeof(msg), NULL) != 0);
 
     voleith_rs_bit_sig_free(&sig);
     free_states(states);
@@ -371,20 +411,49 @@ test_epoch_attribute(void)
     pub.bounds = bounds;
     pub.epoch = 3u;
 
-    check("v6+attr sign",
-          voleith_rs_epoch_bit_sign(&sig, &states[signer], &cfg, P,
-                                    attrs + signer * 4u, &paths[signer], NULL,
-                                    NULL, &pub, msg, sizeof(msg)) == 0);
-    check("v6+attr verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+    check("v6+attr sign", voleith_rs_epoch_bit_sign(
+                              &sig, &states[signer], &cfg, P,
+                              attrs + signer * 4u, &paths[signer], NULL, NULL,
+                              &pub, msg, sizeof(msg), NULL, NULL) == 0);
+    check("v6+attr verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                                  sizeof(msg), NULL) == 0);
 
     voleith_rs_bit_sig_free(&sig);
     free_states(states);
 }
 
+/*
+ * The epoch hash must be at least as collision resistant as the tree hash.
+ * No hash in the library has the tree's node width and a lower strength, so
+ * the weaker one here is a copy of the tree hash with cr_bits lowered.
+ */
+static void
+test_epoch_hash_strength(void)
+{
+    voleith_rs_bit_config_t cfg;
+    voleith_node_hash_bit_vt other = *H;
+
+    base_cfg(&cfg);
+    check("validate: epoch hash left to the tree hash is accepted",
+          voleith_rs_bit_config_validate(&cfg) == 0);
+    cfg.epoch_hash = &other;
+    check("validate: an epoch hash as strong as the tree hash is accepted",
+          voleith_rs_bit_config_validate(&cfg) == 0);
+    other.cr_bits = H->cr_bits * 2u;
+    check("validate: a stronger epoch hash is accepted",
+          voleith_rs_bit_config_validate(&cfg) == 0);
+    other.cr_bits = H->cr_bits / 2u;
+    check("validate: a weaker epoch hash is refused",
+          voleith_rs_bit_config_validate(&cfg) == -1);
+    other.cr_bits = H->cr_bits - 1u;
+    check("validate: an epoch hash one bit weaker is refused",
+          voleith_rs_bit_config_validate(&cfg) == -1);
+}
+
 int
 main(void)
 {
+    test_epoch_hash_strength();
     test_roundtrip_wrapper();
     test_explicit_path();
     test_forward_security();

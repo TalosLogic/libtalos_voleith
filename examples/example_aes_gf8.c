@@ -5,30 +5,28 @@
  * example_aes_gf8.c - ZK proof of AES-128 key knowledge (GF(2^8) element circuit)
  *
  * Same statement as example_aes.c but using the element-level GF(2^8) circuit,
- * which operates one byte per wire instead of one bit per wire.
+ * which operates one byte per wire instead of one bit per wire.  This is the
+ * norm form, for the v2 parameter sets; example_aes_d7_gf8.c shows the d7
+ * form for the v3 sets.
  *
  * Statement: "I know a 128-bit key K such that AES-128(K, PT) = CT"
  *
  * Public (instance): PT (16 bytes) || CT (16 bytes)  - one wire per byte
- * Private (witness): K (16 bytes) + 200 S-box inv_in bytes = 216 bytes total
+ * Private (witness): K (16 bytes) + 160 bytes the circuit adds = 176 bytes
  *
  * Circuit costs:
- *   200 witness slots  (16 key bytes + 200 inv_in bytes)
- *   0 mul gates        (S-box inversions use assert_product, not add_mul)
- *   ell = 216
+ *   176 witness slots  (16 key bytes + 40 key-schedule + 120 data-path bytes)
+ *   0 mul gates
+ *   ell = 176
  *
- * Compared to the bit-level variant (ell=7,328), the GF(2^8) circuit reduces
- * ell by ~34x, yielding a significantly smaller proof.
+ * The bit-level variant has ell = 6,528.
  *
  * Test vector: FIPS 197 Appendix B (same as example_aes.c)
  */
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "aes_gf8_circuit.h"
+#include "voleith_gf8.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -60,33 +58,33 @@ main(void)
     }
 
     /* Key: 16 private witness wires (one byte per wire) */
-    gf8_wire_id key_wires[16];
+    voleith_gf8_wire_id key_wires[16];
     for (int i = 0; i < 16; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
 
     /* Plaintext: 16 public instance wires */
-    gf8_wire_id pt_wires[16];
+    voleith_gf8_wire_id pt_wires[16];
     for (int i = 0; i < 16; i++)
         pt_wires[i] = voleith_gf8_add_instance(c);
 
-    /* AES-128 encryption circuit (adds 200 inv_in witness wires internally) */
-    gf8_wire_id ct_computed[16];
-    aes128_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+    /* AES-128 encryption circuit (adds 160 witness wires internally) */
+    voleith_gf8_wire_id ct_computed[16];
+    voleith_aes128_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
 
     /* Expected ciphertext: 16 public instance wires; assert equal */
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, ct_computed[i], ct_inst);
     }
 
     size_t ell = voleith_gf8_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_gf8_proof_byte_size(params, ell);
+    size_t proof_bytes = voleith_gf8_proof_byte_size(params, c);
 
     printf("Circuit statistics:\n");
-    printf("  S-box inv_in:    200 (one per S-box, via assert_product)\n");
     printf("  mul gates:       %zu\n", voleith_gf8_circuit_mul_count(c));
-    printf("  Witness wires:   %zu (16 key + 200 inv_in)\n",
+    printf("  Witness wires:   %zu (16 key + 40 key schedule + 120 data "
+           "path)\n",
            voleith_gf8_circuit_witness_count(c));
     printf("  Instance wires:  %zu (16 PT + 16 CT)\n",
            voleith_gf8_circuit_instance_count(c));
@@ -96,13 +94,14 @@ main(void)
     /* ------------------------------------------------------------------ */
     /* 2. Build witness and instance                                        */
     /* ------------------------------------------------------------------ */
-    /* aes128_gf8_build_witness constructs the full 216-byte witness:
+    /* voleith_aes128_norm_gf8_build_witness constructs the full 176-byte
+       witness:
        [0..15]:   key bytes
        [16..55]:  inv_in for 10 key schedule SubWord rounds (4 S-boxes each)
-       [56..215]: inv_in for 10 data path SubBytes rounds (16 S-boxes each) */
-    uint8_t witness[216];
+       [56..175]: data path, 5 round pairs of 24 bytes each */
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
     uint8_t ct_ref[16];
-    aes128_gf8_build_witness(KEY, PT, witness, ct_ref);
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
 
     /* Verify that the circuit will match our expected CT */
     if (memcmp(ct_ref, CT, 16) != 0) {
@@ -122,13 +121,13 @@ main(void)
     voleith_proof_t proof = {0};
     struct timespec start, end;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    int rc = voleith_gf8_prove_v2(
+    int rc = voleith_gf8_prove(
         &proof, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
         instance, voleith_gf8_circuit_instance_byte_len(c), FS_SEED,
-        sizeof(FS_SEED) - 1);
+        sizeof(FS_SEED) - 1, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &end);
     if (rc != 0) {
-        fprintf(stderr, "voleith_gf8_prove_v2 failed\n");
+        fprintf(stderr, "voleith_gf8_prove failed\n");
         voleith_gf8_circuit_free(c);
         return 1;
     }
@@ -141,9 +140,9 @@ main(void)
     /* 4. Verify                                                            */
     /* ------------------------------------------------------------------ */
     clock_gettime(CLOCK_MONOTONIC, &start);
-    rc = voleith_gf8_verify_v2(&proof, params, c, instance,
-                               voleith_gf8_circuit_instance_byte_len(c),
-                               FS_SEED, sizeof(FS_SEED) - 1);
+    rc = voleith_gf8_verify(&proof, params, c, instance,
+                            voleith_gf8_circuit_instance_byte_len(c), FS_SEED,
+                            sizeof(FS_SEED) - 1, NULL);
     clock_gettime(CLOCK_MONOTONIC, &end);
     delta_us = (end.tv_sec - start.tv_sec) * 1000000 +
                (end.tv_nsec - start.tv_nsec) / 1000;

@@ -22,7 +22,7 @@
  * per-input-value role array (voleith_bristol_config_t) that maps each
  * file input value to WITNESS or INSTANCE.
  *
- * Output wires are returned to the caller as wire_id arrays; the caller
+ * Output wires are returned to the caller as voleith_wire_id arrays; the caller
  * attaches constraints (assert_equal, assert_zero) as their use case
  * demands.
  */
@@ -52,13 +52,24 @@ typedef enum {
     VOLEITH_BRISTOL_ERR_GATE_SYNTAX =
         -4, /* gate line malformed (wrong arity) */
     VOLEITH_BRISTOL_ERR_UNKNOWN_GATE = -5, /* gate type not in the v1 set */
-    VOLEITH_BRISTOL_ERR_WIRE_ORDER = -6,   /* input wire id >= output wire id */
-    VOLEITH_BRISTOL_ERR_WIRE_REDEF = -7,   /* output wire id already assigned */
-    VOLEITH_BRISTOL_ERR_WIRE_COUNT = -8,   /* total wires defined != n_wires */
-    VOLEITH_BRISTOL_ERR_ALLOC = -9,        /* allocation failure */
+    VOLEITH_BRISTOL_ERR_WIRE_ORDER =
+        -6, /* input wire out of range or not yet defined, or
+               output wire id out of range */
+    VOLEITH_BRISTOL_ERR_WIRE_REDEF = -7, /* output wire id already assigned */
+    VOLEITH_BRISTOL_ERR_WIRE_COUNT = -8, /* total wires defined != n_wires */
+    VOLEITH_BRISTOL_ERR_ALLOC = -9,      /* allocation failure */
     VOLEITH_BRISTOL_ERR_OLD_FORMAT =
         -10, /* detected pre-Fashion older format */
+    VOLEITH_BRISTOL_ERR_LIMIT =
+        -11, /* declared wire count above the caller's max_wires */
 } voleith_bristol_error_t;
+
+/*
+ * Default limit on the wire count a file may declare (header line 1), used
+ * when voleith_bristol_config_t.max_wires is 0.  See "Untrusted files"
+ * below.
+ */
+#define VOLEITH_BRISTOL_DEFAULT_MAX_WIRES ((size_t)1 << 28)
 
 /* ================================================================
  * Input role configuration
@@ -79,12 +90,23 @@ typedef enum {
  * n_input_roles matches the file's n_input_values and returns
  * VOLEITH_BRISTOL_ERR_ROLE_MISMATCH if they differ.
  *
+ * max_wires is the largest wire count (header line 1) the parser accepts;
+ * a file that declares more is refused with VOLEITH_BRISTOL_ERR_LIMIT before
+ * anything is allocated from the count.  0 selects
+ * VOLEITH_BRISTOL_DEFAULT_MAX_WIRES.  A caller may set it lower, or higher up
+ * to the format's own maximum (wire ids are 32-bit, so a value above
+ * UINT32_MAX means "no limit").  INITIALIZE THE WHOLE STRUCT, for example
+ * `voleith_bristol_config_t cfg = {roles, n, 0};`, or `= {0}` before
+ * assigning the fields: the field is new in 2.0.0, and a struct declared
+ * without an initializer leaves it indeterminate.
+ *
  * The parser does not retain a pointer to this struct after the parse call
  * returns.
  */
 typedef struct {
     const voleith_bristol_input_role_t *input_roles; /* length n_input_roles */
     size_t n_input_roles;
+    size_t max_wires; /* 0: VOLEITH_BRISTOL_DEFAULT_MAX_WIRES */
 } voleith_bristol_config_t;
 
 /* ================================================================
@@ -112,11 +134,11 @@ typedef struct {
 typedef struct {
     voleith_circuit_t *circuit; /* parser-built circuit; caller frees */
 
-    wire_id *input_wires; /* flattened input wire IDs, file order */
-    size_t n_input_wires; /* sum of input_value_sizes[] */
+    voleith_wire_id *input_wires; /* flattened input wire IDs, file order */
+    size_t n_input_wires;         /* sum of input_value_sizes[] */
 
-    wire_id *output_wires; /* flattened output wire IDs, file order */
-    size_t n_output_wires; /* sum of output_value_sizes[] */
+    voleith_wire_id *output_wires; /* flattened output wire IDs, file order */
+    size_t n_output_wires;         /* sum of output_value_sizes[] */
 
     size_t *
         input_value_sizes; /* bit-counts per input value (length n_input_values) */
@@ -132,6 +154,29 @@ typedef struct {
  * ================================================================ */
 
 /*
+ * Untrusted files.  The memory and time of a parse are bounded by the
+ * length of the input and by max_wires, checked before any allocation that
+ * depends on a header count:
+ *
+ *   - the gate count against the bytes that follow the header (a gate line
+ *     is at least 9 bytes): VOLEITH_BRISTOL_ERR_GATE_SYNTAX, the code a
+ *     gate list shorter than declared has always had;
+ *   - the wire count against the input bits plus the gate count (every wire
+ *     is an input bit or the output of one gate line):
+ *     VOLEITH_BRISTOL_ERR_WIRE_COUNT, the code an undefined wire has always
+ *     had;
+ *   - the output-value count against the bytes left on its header line:
+ *     VOLEITH_BRISTOL_ERR_HEADER;
+ *   - the wire count against max_wires: VOLEITH_BRISTOL_ERR_LIMIT.
+ *
+ * The first three refuse only files the parser refused before, earlier and
+ * without the allocation; a file with one of these defects and a malformed
+ * gate line now reports the header-level code where it used to report the
+ * gate's.  The declared input bits are the one count a file's length does
+ * not bound (an input wire has no line of its own), which is what max_wires
+ * is for.  voleith_bristol_parse_file reads the whole file into memory; the
+ * caller chooses which file.
+ *
  * Parse a Bristol Fashion circuit from the file at `path`.
  *
  * On success, fills `out` and returns 0.  The caller owns all fields of

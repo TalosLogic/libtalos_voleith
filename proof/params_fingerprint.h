@@ -5,10 +5,9 @@
  * params_fingerprint.h - 16-byte SHAKE-128 fingerprint over a params struct.
  *
  * Used by the proof metadata header (proof_header.h) to bind a proof to
- * a specific voleith_params_t value.  For the six named EM-* parameter
- * sets the fingerprint duplicates the information in the header's
- * PARAM_SET_ID byte; for caller-constructed (custom) params it is the
- * only binding.
+ * a specific voleith_params_t value.  Only the twelve named parameter sets
+ * are accepted, so the fingerprint carries the same information as the
+ * header's PARAM_SET_ID and VOLE_KIND bytes; the verifier checks both.
  *
  * Canonical serialization (input to SHAKE-128):
  *
@@ -20,7 +19,8 @@
  *   u32_le T_open
  *   u8     fs_kind        (from params->fs_kind; matches header FS_KIND)
  *   u8     bavc_kind      (from params->bavc_kind; matches header BAVC_KIND)
- *   u8[6]  zero_padding   (reserved for future struct fields)
+ *   u8     vole_kind      (from params->vole_kind; matches header VOLE_KIND)
+ *   u8[5]  zero_padding   (reserved for future struct fields)
  *
  * The "-v1" suffix in the domain tag pins this layout.  Any future
  * change to the canonical encoding MUST come with a new tag.

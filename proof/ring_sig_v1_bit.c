@@ -139,7 +139,7 @@ voleith_rsv1_bit_compute_fs_seed(const voleith_rs_membership_bit_config_t *cfg,
 {
     voleith_hash_ctx_t ctx;
     uint8_t fp[VOLEITH_RSV1_BIT_CONFIG_FINGERPRINT_BYTES];
-    uint8_t zero_node[NODE_HASH_BIT_VT_MAX_NODE_BYTES];
+    uint8_t zero_node[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES];
     uint8_t m_len_be[8];
     uint8_t version = VOLEITH_RSV1_BIT_FS_SEED_FMT_VERSION;
     size_t W;
@@ -152,7 +152,7 @@ voleith_rsv1_bit_compute_fs_seed(const voleith_rs_membership_bit_config_t *cfg,
     if (voleith_rs_membership_bit_validate(cfg) != 0)
         return -1;
     W = cfg->tree_hash->node_bytes;
-    if (W > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+    if (W > VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES)
         return -1;
 
     if (voleith_rsv1_bit_config_fingerprint(cfg, fp) != 0)
@@ -212,7 +212,8 @@ voleith_rsv1_bit_sign(voleith_ring_sig_bit_t *sig_out,
                       const voleith_rs_membership_bit_path_t *membership,
                       const uint8_t *revocation_root,
                       const voleith_rs_membership_bit_path_t *revocation,
-                      const uint8_t *m, size_t m_len)
+                      const uint8_t *m, size_t m_len,
+                      const voleith_threading_opts_t *opts, const uint8_t *seed)
 {
     voleith_circuit_t *circuit = NULL;
     voleith_rs_membership_bit_layout_t layout;
@@ -270,14 +271,14 @@ voleith_rsv1_bit_sign(voleith_ring_sig_bit_t *sig_out,
         goto out;
 
     /*
-     * voleith_prove_v2 runs circuit_eval on (witness, instance) first; a
+     * voleith_prove runs circuit_eval on (witness, instance) first; a
      * witness that does not walk to membership_root fails the root
      * binding, eval returns 0, and prove returns -1 (the catches-wrong-sk
      * guarantee at the sign boundary).
      */
-    if (voleith_prove_v2(&proof, params, circuit, witness, layout.witness_bytes,
-                         instance, layout.instance_bytes, fs_seed,
-                         sizeof(fs_seed)) != 0)
+    if (voleith_prove(&proof, params, circuit, witness, layout.witness_bytes,
+                      instance, layout.instance_bytes, fs_seed, sizeof(fs_seed),
+                      opts, seed) != 0)
         goto out;
 
     sig_out->data = proof.data;
@@ -304,7 +305,8 @@ voleith_rsv1_bit_verify(const voleith_ring_sig_bit_t *sig,
                         const voleith_params_t *params,
                         const uint8_t *membership_root,
                         const uint8_t *revocation_root_or_null,
-                        const uint8_t *m, size_t m_len)
+                        const uint8_t *m, size_t m_len,
+                        const voleith_threading_opts_t *opts)
 {
     voleith_circuit_t *circuit = NULL;
     voleith_rs_membership_bit_layout_t layout;
@@ -350,8 +352,9 @@ voleith_rsv1_bit_verify(const voleith_ring_sig_bit_t *sig,
 
     proof_view.data = sig->data;
     proof_view.len = sig->len;
-    if (voleith_verify_v2(&proof_view, params, circuit, instance,
-                          layout.instance_bytes, fs_seed, sizeof(fs_seed)) != 0)
+    if (voleith_verify(&proof_view, params, circuit, instance,
+                       layout.instance_bytes, fs_seed, sizeof(fs_seed),
+                       opts) != 0)
         goto out;
 
     rc = 0;

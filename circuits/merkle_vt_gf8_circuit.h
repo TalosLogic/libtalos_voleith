@@ -8,31 +8,16 @@
  * (docs/MERKLE_TREE_CIRCUITS_DESIGN.md "Implementation plan:
  * hash-agnostic refactor").  Hash-family-agnostic Merkle path
  * verification parameterised by a voleith_node_hash_vt - one body
- * usable across AES-DM, AES-128-CMAC, all four Grøstl variants, and
- * both Hirose vts (and any future hash that ships a vt).
+ * usable across every node hash in circuits/node_hash_vt.h (and any
+ * future hash that ships a vt).
  *
  * The vt is consumed at circuit-build time only; the proof-time gate
  * stream is identical to what a hand-written hash-specific
- * implementation produces.  Each existing fixed-hash entry point in
- * circuits/merkle_gf8_circuit.h and circuits/merkle_grostl_gf8_circuit.h
- * has an equivalent invocation here:
+ * implementation produces.
  *
- *   merkle_gf8_leaf_hash_circuit + merkle_gf8_path_circuit(... DM)
- *     == merkle_vt_gf8_path_circuit(... &voleith_node_hash_aes_dm ...)
- *
- *   merkle_grostl_gf8_leaf_hash_circuit(...256_T27)
- *     + merkle_grostl_gf8_path_circuit(...256_T27)
- *     == merkle_vt_gf8_path_circuit(... &voleith_node_hash_grostl256_t27 ...)
- *
- * and so on for every wrapped vt.  Bit-exact equivalence
- * (witness_count, mul_count, assert_product_count, and circuit output
- * on identical inputs) is asserted by tests/test_merkle_vt_gf8_equivalence.c
- * for every existing-entry / equivalent-vt pairing.
- *
- * The existing fixed-hash entry points stay in place unchanged - this
- * branch is purely additive.  Whether the existing entry points
- * eventually become thin wrappers around this generic body is a
- * deferred Branch E concern.
+ * This is the Merkle path circuit from 2.0.0.  The fixed-hash entry
+ * points of 1.x (merkle_gf8_*, merkle_grostl_gf8_*) were removed in
+ * 2.0.0.
  *
  * Booleanity (secret-dir): the direction wire at every level is
  * constrained to {0, 1} inside this circuit via assert_product(dir,
@@ -53,6 +38,19 @@
  *                        parent, sibling on the LEFT
  *                        inode(sibling, current)
  *   For leaf index j: path_dirs[k] = bit k of j (LSB first).
+ *
+ * Depth 0 is the tree of one leaf, whose root is the leaf node (the
+ * one-chunk dataset of erasure/rs_membership.h is one).  Every entry point
+ * takes it and returns 0: no inode is added, path_nodes and path_dirs are
+ * not read and may be NULL.  The two path_circuit entries add the leaf hash
+ * and give its wires as the root.  The two path_from_leaf_node entries add
+ * nothing at all and give the leaf_node wires back as the root, so with
+ * depth 0 the caller's own constraint on `root` is the whole relation.  A
+ * caller for whom a tree of one leaf is not a valid statement (a ring of
+ * one member, say) refuses depth 0 itself, as the ring-signature validators
+ * do (depth_m >= 1).
+ *
+ * Every entry point returns -1, with nothing added, for a NULL h.
  */
 
 #ifndef VOLEITH_MERKLE_VT_GF8_CIRCUIT_H
@@ -61,7 +59,7 @@
 #include "node_hash_vt.h"
 
 /*
- * merkle_vt_gf8_path_circuit - verify a Merkle authentication path
+ * voleith_merkle_vt_gf8_path_circuit - verify a Merkle authentication path
  * with a public (instance) leaf index.
  *
  * Emits the leaf hash gates via h->leaf_circuit, then walks `depth`
@@ -70,7 +68,7 @@
  * values), so there is zero mul-gate cost for the direction swap.
  *
  * c               - circuit to append to
- * h               - node-hash vt (e.g. &voleith_node_hash_aes_dm)
+ * h               - node-hash vt (e.g. &voleith_node_hash_aes_dm_norm)
  * leaf_data       - leaf_data_bytes wire IDs of raw leaf data; may be
  *                   NULL when leaf_data_bytes == 0
  * leaf_data_bytes - byte length of leaf data
@@ -81,23 +79,23 @@
  * root            - output: h->node_bytes wire IDs for the root
  *
  * Returns 0 on success, -1 if h->node_bytes exceeds
- * MERKLE_VT_MAX_NODE_BYTES (every in-tree vt is checked at compile
+ * VOLEITH_MERKLE_VT_MAX_NODE_BYTES (every in-tree vt is checked at compile
  * time; this rejects third-party vts at runtime).
  */
-int merkle_vt_gf8_path_circuit(voleith_gf8_circuit_t *c,
-                               const voleith_node_hash_vt *h,
-                               const gf8_wire_id *leaf_data,
-                               size_t leaf_data_bytes,
-                               const gf8_wire_id *path_nodes,
-                               const uint8_t *path_dirs, size_t depth,
-                               gf8_wire_id *root);
+int voleith_merkle_vt_gf8_path_circuit(voleith_gf8_circuit_t *c,
+                                       const voleith_node_hash_vt *h,
+                                       const voleith_gf8_wire_id *leaf_data,
+                                       size_t leaf_data_bytes,
+                                       const voleith_gf8_wire_id *path_nodes,
+                                       const uint8_t *path_dirs, size_t depth,
+                                       voleith_gf8_wire_id *root);
 
 /*
- * merkle_vt_gf8_path_circuit_secret_dir - verify a Merkle path with a
+ * voleith_merkle_vt_gf8_path_circuit_secret_dir - verify a Merkle path with a
  * private (witness) leaf index.
  *
- * Same as merkle_vt_gf8_path_circuit, but path_dirs is an array of
- * gf8_wire_id witness wires (each 0x00 or 0x01).  Each level pays
+ * Same as voleith_merkle_vt_gf8_path_circuit, but path_dirs is an array of
+ * voleith_gf8_wire_id witness wires (each 0x00 or 0x01).  Each level pays
  * h->node_bytes mul gates for a per-byte mux selecting the
  * (left, right) pair from (current, sibling) under dir.
  *
@@ -116,22 +114,20 @@ int merkle_vt_gf8_path_circuit(voleith_gf8_circuit_t *c,
  * root            - output: h->node_bytes wire IDs for the root
  *
  * Returns 0 on success, -1 if h->node_bytes exceeds
- * MERKLE_VT_MAX_NODE_BYTES.
+ * VOLEITH_MERKLE_VT_MAX_NODE_BYTES.
  */
-int merkle_vt_gf8_path_circuit_secret_dir(voleith_gf8_circuit_t *c,
-                                          const voleith_node_hash_vt *h,
-                                          const gf8_wire_id *leaf_data,
-                                          size_t leaf_data_bytes,
-                                          const gf8_wire_id *path_nodes,
-                                          const gf8_wire_id *path_dirs,
-                                          size_t depth, gf8_wire_id *root);
+int voleith_merkle_vt_gf8_path_circuit_secret_dir(
+    voleith_gf8_circuit_t *c, const voleith_node_hash_vt *h,
+    const voleith_gf8_wire_id *leaf_data, size_t leaf_data_bytes,
+    const voleith_gf8_wire_id *path_nodes, const voleith_gf8_wire_id *path_dirs,
+    size_t depth, voleith_gf8_wire_id *root);
 
 /*
- * merkle_vt_gf8_path_from_leaf_node_secret_dir - verify a Merkle path
+ * voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir - verify a Merkle path
  * with a private (witness) leaf index, starting from a pre-computed
  * leaf node.
  *
- * Same as merkle_vt_gf8_path_circuit_secret_dir, but skips the
+ * Same as voleith_merkle_vt_gf8_path_circuit_secret_dir, but skips the
  * leaf-hash gates: the caller supplies h->node_bytes wires that
  * already hold the leaf node value (e.g. the output wires of an OWF
  * leaf_circuit shared with the membership tree).  Enables RSv1 and any
@@ -140,7 +136,7 @@ int merkle_vt_gf8_path_circuit_secret_dir(voleith_gf8_circuit_t *c,
  *
  * Equivalence: when called on `vt->leaf_hash(leaf_data)`, the gate
  * stream of the inode walk is byte-exact identical to
- * merkle_vt_gf8_path_circuit_secret_dir called on `leaf_data`.  The
+ * voleith_merkle_vt_gf8_path_circuit_secret_dir called on `leaf_data`.  The
  * caller is responsible for declaring or building the leaf_node wires
  * however they wish; this entry owns only the inode walk and the
  * per-level booleanity check on path_dirs.
@@ -159,19 +155,20 @@ int merkle_vt_gf8_path_circuit_secret_dir(voleith_gf8_circuit_t *c,
  * root       - output: h->node_bytes wire IDs for the root
  *
  * Returns 0 on success, -1 if h->node_bytes exceeds
- * MERKLE_VT_MAX_NODE_BYTES.
+ * VOLEITH_MERKLE_VT_MAX_NODE_BYTES.
  */
-int merkle_vt_gf8_path_from_leaf_node_secret_dir(
+int voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir(
     voleith_gf8_circuit_t *c, const voleith_node_hash_vt *h,
-    const gf8_wire_id *leaf_node, const gf8_wire_id *path_nodes,
-    const gf8_wire_id *path_dirs, size_t depth, gf8_wire_id *root);
+    const voleith_gf8_wire_id *leaf_node, const voleith_gf8_wire_id *path_nodes,
+    const voleith_gf8_wire_id *path_dirs, size_t depth,
+    voleith_gf8_wire_id *root);
 
 /*
- * merkle_vt_gf8_path_from_leaf_node_public_dir - verify a Merkle path
+ * voleith_merkle_vt_gf8_path_from_leaf_node_public_dir - verify a Merkle path
  * with per-proof PUBLIC directions supplied as instance wires, starting
  * from a pre-computed leaf node.
  *
- * Unlike merkle_vt_gf8_path_circuit (whose path_dirs are plain uint8_t
+ * Unlike voleith_merkle_vt_gf8_path_circuit (whose path_dirs are plain uint8_t
  * constants resolved at circuit-build time, so the tree shape is baked
  * into the fingerprint), this entry carries the direction at each level
  * on a runtime INSTANCE wire.  The gate stream is therefore identical
@@ -204,12 +201,13 @@ int merkle_vt_gf8_path_from_leaf_node_secret_dir(
  * root       - output: h->node_bytes wire IDs for the root
  *
  * Returns 0 on success, -1 if h->node_bytes exceeds
- * MERKLE_VT_MAX_NODE_BYTES.  A dir wire that is not an INSTANCE wire is
+ * VOLEITH_MERKLE_VT_MAX_NODE_BYTES.  A dir wire that is not an INSTANCE wire is
  * rejected by the mux builder (the circuit's ok flag is cleared).
  */
-int merkle_vt_gf8_path_from_leaf_node_public_dir(
+int voleith_merkle_vt_gf8_path_from_leaf_node_public_dir(
     voleith_gf8_circuit_t *c, const voleith_node_hash_vt *h,
-    const gf8_wire_id *leaf_node, const gf8_wire_id *path_nodes,
-    const gf8_wire_id *path_dirs, size_t depth, gf8_wire_id *root);
+    const voleith_gf8_wire_id *leaf_node, const voleith_gf8_wire_id *path_nodes,
+    const voleith_gf8_wire_id *path_dirs, size_t depth,
+    voleith_gf8_wire_id *root);
 
 #endif /* VOLEITH_MERKLE_VT_GF8_CIRCUIT_H */

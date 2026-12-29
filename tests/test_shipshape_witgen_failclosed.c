@@ -52,7 +52,7 @@ check(const char *name, int cond)
 }
 
 #define SBOX_SRC                                                               \
-    ".shipshape 1\n"                                                           \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"                                                       \
     "WITNESS -> %x : byte\n"                                                   \
@@ -67,6 +67,14 @@ static const uint8_t EXT[1] = {0x53};
 static const uint8_t FS_SEED[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
                                     0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC,
                                     0xDD, 0xEE, 0xFF, 0x01};
+
+/*
+ * S7 (SEC-5): the S-box gadget commits 2 GF(2^8) elements (16 bits <<
+ * lambda), so one-shot proving requires a seed.  Seeding here also makes
+ * the fail-closed test fail for the intended reason (a bad witness) rather
+ * than a missing seed.  Real callers must use fresh randomness.
+ */
+static const uint8_t SEC5_SEED[32] = "test_shipshape_failclosed: SEC5";
 
 static void
 zfree(uint8_t *buf, size_t len)
@@ -96,7 +104,8 @@ register_wrong_backend(void)
 {
     uint8_t hash[VOLEITH_SHIPSHAPE_REGISTRY_BODY_HASH_BYTES];
 
-    if (voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, hash) != 0)
+    if (voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, NULL,
+                                             hash) != 0)
         return -1;
     return voleith_shipshape_witgen_register("stdlib/crypto/aes/sbox", hash,
                                              wrong_sbox_backend);
@@ -158,15 +167,15 @@ test_prove_rejects_wrong_backend(void)
           r == 0 && wit != NULL && wit_len == 2);
 
     if (r == 0 && wit != NULL) {
-        r = voleith_gf8_prove_v2(&proof, params, p.circuit, wit, wit_len, NULL,
-                                 0, FS_SEED, sizeof(FS_SEED));
+        r = voleith_gf8_prove(&proof, params, p.circuit, wit, wit_len, NULL, 0,
+                              FS_SEED, sizeof(FS_SEED), NULL, SEC5_SEED);
         if (r != 0) {
             /* Prover refused the unsatisfied circuit: fail-closed. */
             check("prove-reject: prover refuses unsatisfied circuit", 1);
         } else {
             /* If prove unexpectedly succeeds, verify MUST reject. */
-            r = voleith_gf8_verify_v2(&proof, params, p.circuit, NULL, 0,
-                                      FS_SEED, sizeof(FS_SEED));
+            r = voleith_gf8_verify(&proof, params, p.circuit, NULL, 0, FS_SEED,
+                                   sizeof(FS_SEED), NULL);
             check("prove-reject: verify rejects bad-witness proof", r != 0);
             voleith_proof_free(&proof);
         }
@@ -218,13 +227,13 @@ test_real_backend_transparent(void)
 
     /* The dispatched (correct) witness proves and verifies. */
     if (dispatched != NULL) {
-        r = voleith_gf8_prove_v2(&proof, params, p.circuit, dispatched,
-                                 dispatched_len, NULL, 0, FS_SEED,
-                                 sizeof(FS_SEED));
+        r = voleith_gf8_prove(&proof, params, p.circuit, dispatched,
+                              dispatched_len, NULL, 0, FS_SEED, sizeof(FS_SEED),
+                              NULL, SEC5_SEED);
         check("control: correct witness proves", r == 0);
         if (r == 0) {
-            r = voleith_gf8_verify_v2(&proof, params, p.circuit, NULL, 0,
-                                      FS_SEED, sizeof(FS_SEED));
+            r = voleith_gf8_verify(&proof, params, p.circuit, NULL, 0, FS_SEED,
+                                   sizeof(FS_SEED), NULL);
             check("control: proof verifies", r == 0);
             voleith_proof_free(&proof);
         }

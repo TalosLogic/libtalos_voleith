@@ -36,11 +36,14 @@
 #include "gf16_prover.h"
 #include "gf16_prover_internal.h"
 #include "gf16_circuit.h"
+#include "fiat_shamir.h"
 #include "qs_degree.h"
 #include "qs_bitness.h"
 #include "../core/field.h"
 #include "../core/field16.h"
+#include "../core/ct_mask.h"
 #include "../core/util.h"
+#include "../core/stack_scrub.h"
 
 #include <ichor/pool.h>
 
@@ -59,7 +62,8 @@
  * Transpose a contiguous byte range [bz_lo, bz_hi) of every input row into V_T
  * (T3.2; GF(2^16) mirror of gf8p_transpose_byte_range).  A byte-aligned range
  * owns a disjoint set of output columns and writes a disjoint V_T region, so the
- * result is bit-identical to the serial transpose.
+ * result is bit-identical to the serial transpose.  V is secret, so every bit
+ * is written, set or not: no branch on a bit of V.
  */
 static void
 gf16p_transpose_byte_range(const uint8_t **V, uint8_t *V_T, unsigned int lambda,
@@ -73,8 +77,8 @@ gf16p_transpose_byte_range(const uint8_t **V, uint8_t *V_T, unsigned int lambda,
                 size_t col = byte_idx * 8 + (size_t)b;
                 if (col >= n_cols)
                     break;
-                if ((byte >> b) & 1u)
-                    V_T[col * nb + j / 8] |= (uint8_t)(1u << (j % 8));
+                V_T[col * nb + j / 8] |=
+                    (uint8_t)(((byte >> b) & 1u) << (j % 8));
             }
         }
     }
@@ -88,13 +92,25 @@ typedef struct {
     size_t n_cols;
 } gf16p_transpose_shared_t;
 
-static int
-gf16p_transpose_job(size_t blk, void *ud)
+VOLEITH_SECRET_BODY static int
+gf16p_transpose_job_body(size_t blk, void *ud)
 {
     const gf16p_transpose_shared_t *sh = (const gf16p_transpose_shared_t *)ud;
     gf16p_transpose_byte_range(sh->V, sh->V_T, sh->lambda, sh->nb, sh->n_cols,
                                sh->offs[blk], sh->offs[blk + 1]);
     return 0;
+}
+
+/* The pool job: the body in a frame of its own, then the wipe of the stack
+ * it used (core/stack_scrub.h). */
+static int
+gf16p_transpose_job(size_t blk, void *ud)
+{
+    int rc;
+
+    rc = gf16p_transpose_job_body(blk, ud);
+    voleith_stack_scrub();
+    return rc;
 }
 
 /* Build V_T = transpose(V), threaded over disjoint byte-aligned column blocks
@@ -141,21 +157,24 @@ gf16p_get_bit(const uint8_t *buf, size_t pos)
     return (buf[pos / 8] >> (pos % 8)) & 1u;
 }
 
+/*
+ * out = in * alpha.  The inputs are secret (VOLE columns and mask bits), so
+ * the reduction is applied through a mask of the carry bit and not under a
+ * branch on it.
+ */
 static void
 gf16p_gf_mul_alpha(uint8_t *out, const uint8_t *in, unsigned int lambda)
 {
     unsigned int nb = lambda / 8;
-    uint8_t carry = (in[nb - 1] >> 7) & 1u;
+    uint8_t cm = voleith_ct_mask8((unsigned int)(in[nb - 1] >> 7));
     for (unsigned int i = nb - 1; i > 0; i--)
         out[i] = (uint8_t)((in[i] << 1) | (in[i - 1] >> 7));
     out[0] = (uint8_t)(in[0] << 1);
-    if (carry) {
-        if (lambda == 128 || lambda == 192) {
-            out[0] ^= 0x87u;
-        } else {
-            out[0] ^= 0x25u;
-            out[1] ^= 0x04u;
-        }
+    if (lambda == 128 || lambda == 192) {
+        out[0] ^= (uint8_t)(0x87u & cm);
+    } else {
+        out[0] ^= (uint8_t)(0x25u & cm);
+        out[1] ^= (uint8_t)(0x04u & cm);
     }
 }
 
@@ -294,51 +313,51 @@ gf16p_apply_linear_map(uint8_t *out_tabs, const uint8_t *in_tabs,
 typedef struct {
     uint8_t *bit_tags;
     const uint8_t *V_T;
-    const gf16_wire_entry_t *wires;
+    const voleith_gf16_wire_entry_t *wires;
     const uint16_t *sq_matrix; /* GF16_ELEM_BITS entries */
     const size_t *slot; /* V_T column-group index for WITNESS / MUL wires */
-    const gf16_wire_id *lvl; /* current level's wire-id slice */
-    size_t width;            /* wires in the current level */
-    unsigned int W_eff;      /* contiguous chunks the level is split into */
+    const voleith_gf16_wire_id *lvl; /* current level's wire-id slice */
+    size_t width;                    /* wires in the current level */
+    unsigned int W_eff; /* contiguous chunks the level is split into */
     unsigned int nb;
 } gf16p_tag_shared_t;
 
 static void
 gf16p_tag_wire(const gf16p_tag_shared_t *sh, size_t w)
 {
-    const gf16_wire_entry_t *e = &sh->wires[w];
+    const voleith_gf16_wire_entry_t *e = &sh->wires[w];
     unsigned int nb = sh->nb;
     uint8_t *bt_w = sh->bit_tags + w * GF16_ELEM_BITS * nb;
 
     switch (e->kind) {
-    case GF16_WIRE_WITNESS:
-    case GF16_WIRE_MUL: {
+    case VOLEITH_GF16_WIRE_WITNESS:
+    case VOLEITH_GF16_WIRE_MUL: {
         size_t slot = sh->slot[w];
         for (unsigned int i = 0; i < GF16_ELEM_BITS; i++)
             memcpy(bt_w + i * nb, sh->V_T + (slot * GF16_ELEM_BITS + i) * nb,
                    nb);
         break;
     }
-    case GF16_WIRE_INSTANCE:
-    case GF16_WIRE_CONST:
+    case VOLEITH_GF16_WIRE_INSTANCE:
+    case VOLEITH_GF16_WIRE_CONST:
         memset(bt_w, 0, GF16_ELEM_BITS * nb);
         break;
-    case GF16_WIRE_XOR: {
+    case VOLEITH_GF16_WIRE_XOR: {
         const uint8_t *bt_a = sh->bit_tags + e->a * GF16_ELEM_BITS * nb;
         const uint8_t *bt_b = sh->bit_tags + e->b * GF16_ELEM_BITS * nb;
         for (unsigned int i = 0; i < GF16_ELEM_BITS * nb; i++)
             bt_w[i] = bt_a[i] ^ bt_b[i];
         break;
     }
-    case GF16_WIRE_XOR_CONST:
+    case VOLEITH_GF16_WIRE_XOR_CONST:
         memcpy(bt_w, sh->bit_tags + e->a * GF16_ELEM_BITS * nb,
                GF16_ELEM_BITS * nb);
         break;
-    case GF16_WIRE_LINEAR_MAP:
+    case VOLEITH_GF16_WIRE_LINEAR_MAP:
         gf16p_apply_linear_map(bt_w, sh->bit_tags + e->a * GF16_ELEM_BITS * nb,
                                e->matrix, nb);
         break;
-    case GF16_WIRE_SQUARE:
+    case VOLEITH_GF16_WIRE_SQUARE:
         gf16p_apply_linear_map(bt_w, sh->bit_tags + e->a * GF16_ELEM_BITS * nb,
                                sh->sq_matrix, nb);
         break;
@@ -347,8 +366,8 @@ gf16p_tag_wire(const gf16p_tag_shared_t *sh, size_t w)
 
 /* One job tags one contiguous chunk of the current level (W_eff chunks), not
  * one wire: per-wire dispatch would swamp the tiny per-wire work. */
-static int
-gf16p_tag_job(size_t blk, void *ud)
+VOLEITH_SECRET_BODY static int
+gf16p_tag_job_body(size_t blk, void *ud)
 {
     const gf16p_tag_shared_t *sh = (const gf16p_tag_shared_t *)ud;
     size_t lo = sh->width * blk / sh->W_eff;
@@ -358,15 +377,28 @@ gf16p_tag_job(size_t blk, void *ud)
     return 0;
 }
 
+/* The pool job: the body in a frame of its own, then the wipe of the stack
+ * it used (core/stack_scrub.h). */
+static int
+gf16p_tag_job(size_t blk, void *ud)
+{
+    int rc;
+
+    rc = gf16p_tag_job_body(blk, ud);
+    voleith_stack_scrub();
+    return rc;
+}
+
 static int
 gf16p_tag_wavefront(uint8_t *bit_tags, const uint8_t *V_T,
-                    const gf16_wire_entry_t *wires, const uint16_t *sq_matrix,
-                    size_t n_wires, size_t n_witness, unsigned int nb,
-                    struct ichor_pool *pool, unsigned int W)
+                    const voleith_gf16_wire_entry_t *wires,
+                    const uint16_t *sq_matrix, size_t n_wires, size_t n_witness,
+                    unsigned int nb, struct ichor_pool *pool, unsigned int W,
+                    size_t ell_pfx)
 {
     size_t *level = calloc(n_wires, sizeof(*level));
     size_t *slot = calloc(n_wires, sizeof(*slot));
-    gf16_wire_id *order = calloc(n_wires, sizeof(*order));
+    voleith_gf16_wire_id *order = calloc(n_wires, sizeof(*order));
     size_t *offs = NULL;
     size_t *cur = NULL;
     size_t span = 0, witness_idx = 0, mul_idx = 0;
@@ -376,27 +408,27 @@ gf16p_tag_wavefront(uint8_t *bit_tags, const uint8_t *V_T,
         goto done;
 
     for (size_t w = 0; w < n_wires; w++) {
-        const gf16_wire_entry_t *e = &wires[w];
+        const voleith_gf16_wire_entry_t *e = &wires[w];
         size_t lv;
         switch (e->kind) {
-        case GF16_WIRE_WITNESS:
-            slot[w] = witness_idx++;
+        case VOLEITH_GF16_WIRE_WITNESS:
+            slot[w] = ell_pfx + witness_idx++; /* S8 prefix shift */
             lv = 0;
             break;
-        case GF16_WIRE_MUL:
-            slot[w] = n_witness + mul_idx++;
+        case VOLEITH_GF16_WIRE_MUL:
+            slot[w] = ell_pfx + n_witness + mul_idx++; /* S8 */
             lv = 0;
             break;
-        case GF16_WIRE_XOR:
+        case VOLEITH_GF16_WIRE_XOR:
             lv = 1 + (level[e->a] > level[e->b] ? level[e->a] : level[e->b]);
             break;
-        case GF16_WIRE_XOR_CONST:
-        case GF16_WIRE_LINEAR_MAP:
-        case GF16_WIRE_SQUARE:
+        case VOLEITH_GF16_WIRE_XOR_CONST:
+        case VOLEITH_GF16_WIRE_LINEAR_MAP:
+        case VOLEITH_GF16_WIRE_SQUARE:
             lv = 1 + level[e->a];
             break;
-        case GF16_WIRE_INSTANCE:
-        case GF16_WIRE_CONST:
+        case VOLEITH_GF16_WIRE_INSTANCE:
+        case VOLEITH_GF16_WIRE_CONST:
         default:
             lv = 0;
             break;
@@ -416,7 +448,7 @@ gf16p_tag_wavefront(uint8_t *bit_tags, const uint8_t *V_T,
         offs[l + 1] += offs[l];
     for (size_t w = 0; w < n_wires; w++) {
         size_t l = level[w];
-        order[offs[l] + cur[l]++] = (gf16_wire_id)w;
+        order[offs[l] + cur[l]++] = (voleith_gf16_wire_id)w;
     }
 
     gf16p_tag_shared_t sh;
@@ -466,8 +498,18 @@ typedef struct {
     uint8_t h1[VOLEITH_QS_COEFFS_MAX][32];
     uint8_t s[32];
     uint8_t t[32];
+    /* Weight key of the collapsed syndrome accumulators
+     * (voleith_fs_syndrome_weight); independent of r0, r1, s, t. */
+    uint8_t sw[32];
     unsigned int lambda;
     unsigned int d; /* constraint degree; streams 0..d are live */
+    /* Check degree D every constraint is raised to: d on v3 parameter sets,
+     * d + 1 on v2 parameter sets (FAEST v2's degree 3 at d = 2).  The delta^D
+     * coefficient of each constraint is its value; it is never sent. */
+    unsigned int cdeg;
+    /* Set by update when a constraint's degree is above cdeg (or zero).  The
+     * caller must not finalize a context with err set. */
+    int err;
     /* Update count folded into this context: the exponent L in the segmented
      * accumulate combine H = H*s^L + H_seg (T3.1; see gf8_prover.c).  Ignored by
      * the serial single-context path. */
@@ -476,34 +518,55 @@ typedef struct {
 
 static void
 gf16p_zk_hash_3_init(gf16p_zk_hash_3_ctx *ctx, const uint8_t *chall_2,
-                     unsigned int lambda, unsigned int d)
+                     unsigned int lambda, unsigned int d, unsigned int cdeg)
 {
     unsigned int nb = lambda / 8;
     ctx->lambda = lambda;
     ctx->d = d;
+    ctx->cdeg = cdeg;
+    ctx->err = 0;
     ctx->n_upd = 0;
     memset(ctx->h0, 0, sizeof(ctx->h0));
     memset(ctx->h1, 0, sizeof(ctx->h1));
     memcpy(ctx->s, chall_2 + 2 * nb, nb);
+    voleith_fs_syndrome_weight(lambda, chall_2, ctx->sw);
     memset(ctx->t, 0, nb);
     unsigned int t_bytes = (nb < 8) ? nb : 8;
     memcpy(ctx->t, chall_2 + 3 * nb, t_bytes);
 }
 
 /*
- * v[i] is the coefficient of delta^i (v[0] = degree-0); streams i in 0..d are
- * all folded, with v_i = 0 for i >= nv so a lower-degree constraint zero-pads
- * its high-power coefficients (Horner s/t powers must advance on every stream).
+ * Fold one constraint of degree k.  v[0..nv-1] are its own coefficients of
+ * delta^0..delta^(nv-1); its value is its delta^k coefficient, zero when the
+ * constraint holds (a caller may leave it out, nv = k).  The constraint is
+ * raised to the check degree D = ctx->cdeg (FAEST v3.0 Fig. 7.3, DegLift):
+ * v[i] goes to stream D - k + i.  The context has streams 0..d.  On v3
+ * (D = d) the value lands on stream d, which is not sent; on v2 (D = d + 1)
+ * it lands above the last stream and is dropped here.  A constraint that is
+ * not raised has its value among the sent coefficients and is not checked.
+ * Every stream 0..d is folded on every call, with zero where the constraint
+ * has no coefficient, so the Horner s/t powers stay aligned across streams.
+ * k == 0 or k > D sets ctx->err and folds zeros.
  */
 static void
 gf16p_zk_hash_3_update(gf16p_zk_hash_3_ctx *ctx, const uint8_t *const *v,
-                       unsigned int nv, uint8_t *tmp1, uint8_t *tmp2)
+                       unsigned int nv, unsigned int k, uint8_t *tmp1,
+                       uint8_t *tmp2)
 {
     static const uint8_t zero[32] = {0};
     unsigned int nb = ctx->lambda / 8;
+    unsigned int shift = 0;
+
+    if (k == 0 || k > ctx->cdeg) {
+        ctx->err = 1;
+        nv = 0;
+    } else {
+        shift = ctx->cdeg - k;
+    }
     ctx->n_upd++;
     for (unsigned int i = 0; i <= ctx->d; i++) {
-        const uint8_t *vi = (i < nv) ? v[i] : zero;
+        const uint8_t *vi =
+            (i >= shift && i - shift < nv) ? v[i - shift] : zero;
         gf16p_gf_mul(tmp1, ctx->h0[i], ctx->s, ctx->lambda);
         for (unsigned int k = 0; k < nb; k++)
             ctx->h0[i][k] = tmp1[k] ^ vi[k];
@@ -553,8 +616,9 @@ gf16p_poly_mul(uint8_t out[][32], const uint8_t a[][32], unsigned int da,
 }
 
 static int
-gf16p_accumulate_lt(gf16p_zk_hash_3_ctx *hasher, const gf16_lt_entry_t *lt,
-                    const gf16_wire_id *bits, const uint8_t *bit_tags,
+gf16p_accumulate_lt(gf16p_zk_hash_3_ctx *hasher,
+                    const voleith_gf16_lt_entry_t *lt,
+                    const voleith_gf16_wire_id *bits, const uint8_t *bit_tags,
                     const voleith_gf16_t *wire_vals, unsigned int lambda,
                     unsigned int nb, const uint8_t *beta, uint8_t *tmp1,
                     uint8_t *tmp2)
@@ -578,6 +642,8 @@ gf16p_accumulate_lt(gf16p_zk_hash_3_ctx *hasher, const gf16_lt_entry_t *lt,
     uint8_t prefix_next[VOLEITH_QS_COEFFS_MAX][32];
     uint8_t gt[3][32];
     uint8_t term[VOLEITH_QS_COEFFS_MAX][32];
+    uint8_t ta[32], ea[32], tb[32], eb[32], nb_c1[32];
+    uint8_t eq[2][32];
     for (unsigned int k = 0; k <= w + 1; k++)
         memset(rho[k], 0, nb);
 
@@ -588,7 +654,6 @@ gf16p_accumulate_lt(gf16p_zk_hash_3_ctx *hasher, const gf16_lt_entry_t *lt,
         const uint8_t *bt_a = bit_tags + (size_t)bits[i] * GF16_ELEM_BITS * nb;
         const uint8_t *bt_b =
             bit_tags + (size_t)bits[w + i] * GF16_ELEM_BITS * nb;
-        uint8_t ta[32], ea[32], tb[32], eb[32], nb_c1[32];
         gf16p_word_combine(ta, bt_a, nb, lambda, beta);
         gf16p_word_combine(tb, bt_b, nb, lambda, beta);
         gf16p_embed(ea, wire_vals[bits[i]], lambda);
@@ -610,7 +675,6 @@ gf16p_accumulate_lt(gf16p_zk_hash_3_ctx *hasher, const gf16_lt_entry_t *lt,
             for (unsigned int m = 0; m < nb; m++)
                 rho[shift + k][m] ^= term[k][m];
 
-        uint8_t eq[2][32];
         for (unsigned int k = 0; k < nb; k++) {
             eq[0][k] = ta[k] ^ tb[k];
             eq[1][k] = one[k] ^ ea[k] ^ eb[k];
@@ -629,13 +693,19 @@ gf16p_accumulate_lt(gf16p_zk_hash_3_ctx *hasher, const gf16_lt_entry_t *lt,
     const uint8_t *vv[VOLEITH_QS_COEFFS_MAX];
     for (unsigned int k = 0; k <= w; k++)
         vv[k] = rho[k];
-    gf16p_zk_hash_3_update(hasher, vv, w + 1, tmp1, tmp2);
+    gf16p_zk_hash_3_update(hasher, vv, w + 1, w + 1, tmp1, tmp2);
 
     voleith_secure_zero(rho, sizeof(rho));
     voleith_secure_zero(prefix, sizeof(prefix));
     voleith_secure_zero(prefix_next, sizeof(prefix_next));
     voleith_secure_zero(term, sizeof(term));
     voleith_secure_zero(gt, sizeof(gt));
+    voleith_secure_zero(ta, sizeof(ta));
+    voleith_secure_zero(ea, sizeof(ea));
+    voleith_secure_zero(tb, sizeof(tb));
+    voleith_secure_zero(eb, sizeof(eb));
+    voleith_secure_zero(nb_c1, sizeof(nb_c1));
+    voleith_secure_zero(eq, sizeof(eq));
     return 0;
 }
 
@@ -666,6 +736,8 @@ gf16p_demux_fold(unsigned int depth, unsigned int w, uint32_t prefix,
         gf16p_demux_fold(depth + 1u, w, (prefix << 1) | bit, facbuf, child,
                          nodedeg + 1u, R, n, lambda, nb, G, tmp);
     }
+    /* child held products of the index-bit lines (tags and values). */
+    voleith_secure_zero(child, sizeof(child));
 }
 
 /* =====================================================================
@@ -673,7 +745,7 @@ gf16p_demux_fold(unsigned int depth, unsigned int w, uint32_t prefix,
  * Horner/circulant COLLAPSED prover (QS_DEGREE_D section 8 lever 2).  Push one
  * degree-w (w = idx_bits) vector G = sum_k sum_i R_i * E_i^{(k)}, with the
  * per-column weight R_i = sum_{j:M[j,i]=1} s^j (identity block s^l; non-identity
- * block the cyclic sum of pow_s[u]=s^u; s = hasher->s), removing the per-column
+ * block the cyclic sum of pow_s[u]=s^u; s = hasher->sw, the weight key sigma), removing the per-column
  * M-row scatter.  Value coeff w omitted; the public s_j folds into it as
  * sum_j s^j s_j, so the assert-zero is sum_j s^j (synd_j ^ s_j) = 0 (sound to
  * (p-1)/2^lambda, the same Schwartz-Zippel bound the reference zk_hash used).
@@ -681,8 +753,9 @@ gf16p_demux_fold(unsigned int depth, unsigned int w, uint32_t prefix,
  * ===================================================================== */
 static int
 gf16p_accumulate_syndrome(gf16p_zk_hash_3_ctx *hasher,
-                          const gf16_syndrome_entry_t *sy,
-                          const gf16_wire_id *sbits, const uint8_t *bit_tags,
+                          const voleith_gf16_syndrome_entry_t *sy,
+                          const voleith_gf16_wire_id *sbits,
+                          const uint8_t *bit_tags,
                           const voleith_gf16_t *wire_vals, unsigned int lambda,
                           unsigned int nb, const uint8_t *beta, uint8_t *tmp1,
                           uint8_t *tmp2)
@@ -691,7 +764,7 @@ gf16p_accumulate_syndrome(gf16p_zk_hash_3_ctx *hasher,
     uint32_t p = sy->p;
     uint32_t n = sy->n0 * p;
     size_t block_bytes = ((size_t)p + 7u) / 8u;
-    const gf16_wire_id *idx = sbits + sy->idx_off;
+    const voleith_gf16_wire_id *idx = sbits + sy->idx_off;
 
     uint8_t one[32];
     gf16p_embed(one, 1, lambda);
@@ -715,7 +788,7 @@ gf16p_accumulate_syndrome(gf16p_zk_hash_3_ctx *hasher,
     memcpy(pow_s, one, nb);
     for (uint32_t u = 1; u < p; u++)
         gf16p_gf_mul(pow_s + (size_t)u * nb, pow_s + (size_t)(u - 1) * nb,
-                     hasher->s, lambda);
+                     hasher->sw, lambda);
 
     {
         uint8_t *Rid = R + (size_t)(sy->n0 - 1u) * p * nb;
@@ -743,12 +816,12 @@ gf16p_accumulate_syndrome(gf16p_zk_hash_3_ctx *hasher,
         memset(G[c], 0, nb);
 
     uint8_t node0[VOLEITH_QS_COEFFS_MAX][32]; /* constant-1 poly (degree 0) */
+    uint8_t tag[32], val[32];
     memcpy(node0[0], one, nb);
 
     for (uint32_t k = 0; k < sy->t; k++) {
         for (unsigned int b = 0; b < w; b++) {
-            gf16_wire_id wid = idx[(size_t)k * w + b];
-            uint8_t tag[32], val[32];
+            voleith_gf16_wire_id wid = idx[(size_t)k * w + b];
             gf16p_word_combine(tag,
                                bit_tags + (size_t)wid * GF16_ELEM_BITS * nb, nb,
                                lambda, beta);
@@ -767,10 +840,12 @@ gf16p_accumulate_syndrome(gf16p_zk_hash_3_ctx *hasher,
     const uint8_t *vv[VOLEITH_QS_COEFFS_MAX];
     for (unsigned int c = 0; c < w; c++)
         vv[c] = G[c];
-    gf16p_zk_hash_3_update(hasher, vv, w, tmp1, tmp2);
+    gf16p_zk_hash_3_update(hasher, vv, w, w, tmp1, tmp2);
 
     voleith_secure_zero(G, sizeof(G));
     voleith_secure_zero(facbuf, (size_t)w * 2u * 2u * 32u);
+    voleith_secure_zero(tag, sizeof(tag));
+    voleith_secure_zero(val, sizeof(val));
     free(pow_s);
     free(R);
     free(facbuf);
@@ -788,8 +863,8 @@ int voleith_gf16_syndrome_ref_mode = 0;
  */
 static int
 gf16p_accumulate_syndrome_ref(gf16p_zk_hash_3_ctx *hasher,
-                              const gf16_syndrome_entry_t *sy,
-                              const gf16_wire_id *sbits,
+                              const voleith_gf16_syndrome_entry_t *sy,
+                              const voleith_gf16_wire_id *sbits,
                               const uint8_t *bit_tags,
                               const voleith_gf16_t *wire_vals,
                               unsigned int lambda, unsigned int nb,
@@ -799,7 +874,7 @@ gf16p_accumulate_syndrome_ref(gf16p_zk_hash_3_ctx *hasher,
     uint32_t p = sy->p;
     uint32_t n = sy->n0 * p;
     size_t block_bytes = ((size_t)p + 7u) / 8u;
-    const gf16_wire_id *idx = sbits + sy->idx_off;
+    const voleith_gf16_wire_id *idx = sbits + sy->idx_off;
 
     uint8_t one[32];
     gf16p_embed(one, 1, lambda);
@@ -877,7 +952,7 @@ gf16p_accumulate_syndrome_ref(gf16p_zk_hash_3_ctx *hasher,
         const uint8_t *rj = rho + (size_t)j * (w + 1u) * nb;
         for (unsigned int c = 0; c < w; c++)
             vv[c] = rj + (size_t)c * nb;
-        gf16p_zk_hash_3_update(hasher, vv, w, tmp1, tmp2);
+        gf16p_zk_hash_3_update(hasher, vv, w, w, tmp1, tmp2);
     }
 
     voleith_secure_zero(rho, (size_t)p * (w + 1u) * nb);
@@ -885,6 +960,7 @@ gf16p_accumulate_syndrome_ref(gf16p_zk_hash_3_ctx *hasher,
     voleith_secure_zero(vals, (size_t)w * 32);
     voleith_secure_zero(Ecur, sizeof(Ecur));
     voleith_secure_zero(Enext, sizeof(Enext));
+    voleith_secure_zero(fac, sizeof(fac));
     free(rho);
     free(tags);
     free(vals);
@@ -911,20 +987,18 @@ typedef struct {
     uint8_t tmp1[32], tmp2[32];
 } gf16p_accum_scratch_t;
 
-/* One MUL gate check (output wire w).
- *
- * value-form (zero_form == 0): q_a*q_b + q_c, top v2 = embed(val_a*val_b).
- * v3 zero-form (zero_form != 0): output folded up one degree (q_a*q_b +
- * Delta*q_c), top v2 = embed(a*b) + emb_c = 0 for a valid gate, dropped from
- * the opening (design doc 3c). */
+/* One MUL gate check (output wire w): the degree-2 constraint
+ * q_a*q_b + Delta*q_c (FAEST v3.0 Fig. 7.19 form, used on v2 sets as well).
+ * Its Delta^2 coefficient v2 = embed(a*b) + emb_c is the value, 0 for a valid
+ * gate.  The hash update raises it to the check degree. */
 static void
-gf16p_accumulate_mul(gf16p_zk_hash_3_ctx *hasher, const gf16_wire_entry_t *e,
-                     gf16_wire_id w, const uint8_t *bit_tags,
-                     const voleith_gf16_t *wire_vals, unsigned int lambda,
-                     unsigned int nb, const uint8_t *beta, int zero_form,
+gf16p_accumulate_mul(gf16p_zk_hash_3_ctx *hasher,
+                     const voleith_gf16_wire_entry_t *e, voleith_gf16_wire_id w,
+                     const uint8_t *bit_tags, const voleith_gf16_t *wire_vals,
+                     unsigned int lambda, unsigned int nb, const uint8_t *beta,
                      gf16p_accum_scratch_t *sc)
 {
-    gf16_wire_id wa = e->a, wb = e->b;
+    voleith_gf16_wire_id wa = e->a, wb = e->b;
     uint16_t val_a = wire_vals[wa];
     uint16_t val_b = wire_vals[wb];
     uint16_t val_c = wire_vals[w];
@@ -945,36 +1019,29 @@ gf16p_accumulate_mul(gf16p_zk_hash_3_ctx *hasher, const gf16_wire_entry_t *e,
     gf16p_embed(sc->v2, voleith_gf16_mul(val_a, val_b),
                 lambda); /* embed(a*b) */
 
-    if (zero_form) {
-        for (unsigned int k = 0; k < nb; k++)
-            sc->v0[k] = sc->prod[k];
-        for (unsigned int k = 0; k < nb; k++)
-            sc->v1[k] ^= sc->acc[k] ^ sc->tag_c[k];
-        for (unsigned int k = 0; k < nb; k++)
-            sc->v2[k] ^= sc->emb_c[k];
-    } else {
-        for (unsigned int k = 0; k < nb; k++)
-            sc->v0[k] = sc->prod[k] ^ sc->tag_c[k];
-        for (unsigned int k = 0; k < nb; k++)
-            sc->v1[k] ^= sc->acc[k] ^ sc->emb_c[k];
-    }
+    for (unsigned int k = 0; k < nb; k++)
+        sc->v0[k] = sc->prod[k];
+    for (unsigned int k = 0; k < nb; k++)
+        sc->v1[k] ^= sc->acc[k] ^ sc->tag_c[k];
+    for (unsigned int k = 0; k < nb; k++)
+        sc->v2[k] ^= sc->emb_c[k];
 
     const uint8_t *vv[3] = {sc->v0, sc->v1, sc->v2};
-    gf16p_zk_hash_3_update(hasher, vv, 3, sc->tmp1, sc->tmp2);
+    gf16p_zk_hash_3_update(hasher, vv, 3, 2, sc->tmp1, sc->tmp2);
 }
 
-/* One PRODUCT / ZERO / EQUAL constraint.  Byte-identical to the inline Step-5. */
+/* One PRODUCT (degree 2) / ZERO / EQUAL (degree 1) constraint, each raised
+ * to the check degree by the hash update. */
 static void
 gf16p_accumulate_constraint(gf16p_zk_hash_3_ctx *hasher,
-                            const gf16_constraint_entry_t *c,
+                            const voleith_gf16_constraint_entry_t *c,
                             const uint8_t *bit_tags,
                             const voleith_gf16_t *wire_vals,
                             unsigned int lambda, unsigned int nb,
-                            const uint8_t *beta, int zero_form,
-                            gf16p_accum_scratch_t *sc)
+                            const uint8_t *beta, gf16p_accum_scratch_t *sc)
 {
     switch (c->kind) {
-    case GF16_CONSTRAINT_PRODUCT: {
+    case VOLEITH_GF16_CONSTRAINT_PRODUCT: {
         uint16_t val_a = wire_vals[c->a];
         uint16_t val_b = wire_vals[c->b];
         uint16_t val_c = wire_vals[c->c];
@@ -996,37 +1063,31 @@ gf16p_accumulate_constraint(gf16p_zk_hash_3_ctx *hasher,
         gf16p_gf_mul(sc->v1, sc->tag_a, sc->emb_b, lambda);
         gf16p_gf_mul(sc->acc, sc->tag_b, sc->emb_a, lambda);
 
-        if (zero_form) {
-            /* v3 zero-form: q_a*q_b + Delta*q_c; top = embed(a*b) + emb_c. */
-            gf16p_embed(sc->v2, voleith_gf16_mul(val_a, val_b), lambda);
-            for (unsigned int k = 0; k < nb; k++)
-                sc->v0[k] = sc->prod[k];
-            for (unsigned int k = 0; k < nb; k++)
-                sc->v1[k] ^= sc->acc[k] ^ sc->tag_c[k];
-            for (unsigned int k = 0; k < nb; k++)
-                sc->v2[k] ^= sc->emb_c[k];
-        } else {
-            for (unsigned int k = 0; k < nb; k++)
-                sc->v0[k] = sc->prod[k] ^ sc->tag_c[k];
-            for (unsigned int k = 0; k < nb; k++)
-                sc->v1[k] ^= sc->acc[k] ^ sc->emb_c[k];
-            /* v2 = embed(val_c): the claimed product value (soundness). */
-            gf16p_embed(sc->v2, val_c, lambda);
-        }
+        /* q_a*q_b + Delta*q_c, degree 2; the value is its Delta^2
+         * coefficient embed(a*b) + emb_c, 0 iff valid. */
+        gf16p_embed(sc->v2, voleith_gf16_mul(val_a, val_b), lambda);
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v0[k] = sc->prod[k];
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v1[k] ^= sc->acc[k] ^ sc->tag_c[k];
+        for (unsigned int k = 0; k < nb; k++)
+            sc->v2[k] ^= sc->emb_c[k];
 
         const uint8_t *vv[3] = {sc->v0, sc->v1, sc->v2};
-        gf16p_zk_hash_3_update(hasher, vv, 3, sc->tmp1, sc->tmp2);
+        gf16p_zk_hash_3_update(hasher, vv, 3, 2, sc->tmp1, sc->tmp2);
         break;
     }
-    case GF16_CONSTRAINT_ZERO: {
+    case VOLEITH_GF16_CONSTRAINT_ZERO: {
         gf16p_word_combine(sc->tag_a,
                            bit_tags + (size_t)c->a * GF16_ELEM_BITS * nb, nb,
                            lambda, beta);
+        /* Degree 1: the tag is the Delta^0 coefficient; the value (the
+         * Delta^1 coefficient, zero when the assertion holds) is left out. */
         const uint8_t *vv[1] = {sc->tag_a};
-        gf16p_zk_hash_3_update(hasher, vv, 1, sc->tmp1, sc->tmp2);
+        gf16p_zk_hash_3_update(hasher, vv, 1, 1, sc->tmp1, sc->tmp2);
         break;
     }
-    case GF16_CONSTRAINT_EQUAL: {
+    case VOLEITH_GF16_CONSTRAINT_EQUAL: {
         gf16p_word_combine(sc->tag_a,
                            bit_tags + (size_t)c->a * GF16_ELEM_BITS * nb, nb,
                            lambda, beta);
@@ -1035,8 +1096,10 @@ gf16p_accumulate_constraint(gf16p_zk_hash_3_ctx *hasher,
                            lambda, beta);
         for (unsigned int k = 0; k < nb; k++)
             sc->tag_a[k] ^= sc->tag_b[k];
+        /* Degree 1: the tag is the Delta^0 coefficient; the value (the
+         * Delta^1 coefficient, zero when the assertion holds) is left out. */
         const uint8_t *vv[1] = {sc->tag_a};
-        gf16p_zk_hash_3_update(hasher, vv, 1, sc->tmp1, sc->tmp2);
+        gf16p_zk_hash_3_update(hasher, vv, 1, 1, sc->tmp1, sc->tmp2);
         break;
     }
     }
@@ -1066,23 +1129,23 @@ gf16p_gf_pow(uint8_t *out, const uint8_t *base, uint64_t e, unsigned int lambda,
 
 /* Read-only descriptor of the accumulate work, shared by every block job. */
 typedef struct {
-    const gf16_wire_entry_t *wires;
-    const gf16_constraint_entry_t *constraints;
-    const gf16_wire_id *mul_ids; /* ascending-wire-id MUL list, c0 long */
+    const voleith_gf16_wire_entry_t *wires;
+    const voleith_gf16_constraint_entry_t *constraints;
+    const voleith_gf16_wire_id
+        *mul_ids; /* ascending-wire-id MUL list, c0 long */
     const uint8_t *bit_tags;
     const voleith_gf16_t *wire_vals;
     const uint8_t *beta;
-    const gf16_lt_entry_t *lts;
-    const gf16_wire_id *lt_bits;
-    const gf16_syndrome_entry_t *syn;
-    const gf16_wire_id *syn_bits;
+    const voleith_gf16_lt_entry_t *lts;
+    const voleith_gf16_wire_id *lt_bits;
+    const voleith_gf16_syndrome_entry_t *syn;
+    const voleith_gf16_wire_id *syn_bits;
     const size_t *offs;           /* W+1 partition offsets into [0, n_items) */
     gf16p_zk_hash_3_ctx *hashers; /* W per-block local contexts              */
     gf16p_accum_scratch_t *scr;   /* W per-block scratch                     */
     size_t c0, c1, c2;            /* cumulative segment bounds               */
     unsigned int lambda, nb;
     int syn_ref_mode;
-    int zero_form; /* v3: MUL/PRODUCT fold output up one degree (dzk+3) */
 } gf16p_accum_shared_t;
 
 /* Hash one contiguous [g0, g1) sub-range of the canonical item stream. */
@@ -1097,22 +1160,21 @@ gf16p_qs_accum_range(const gf16p_accum_shared_t *sh, size_t blk, size_t g0,
 
     for (size_t g = g0; g < g1; g++) {
         if (g < sh->c0) {
-            gf16_wire_id w = sh->mul_ids[g];
+            voleith_gf16_wire_id w = sh->mul_ids[g];
             gf16p_accumulate_mul(h, &sh->wires[w], w, sh->bit_tags,
-                                 sh->wire_vals, lambda, nb, sh->beta,
-                                 sh->zero_form, sc);
+                                 sh->wire_vals, lambda, nb, sh->beta, sc);
         } else if (g < sh->c1) {
             gf16p_accumulate_constraint(h, &sh->constraints[g - sh->c0],
                                         sh->bit_tags, sh->wire_vals, lambda, nb,
-                                        sh->beta, sh->zero_form, sc);
+                                        sh->beta, sc);
         } else if (g < sh->c2) {
-            const gf16_lt_entry_t *lt = &sh->lts[g - sh->c1];
+            const voleith_gf16_lt_entry_t *lt = &sh->lts[g - sh->c1];
             if (gf16p_accumulate_lt(h, lt, sh->lt_bits + lt->bits_off,
                                     sh->bit_tags, sh->wire_vals, lambda, nb,
                                     sh->beta, t1, t2) != 0)
                 return -1;
         } else {
-            const gf16_syndrome_entry_t *sy = &sh->syn[g - sh->c2];
+            const voleith_gf16_syndrome_entry_t *sy = &sh->syn[g - sh->c2];
             int rc = sh->syn_ref_mode
                          ? gf16p_accumulate_syndrome_ref(
                                h, sy, sh->syn_bits, sh->bit_tags, sh->wire_vals,
@@ -1128,11 +1190,25 @@ gf16p_qs_accum_range(const gf16p_accum_shared_t *sh, size_t blk, size_t g0,
 }
 
 /* ichor indexed-job trampoline: block index -> its partition range. */
+VOLEITH_SECRET_BODY static int
+gf16p_qs_accum_job_body(size_t blk, void *ud)
+{
+    const gf16p_accum_shared_t *sh = (const gf16p_accum_shared_t *)ud;
+    int rc = gf16p_qs_accum_range(sh, blk, sh->offs[blk], sh->offs[blk + 1]);
+
+    return rc;
+}
+
+/* The pool job: the body in a frame of its own, then the wipe of the stack
+ * it used (core/stack_scrub.h). */
 static int
 gf16p_qs_accum_job(size_t blk, void *ud)
 {
-    const gf16p_accum_shared_t *sh = (const gf16p_accum_shared_t *)ud;
-    return gf16p_qs_accum_range(sh, blk, sh->offs[blk], sh->offs[blk + 1]);
+    int rc;
+
+    rc = gf16p_qs_accum_job_body(blk, ud);
+    voleith_stack_scrub();
+    return rc;
 }
 
 /* =====================================================================
@@ -1153,10 +1229,11 @@ voleith_gf16_qs_ellhat_params(const voleith_gf16_circuit_t *circuit,
                               const voleith_params_t *params)
 {
     if (params->vole_kind == VOLEITH_VOLE_V3_CRT) {
-        /* FAEST v3 (spec Fig 6.1): 2*ell + ceil(nmask*d0 / 8).  Zero-form
-         * QuickSilver (design doc 3c, Cor 10.27): nmask = d_zk + 3 =
-         * (d_zk - 1) response masks + 4 KOS-check masks; the degree-d_zk zero
-         * error is dropped from the opening. */
+        /* FAEST v3 (spec Fig 6.1): 2*ell + ceil(nmask*d0 / 8).  The check
+         * has degree d_zk and its top coefficient a_d is not sent (design
+         * doc 3c, Cor 10.27): nmask = d_zk + 3 = (d_zk - 1) response masks
+         * + 4 KOS-check masks.  a_d is the hash of the constraint values,
+         * zero for a satisfying witness, and has no mask. */
         unsigned int nmask = voleith_gf16_circuit_qs_degree(circuit) + 3u;
         return 2u * voleith_gf16_qs_ell(circuit) +
                ((size_t)nmask * voleith_crt_d0(params) + 7u) / 8u;
@@ -1171,7 +1248,7 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
                    const uint8_t *u, const uint8_t **V, const uint8_t *ubar,
                    const uint8_t *vbar, const uint8_t *chall_2, uint8_t *d_out,
                    uint8_t *const *a_out, int reject_invalid,
-                   struct ichor_pool *pool)
+                   struct ichor_pool *pool, size_t ell_pfx)
 {
     /* v3 (FAEST CRT): ubar/vbar are the nmask CRT mask field elements from
      * VOLECommit; non-NULL selects the v3 path (bit-ness constraints + the
@@ -1199,11 +1276,19 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
     size_t n_wires = voleith_gf16_circuit_wire_count(circuit);
     size_t n_witness = voleith_gf16_circuit_witness_count(circuit);
     size_t n_mul = voleith_gf16_circuit_mul_count(circuit);
-    size_t ell = n_witness + n_mul;
+    /* S8 (SEC-6): ell_pfx derived secret elements (= lambda/16 on the v3 proof
+     * path, 0 otherwise) are committed ahead of the circuit as the free-XOR
+     * label offset.  Each element is 16 committed bits, so the first ell_pfx
+     * elements are the first 16*ell_pfx = lambda committed bits.  The circuit's
+     * element slots shift up by ell_pfx; V_T bit-columns (slot*16+i) follow.
+     * The caller sizes u (2*ell bytes), V (16*ell rows) and d for ell_pfx +
+     * the circuit's committed elements. */
+    size_t ell = ell_pfx + n_witness + n_mul;
     size_t n_constraints = voleith_gf16_circuit_constraint_count(circuit);
 
-    const gf16_wire_entry_t *wires = voleith_gf16_circuit_wires(circuit);
-    const gf16_constraint_entry_t *constraints =
+    const voleith_gf16_wire_entry_t *wires =
+        voleith_gf16_circuit_wires(circuit);
+    const voleith_gf16_constraint_entry_t *constraints =
         voleith_gf16_circuit_constraints(circuit);
 
     voleith_gf16_t *wire_vals = NULL;
@@ -1266,8 +1351,9 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
         }
         int threaded = -1;
         if (W > 1)
-            threaded = gf16p_tag_wavefront(bit_tags, V_T, wires, sq_matrix,
-                                           n_wires, n_witness, nb, pool, W);
+            threaded =
+                gf16p_tag_wavefront(bit_tags, V_T, wires, sq_matrix, n_wires,
+                                    n_witness, nb, pool, W, ell_pfx);
 
         /* Serial reference walk: W<=1, no pool, alloc failure, or pool refusal.
          * The threaded path above is bit-identical to this. */
@@ -1276,48 +1362,48 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
             size_t mul_idx = 0;
 
             for (size_t w = 0; w < n_wires; w++) {
-                const gf16_wire_entry_t *e = &wires[w];
+                const voleith_gf16_wire_entry_t *e = &wires[w];
                 uint8_t *bt_w = bit_tags + w * GF16_ELEM_BITS * nb;
 
                 switch (e->kind) {
-                case GF16_WIRE_WITNESS: {
-                    size_t slot = witness_idx++;
+                case VOLEITH_GF16_WIRE_WITNESS: {
+                    size_t slot = ell_pfx + witness_idx++; /* S8 prefix shift */
                     for (unsigned int i = 0; i < GF16_ELEM_BITS; i++)
                         memcpy(bt_w + i * nb,
                                V_T + (slot * GF16_ELEM_BITS + i) * nb, nb);
                     break;
                 }
-                case GF16_WIRE_INSTANCE:
-                case GF16_WIRE_CONST:
+                case VOLEITH_GF16_WIRE_INSTANCE:
+                case VOLEITH_GF16_WIRE_CONST:
                     memset(bt_w, 0, GF16_ELEM_BITS * nb);
                     break;
 
-                case GF16_WIRE_XOR: {
+                case VOLEITH_GF16_WIRE_XOR: {
                     const uint8_t *bt_a = bit_tags + e->a * GF16_ELEM_BITS * nb;
                     const uint8_t *bt_b = bit_tags + e->b * GF16_ELEM_BITS * nb;
                     for (unsigned int i = 0; i < GF16_ELEM_BITS * nb; i++)
                         bt_w[i] = bt_a[i] ^ bt_b[i];
                     break;
                 }
-                case GF16_WIRE_XOR_CONST:
+                case VOLEITH_GF16_WIRE_XOR_CONST:
                     memcpy(bt_w, bit_tags + e->a * GF16_ELEM_BITS * nb,
                            GF16_ELEM_BITS * nb);
                     break;
 
-                case GF16_WIRE_LINEAR_MAP:
+                case VOLEITH_GF16_WIRE_LINEAR_MAP:
                     gf16p_apply_linear_map(
                         bt_w, bit_tags + e->a * GF16_ELEM_BITS * nb, e->matrix,
                         nb);
                     break;
 
-                case GF16_WIRE_SQUARE:
+                case VOLEITH_GF16_WIRE_SQUARE:
                     gf16p_apply_linear_map(
                         bt_w, bit_tags + e->a * GF16_ELEM_BITS * nb, sq_matrix,
                         nb);
                     break;
 
-                case GF16_WIRE_MUL: {
-                    size_t slot = n_witness + mul_idx++;
+                case VOLEITH_GF16_WIRE_MUL: {
+                    size_t slot = ell_pfx + n_witness + mul_idx++; /* S8 */
                     for (unsigned int i = 0; i < GF16_ELEM_BITS; i++)
                         memcpy(bt_w + i * nb,
                                V_T + (slot * GF16_ELEM_BITS + i) * nb, nb);
@@ -1333,14 +1419,19 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
         size_t witness_idx = 0;
         size_t mul_idx = 0;
 
+        /* S8: prefix element slots [0, ell_pfx) carry the derived secret, which
+         * this path does not hold; the published d comes from compute_d.  Zero
+         * them so the (discarded) d_out is fully defined. */
+        for (size_t p = 0; p < ell_pfx; p++)
+            gf16p_write_elem(d_out, p, 0);
         for (size_t w = 0; w < n_wires; w++) {
-            const gf16_wire_entry_t *e = &wires[w];
-            if (e->kind == GF16_WIRE_WITNESS) {
-                size_t slot = witness_idx++;
+            const voleith_gf16_wire_entry_t *e = &wires[w];
+            if (e->kind == VOLEITH_GF16_WIRE_WITNESS) {
+                size_t slot = ell_pfx + witness_idx++;
                 gf16p_write_elem(d_out, slot,
                                  wire_vals[w] ^ gf16p_read_elem(u, slot));
-            } else if (e->kind == GF16_WIRE_MUL) {
-                size_t slot = n_witness + mul_idx++;
+            } else if (e->kind == VOLEITH_GF16_WIRE_MUL) {
+                size_t slot = ell_pfx + n_witness + mul_idx++;
                 gf16p_write_elem(d_out, slot,
                                  wire_vals[w] ^ gf16p_read_elem(u, slot));
             }
@@ -1351,7 +1442,7 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
      * d (opening count) was derived from qs_degree at entry; zk_hash is
      * degree-parameterized. */
     gf16p_zk_hash_3_ctx hasher;
-    gf16p_zk_hash_3_init(&hasher, chall_2, lambda, d);
+    gf16p_zk_hash_3_init(&hasher, chall_2, lambda, d, v3 ? d : d + 1u);
 
     /* v3 FAEST (spec Figs 7.18/7.19): prepend the ell*16 committed-bit bit-ness
      * constraints <w[j]>*(1-<w[j]>)=0 into the master hasher before the OWF
@@ -1366,7 +1457,7 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
             zcp[i] = zc + (size_t)i * nb;
         for (size_t j = 0; j < n_cbits; j++) {
             voleith_qs_bitness_prove(zc, V_T + j * nb, d, lambda);
-            gf16p_zk_hash_3_update(&hasher, zcp, d + 1u, tmp1, tmp2);
+            gf16p_zk_hash_3_update(&hasher, zcp, d + 1u, d, tmp1, tmp2);
         }
         voleith_secure_zero(zc, sizeof(zc));
     }
@@ -1379,25 +1470,26 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
          * the serial fold (see the T3.1 banner).
          */
         size_t n_lt = voleith_gf16_circuit_lt_count(circuit);
-        const gf16_lt_entry_t *lts =
+        const voleith_gf16_lt_entry_t *lts =
             voleith_gf16_circuit_lt_constraints(circuit);
-        const gf16_wire_id *lt_bits = voleith_gf16_circuit_lt_bits(circuit);
+        const voleith_gf16_wire_id *lt_bits =
+            voleith_gf16_circuit_lt_bits(circuit);
         size_t n_syn = voleith_gf16_circuit_syndrome_count(circuit);
-        const gf16_syndrome_entry_t *syn =
+        const voleith_gf16_syndrome_entry_t *syn =
             voleith_gf16_circuit_syndrome_constraints(circuit);
-        const gf16_wire_id *syn_bits =
+        const voleith_gf16_wire_id *syn_bits =
             voleith_gf16_circuit_syndrome_bits(circuit);
 
         /* MUL item list in ascending wire id (the serial MUL order). */
-        gf16_wire_id *mul_ids = NULL;
+        voleith_gf16_wire_id *mul_ids = NULL;
         if (n_mul > 0) {
             mul_ids = calloc(n_mul, sizeof(*mul_ids));
             if (!mul_ids)
                 goto err;
             size_t mi = 0;
             for (size_t w = 0; w < n_wires; w++)
-                if (wires[w].kind == GF16_WIRE_MUL)
-                    mul_ids[mi++] = (gf16_wire_id)w;
+                if (wires[w].kind == VOLEITH_GF16_WIRE_MUL)
+                    mul_ids[mi++] = (voleith_gf16_wire_id)w;
         }
 
         size_t c0 = n_mul;
@@ -1453,7 +1545,7 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
         }
 
         for (size_t b = 0; b < W; b++)
-            gf16p_zk_hash_3_init(&hashers[b], chall_2, lambda, d);
+            gf16p_zk_hash_3_init(&hashers[b], chall_2, lambda, d, hasher.cdeg);
 
         gf16p_accum_shared_t sh;
         memset(&sh, 0, sizeof(sh));
@@ -1476,7 +1568,6 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
         sh.lambda = lambda;
         sh.nb = nb;
         sh.syn_ref_mode = voleith_gf16_syndrome_ref_mode;
-        sh.zero_form = v3;
 
         int perr;
         if (W <= 1)
@@ -1490,6 +1581,7 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
             uint8_t spow[32], tpow[32];
             for (size_t b = 0; b < W; b++) {
                 gf16p_zk_hash_3_ctx *hb = &hashers[b];
+                hasher.err |= hb->err;
                 gf16p_gf_pow(spow, hasher.s, hb->n_upd, lambda, nb);
                 gf16p_gf_pow(tpow, hasher.t, hb->n_upd, lambda, nb);
                 for (unsigned int i = 0; i <= d; i++) {
@@ -1516,6 +1608,9 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
         if (perr != 0)
             goto err;
     }
+    /* A constraint whose degree is above the check degree cannot be proven. */
+    if (hasher.err)
+        goto err;
 
     /* Step 6: d+1 x1 corrections from the VOLE mask blocks beyond ell*16.
      * Staircase (QS_DEGREE_D_DESIGN section 11): x1_i = v*_i + u*_{i-1} over d
@@ -1523,8 +1618,9 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
     uint8_t x1[VOLEITH_QS_COEFFS_MAX][32], tmp3[32];
     {
         size_t corr_start = ell * GF16_ELEM_BITS;
-        /* v3 (zero-form, dzk+3) drops the degree-d zero error, so only d-1
-         * response mask pairs ride the staircase (x1[d] stays 0); v2 uses d. */
+        /* v3 (check degree d) does not send a_d, the hash of the constraint
+         * values, so only d-1 response mask pairs ride the staircase (x1[d]
+         * stays 0); v2 (check degree d + 1) sends a_d and uses d. */
         unsigned int npairs = (v3 && d > 0) ? d - 1u : d;
         for (unsigned int i = 0; i <= d; i++)
             memset(x1[i], 0, nb);
@@ -1577,12 +1673,23 @@ gf16_qs_prove_impl(const voleith_gf16_circuit_t *circuit,
 
 oom:
 err:
+    /* Same cleanup as the success path, as in gf8_prover.c: the function's
+     * stack buffers are zeroed unconditionally.  Some are still
+     * uninitialized on an early goto; writing zeros to them is harmless.
+     * The hash state and the temporaries hold tag material once the
+     * accumulation has started. */
     if (wire_vals)
         voleith_secure_zero(wire_vals, n_wires * sizeof(voleith_gf16_t));
     if (bit_tags)
         voleith_secure_zero(bit_tags, n_wires * GF16_ELEM_BITS * nb);
     if (V_T)
         voleith_secure_zero(V_T, n_bit_cols * nb);
+    voleith_secure_zero(tmp1, sizeof(tmp1));
+    voleith_secure_zero(tmp2, sizeof(tmp2));
+    voleith_secure_zero(tmp3, sizeof(tmp3));
+    voleith_secure_zero(x1, sizeof(x1));
+    voleith_secure_zero(beta, sizeof(beta));
+    voleith_secure_zero(&hasher, sizeof(hasher));
     voleith_secure_zero(sq_matrix, sizeof(sq_matrix));
     free(wire_vals);
     free(bit_tags);
@@ -1599,7 +1706,7 @@ voleith_gf16_qs_prove(const voleith_gf16_circuit_t *circuit,
                       uint8_t *const *a_out)
 {
     return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL,
-                              NULL, chall_2, d_out, a_out, 1, NULL);
+                              NULL, chall_2, d_out, a_out, 1, NULL, 0);
 }
 
 int
@@ -1611,7 +1718,7 @@ voleith_gf16_qs_prove_ex(const voleith_gf16_circuit_t *circuit,
                          uint8_t *const *a_out, struct ichor_pool *pool)
 {
     return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL,
-                              NULL, chall_2, d_out, a_out, 1, pool);
+                              NULL, chall_2, d_out, a_out, 1, pool, 0);
 }
 
 int
@@ -1623,7 +1730,7 @@ voleith_gf16_qs_prove_unchecked(const voleith_gf16_circuit_t *circuit,
                                 uint8_t *d_out, uint8_t *const *a_out)
 {
     return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, NULL,
-                              NULL, chall_2, d_out, a_out, 0, NULL);
+                              NULL, chall_2, d_out, a_out, 0, NULL, 0);
 }
 
 /*
@@ -1642,31 +1749,38 @@ voleith_gf16_qs_prove_crt(const voleith_gf16_circuit_t *circuit,
                           const uint8_t *u, const uint8_t **V,
                           const uint8_t *ubar, const uint8_t *vbar,
                           const uint8_t *chall_2, uint8_t *d_out,
-                          uint8_t *const *a_out)
+                          uint8_t *const *a_out, size_t ell_pfx)
 {
     if (!ubar || !vbar)
         return -1;
     return gf16_qs_prove_impl(circuit, witness, instance, lambda, u, V, ubar,
-                              vbar, chall_2, d_out, a_out, 1, NULL);
+                              vbar, chall_2, d_out, a_out, 1, NULL, ell_pfx);
 }
 
 static int
 gf16_qs_compute_d_impl(const voleith_gf16_circuit_t *circuit,
                        const voleith_gf16_t *witness,
                        const voleith_gf16_t *instance, const uint8_t *u,
-                       uint8_t *d_out, int reject_invalid)
+                       uint8_t *d_out, int reject_invalid, size_t ell_pfx,
+                       const uint8_t *prefix)
 {
     if (!circuit || !witness || !u || !d_out)
         return -1;
     if (voleith_gf16_circuit_instance_count(circuit) > 0 && !instance)
         return -1;
+    /* S8 (SEC-6): ell_pfx derived secret elements (= lambda/16 on v3, 0 on v2)
+     * are committed ahead of the circuit; the circuit's element slots shift by
+     * ell_pfx and d grows by 2*ell_pfx bytes. */
+    if (ell_pfx > 0 && !prefix)
+        return -1;
 
     size_t n_wires = voleith_gf16_circuit_wire_count(circuit);
     size_t n_witness = voleith_gf16_circuit_witness_count(circuit);
     size_t n_mul = voleith_gf16_circuit_mul_count(circuit);
-    size_t ell = n_witness + n_mul;
+    size_t ell = ell_pfx + n_witness + n_mul;
 
-    const gf16_wire_entry_t *wires = voleith_gf16_circuit_wires(circuit);
+    const voleith_gf16_wire_entry_t *wires =
+        voleith_gf16_circuit_wires(circuit);
 
     voleith_gf16_t *wire_vals = calloc(n_wires, sizeof(voleith_gf16_t));
     if (!wire_vals)
@@ -1684,16 +1798,21 @@ gf16_qs_compute_d_impl(const voleith_gf16_circuit_t *circuit,
 
     memset(d_out, 0, 2 * ell);
 
+    /* Prefix elements [0, ell_pfx): d[p] = prefix[p] XOR u[p] (v3 only). */
+    for (size_t p = 0; p < ell_pfx; p++)
+        gf16p_write_elem(d_out, p,
+                         gf16p_read_elem(prefix, p) ^ gf16p_read_elem(u, p));
+
     size_t witness_idx = 0;
     size_t mul_idx = 0;
     for (size_t w = 0; w < n_wires; w++) {
-        const gf16_wire_entry_t *e = &wires[w];
-        if (e->kind == GF16_WIRE_WITNESS) {
-            size_t slot = witness_idx++;
+        const voleith_gf16_wire_entry_t *e = &wires[w];
+        if (e->kind == VOLEITH_GF16_WIRE_WITNESS) {
+            size_t slot = ell_pfx + witness_idx++;
             gf16p_write_elem(d_out, slot,
                              wire_vals[w] ^ gf16p_read_elem(u, slot));
-        } else if (e->kind == GF16_WIRE_MUL) {
-            size_t slot = n_witness + mul_idx++;
+        } else if (e->kind == VOLEITH_GF16_WIRE_MUL) {
+            size_t slot = ell_pfx + n_witness + mul_idx++;
             gf16p_write_elem(d_out, slot,
                              wire_vals[w] ^ gf16p_read_elem(u, slot));
         }
@@ -1710,7 +1829,8 @@ voleith_gf16_qs_compute_d(const voleith_gf16_circuit_t *circuit,
                           const voleith_gf16_t *instance, const uint8_t *u,
                           uint8_t *d_out)
 {
-    return gf16_qs_compute_d_impl(circuit, witness, instance, u, d_out, 1);
+    return gf16_qs_compute_d_impl(circuit, witness, instance, u, d_out, 1, 0,
+                                  NULL);
 }
 
 int
@@ -1719,5 +1839,44 @@ voleith_gf16_qs_compute_d_unchecked(const voleith_gf16_circuit_t *circuit,
                                     const voleith_gf16_t *instance,
                                     const uint8_t *u, uint8_t *d_out)
 {
-    return gf16_qs_compute_d_impl(circuit, witness, instance, u, d_out, 0);
+    return gf16_qs_compute_d_impl(circuit, witness, instance, u, d_out, 0, 0,
+                                  NULL);
 }
+
+/* S8 (SEC-6): v3 d-computation with the ell_pfx-element derived prefix (prefix
+ * is 2*ell_pfx bytes = lambda bits).  u / d are sized for ell_pfx + the
+ * circuit's committed elements; d[0..ell_pfx) = prefix XOR u. */
+int
+voleith_gf16_qs_compute_d_crt(const voleith_gf16_circuit_t *circuit,
+                              const voleith_gf16_t *witness,
+                              const voleith_gf16_t *instance, const uint8_t *u,
+                              uint8_t *d_out, size_t ell_pfx,
+                              const uint8_t *prefix)
+{
+    return gf16_qs_compute_d_impl(circuit, witness, instance, u, d_out, 1,
+                                  ell_pfx, prefix);
+}
+
+#ifdef VOLEITH_PROVER_PROBE
+/*
+ * Harness-only entry points to the static loops above: defined in the
+ * tools/dudect core build only (see prover_ct_probe.h).
+ */
+#include "prover_ct_probe.h"
+
+void
+voleith_probe_transpose_gf16(const uint8_t **V, uint8_t *V_T,
+                             unsigned int lambda, unsigned int nb,
+                             size_t n_cols)
+{
+    gf16p_transpose_byte_range(V, V_T, lambda, nb, n_cols, 0, (n_cols + 7) / 8);
+}
+
+void
+voleith_probe_sum_poly_cols_gf16(uint8_t *out, uint8_t *tmp, const uint8_t *V_T,
+                                 unsigned int lambda, unsigned int nb,
+                                 size_t start_col, unsigned int count)
+{
+    gf16p_sum_poly_cols(out, tmp, V_T, lambda, nb, start_col, count);
+}
+#endif /* VOLEITH_PROVER_PROBE */

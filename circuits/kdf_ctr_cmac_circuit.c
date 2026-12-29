@@ -20,15 +20,16 @@
 
 #include "kdf_ctr_cmac_circuit.h"
 #include "aes_cmac_circuit.h"
+#include "circuit_fail.h"
 #include <stdint.h>
 
 /*
  * Maximum VLA stack allocation for the per-iteration message buffer.
- * msg_bits = 32 (counter) + fixed_input_bits; each wire_id is 4 bytes.
+ * msg_bits = 32 (counter) + fixed_input_bits; each voleith_wire_id is 4 bytes.
  * VOLEITH_STACK_BUF_MAX bytes / 4 = wire IDs → fixed_input_bits ≤ (limit - 32) bits.
  * Callers with larger fixed inputs must not use this function.
  */
-#define KDF_MSG_MAX_BITS (VOLEITH_STACK_BUF_MAX / sizeof(wire_id))
+#define KDF_MSG_MAX_BITS (VOLEITH_STACK_BUF_MAX / sizeof(voleith_wire_id))
 
 /*
  * add_u32_const - emit 32 constant wires for a big-endian uint32_t.
@@ -37,7 +38,7 @@
  * Within each byte, bit 0 = LSB (out[8k]) .. bit 7 = MSB (out[8k+7]).
  */
 static void
-add_u32_const(voleith_circuit_t *c, uint32_t val, wire_id out[32])
+add_u32_const(voleith_circuit_t *c, uint32_t val, voleith_wire_id out[32])
 {
     for (int k = 0; k < 4; k++) {
         uint8_t byte_val = (uint8_t)((val >> (24 - 8 * k)) & 0xFF);
@@ -47,11 +48,20 @@ add_u32_const(voleith_circuit_t *c, uint32_t val, wire_id out[32])
 }
 
 void
-kdf_ctr_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
-                     const wire_id *fixed_input, size_t fixed_input_bits,
-                     wire_id *output, size_t output_bits)
+voleith_kdf_ctr_cmac_circuit(voleith_circuit_t *c, const voleith_wire_id *key,
+                             size_t key_bits,
+                             const voleith_wire_id *fixed_input,
+                             size_t fixed_input_bits, voleith_wire_id *output,
+                             size_t output_bits)
 {
-    size_t n = (output_bits + 127) / 128; /* n = ceil(output_bits / 128) */
+    /*
+     * A length whose block count wraps, or passes the range of the counter
+     * [i]_32 (SP 800-108, counter mode).  A length near SIZE_MAX gave a
+     * count of 0: nothing was built and the circuit stayed ok.
+     */
+    int too_long = output_bits > SIZE_MAX - 127u ||
+                   (uint64_t)((output_bits + 127u) / 128u) > UINT32_MAX;
+    size_t n = too_long ? 0 : (output_bits + 127u) / 128u; /* blocks */
 
     /*
      * Message layout per iteration: [i]_32 || fixed_input
@@ -59,10 +69,26 @@ kdf_ctr_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
      *   Bits 32..31+fixed_input_bits:  fixed_input     (caller-supplied wires)
      */
     size_t msg_bits = 32 + fixed_input_bits;
-    if (msg_bits > KDF_MSG_MAX_BITS)
-        return; /* guard against stack overflow */
+    if (fixed_input_bits > KDF_MSG_MAX_BITS - 32 ||
+        (fixed_input_bits % 8) != 0 || (key_bits != 128 && key_bits != 256) ||
+        key == NULL || (fixed_input == NULL && fixed_input_bits != 0) ||
+        output == NULL || output_bits == 0 || (output_bits % 8) != 0 ||
+        too_long) {
+        /* The first test guards the stack (written so that 32 +
+         * fixed_input_bits cannot wrap); the next are the arguments the
+         * CMAC builder refuses; then an output of no bits, which would add no
+         * CMAC call, one that is not whole bytes, and one that is too long.
+         * Nothing is added, so report it: the circuit would otherwise pass
+         * as ok without the KDF relation.  No array has the length of a
+         * too-long output, so its wires are not written. */
+        if (output && !too_long)
+            for (size_t b = 0; b < output_bits; b++)
+                output[b] = VOLEITH_WIRE_ID_INVALID;
+        voleith_circuit_fail(c);
+        return;
+    }
 
-    wire_id msg[msg_bits]; /* VLA; size bounded by KDF_MSG_MAX_BITS */
+    voleith_wire_id msg[msg_bits]; /* VLA; size bounded by KDF_MSG_MAX_BITS */
 
     /* Fill fixed_input portion once - constant across all iterations. */
     for (size_t b = 0; b < fixed_input_bits; b++)
@@ -70,13 +96,13 @@ kdf_ctr_cmac_circuit(voleith_circuit_t *c, const wire_id *key, size_t key_bits,
 
     for (size_t i = 1; i <= n; i++) {
         /* Fill [i]_32 counter portion. */
-        wire_id ctr_wires[32];
+        voleith_wire_id ctr_wires[32];
         add_u32_const(c, (uint32_t)i, ctr_wires);
         for (int b = 0; b < 32; b++)
             msg[b] = ctr_wires[b];
 
-        wire_id Ki[128];
-        aes_cmac_circuit(c, key, key_bits, msg, msg_bits, Ki);
+        voleith_wire_id Ki[128];
+        voleith_aes_cmac_circuit(c, key, key_bits, msg, msg_bits, Ki);
 
         /* Copy Ki bits to output, truncating the last block if needed. */
         size_t out_offset = (i - 1) * 128;

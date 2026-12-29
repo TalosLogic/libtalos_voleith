@@ -10,10 +10,12 @@
 
 #include "permutation_gf16_circuit.h" /* T7.5 routing gadget */
 #include "rlnc_gf16_cert_circuit.h"   /* T7.1 decodability certificate */
+#include "circuit_fail.h"             /* voleith_gf16_circuit_fail */
 #include "matrix.h"                   /* voleith_ec_matrix_* for Linv */
 #include "erasure.h"                  /* VOLEITH_EC_* */
 #include "field16.h"                  /* voleith_gf16_mul */
-#include "util.h"                     /* voleith_secure_zero */
+#include "stack_scrub.h"
+#include "util.h" /* voleith_secure_zero */
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,8 +33,8 @@ voleith_rlnc_confidential_gf16_n_ctrl(size_t m, size_t l)
 
 /* result = k * wire in GF(2^16), as a free LINEAR_MAP gate.  Column j of the
  * map is k * x^j; bit i of that product sets row i, bit j of M. */
-static gf16_wire_id
-const_mul(voleith_gf16_circuit_t *c, gf16_wire_id w, voleith_gf16_t k)
+static voleith_gf16_wire_id
+const_mul(voleith_gf16_circuit_t *c, voleith_gf16_wire_id w, voleith_gf16_t k)
 {
     uint16_t M[16];
     for (int i = 0; i < 16; i++)
@@ -47,8 +49,8 @@ const_mul(voleith_gf16_circuit_t *c, gf16_wire_id w, voleith_gf16_t k)
 }
 
 /* High byte of a GF(2^16) wire as a byte-valued wire (bits 8..15 -> 0..7). */
-static gf16_wire_id
-split_hi(voleith_gf16_circuit_t *c, gf16_wire_id w)
+static voleith_gf16_wire_id
+split_hi(voleith_gf16_circuit_t *c, voleith_gf16_wire_id w)
 {
     uint16_t M[16];
     for (int i = 0; i < 16; i++)
@@ -57,8 +59,8 @@ split_hi(voleith_gf16_circuit_t *c, gf16_wire_id w)
 }
 
 /* Low byte of a GF(2^16) wire as a byte-valued wire (bits 0..7 kept). */
-static gf16_wire_id
-split_lo(voleith_gf16_circuit_t *c, gf16_wire_id w)
+static voleith_gf16_wire_id
+split_lo(voleith_gf16_circuit_t *c, voleith_gf16_wire_id w)
 {
     uint16_t M[16];
     for (int i = 0; i < 16; i++)
@@ -67,14 +69,15 @@ split_lo(voleith_gf16_circuit_t *c, gf16_wire_id w)
 }
 
 /* Join two byte sub-symbols: (hi << 8) | lo, high-part-first. */
-static gf16_wire_id
-join_bytes(voleith_gf16_circuit_t *c, gf16_wire_id hi, gf16_wire_id lo)
+static voleith_gf16_wire_id
+join_bytes(voleith_gf16_circuit_t *c, voleith_gf16_wire_id hi,
+           voleith_gf16_wire_id lo)
 {
     uint16_t M[16];
     for (int i = 0; i < 16; i++)
         M[i] =
             (i >= 8) ? (uint16_t)(1u << (i - 8)) : 0; /* shift low byte up 8 */
-    gf16_wire_id hi_shifted = voleith_gf16_add_linear_map(c, hi, M);
+    voleith_gf16_wire_id hi_shifted = voleith_gf16_add_linear_map(c, hi, M);
     return voleith_gf16_add_xor(c, hi_shifted, lo);
 }
 
@@ -83,28 +86,33 @@ join_bytes(voleith_gf16_circuit_t *c, gf16_wire_id hi, gf16_wire_id lo)
  * ======================================================================== */
 
 void
-voleith_rlnc_confidential_gf16_circuit(voleith_gf16_circuit_t *c,
-                                       const voleith_gf16_t *source,
-                                       const gf16_wire_id *coeff_wires,
-                                       const gf16_wire_id *coeff_inv_wires,
-                                       const gf16_wire_id *ctrl_wires,
-                                       const gf16_wire_id *data_wires, size_t m,
-                                       size_t l)
+voleith_rlnc_confidential_gf16_circuit(
+    voleith_gf16_circuit_t *c, const voleith_gf16_t *source,
+    const voleith_gf16_wire_id *coeff_wires,
+    const voleith_gf16_wire_id *coeff_inv_wires,
+    const voleith_gf16_wire_id *ctrl_wires,
+    const voleith_gf16_wire_id *data_wires, size_t m, size_t l)
 {
-    if (!c || !source || !coeff_wires || !ctrl_wires || !data_wires || m == 0 ||
-        l == 0)
+    if (!c)
         return;
+    /* A return that builds nothing clears the circuit's ok flag. */
+    if (!source || !coeff_wires || !ctrl_wires || !data_wires || m == 0 ||
+        l == 0) {
+        voleith_gf16_circuit_fail(c);
+        return;
+    }
 
     unsigned t = VOLEITH_RLNC_CONFIDENTIAL_GF16_T;
     size_t n = m * l * t;
     size_t lt = l * t;
 
-    gf16_wire_id *grid = calloc(n, sizeof(gf16_wire_id));
-    gf16_wire_id *permuted = calloc(n, sizeof(gf16_wire_id));
+    voleith_gf16_wire_id *grid = calloc(n, sizeof(voleith_gf16_wire_id));
+    voleith_gf16_wire_id *permuted = calloc(n, sizeof(voleith_gf16_wire_id));
     if (!grid || !permuted) {
         free(grid);
         free(permuted);
-        return; /* allocation failure -> circuit_ok() stays false downstream */
+        voleith_gf16_circuit_fail(c);
+        return;
     }
 
     /*
@@ -115,17 +123,18 @@ voleith_rlnc_confidential_gf16_circuit(voleith_gf16_circuit_t *c,
      */
     for (size_t r = 0; r < m; r++) {
         for (size_t e = 0; e < l; e++) {
-            gf16_wire_id acc = GF16_WIRE_ID_INVALID;
+            voleith_gf16_wire_id acc = VOLEITH_GF16_WIRE_ID_INVALID;
             for (size_t j = 0; j < m; j++) {
                 voleith_gf16_t pk = source[j * l + e];
                 if (pk == 0)
                     continue; /* 0 * anything contributes nothing */
-                gf16_wire_id term = const_mul(c, coeff_wires[r * m + j], pk);
-                acc = (acc == GF16_WIRE_ID_INVALID)
+                voleith_gf16_wire_id term =
+                    const_mul(c, coeff_wires[r * m + j], pk);
+                acc = (acc == VOLEITH_GF16_WIRE_ID_INVALID)
                           ? term
                           : voleith_gf16_add_xor(c, acc, term);
             }
-            if (acc == GF16_WIRE_ID_INVALID)
+            if (acc == VOLEITH_GF16_WIRE_ID_INVALID)
                 acc =
                     voleith_gf16_add_const(c, 0); /* whole row of P was zero */
 
@@ -141,9 +150,9 @@ voleith_rlnc_confidential_gf16_circuit(voleith_gf16_circuit_t *c,
      *    coded packet. */
     for (size_t r = 0; r < m; r++) {
         for (size_t e = 0; e < l; e++) {
-            gf16_wire_id hi = permuted[r * lt + e * t + 0];
-            gf16_wire_id lo = permuted[r * lt + e * t + 1];
-            gf16_wire_id joined = join_bytes(c, hi, lo);
+            voleith_gf16_wire_id hi = permuted[r * lt + e * t + 0];
+            voleith_gf16_wire_id lo = permuted[r * lt + e * t + 1];
+            voleith_gf16_wire_id joined = join_bytes(c, hi, lo);
             voleith_gf16_assert_equal(c, joined, data_wires[r * l + e]);
         }
     }
@@ -156,11 +165,14 @@ voleith_rlnc_confidential_gf16_circuit(voleith_gf16_circuit_t *c,
     free(permuted);
 }
 
-int
-voleith_rlnc_confidential_gf16_build_witness(const voleith_gf16_t *L, size_t m,
-                                             size_t l, const size_t *perm,
-                                             int with_cert, voleith_gf16_t *out)
+VOLEITH_SECRET_BODY static int
+voleith_rlnc_confidential_gf16_build_witness_body(const voleith_gf16_t *L,
+                                                  size_t m, size_t l,
+                                                  const size_t *perm,
+                                                  int with_cert,
+                                                  voleith_gf16_t *out)
 {
+    voleith_builder_enter();
     if (!L || !perm || !out || m == 0 || l == 0)
         return VOLEITH_EC_ERR_PARAM;
 
@@ -208,4 +220,19 @@ voleith_rlnc_confidential_gf16_build_witness(const voleith_gf16_t *L, size_t m,
     free(bits);
 
     return 0;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rlnc_confidential_gf16_build_witness(const voleith_gf16_t *L, size_t m,
+                                             size_t l, const size_t *perm,
+                                             int with_cert, voleith_gf16_t *out)
+{
+    int rc;
+
+    rc = voleith_rlnc_confidential_gf16_build_witness_body(L, m, l, perm,
+                                                           with_cert, out);
+    voleith_builder_leave();
+    return rc;
 }

@@ -88,11 +88,11 @@ field_poly(unsigned int lambda, gf2x_t *p)
     default:
         return -1;
     }
-    gf2x_zero(p);
-    gf2x_setbit(p, lambda);
+    voleith_gf2x_zero(p);
+    voleith_gf2x_setbit(p, lambda);
     for (unsigned int b = 0; b < 32; b++)
         if ((low >> b) & 1u)
-            gf2x_setbit(p, b);
+            voleith_gf2x_setbit(p, b);
     return 0;
 }
 
@@ -125,10 +125,10 @@ b6_identity(const vcrt_tables_t *t, const vcrt_assembled_t *asm_,
 {
     for (unsigned int e = 0; e < asm_->nmult; e++) {
         for (unsigned int i = 0; i < t->lambda; i++)
-            if (gf2x_getbit(&asm_->F[e], i))
+            if (voleith_gf2x_getbit(&asm_->F[e], i))
                 cx->gL[i].w[e / 64] |= (uint64_t)1 << (e % 64);
         for (unsigned int j = 0; j < t->n_delta; j++)
-            if (gf2x_getbit(&asm_->G[e], j))
+            if (voleith_gf2x_getbit(&asm_->G[e], j))
                 cx->gR[j].w[e / 64] |= (uint64_t)1 << (e % 64);
     }
 
@@ -136,17 +136,17 @@ b6_identity(const vcrt_tables_t *t, const vcrt_assembled_t *asm_,
     for (unsigned int tr = 0; tr < t->tau; tr++) {
         gf2x_t xk;
 
-        gf2x_zero(&xk);
-        gf2x_setbit(&xk, 0);
+        voleith_gf2x_zero(&xk);
+        voleith_gf2x_setbit(&xk, 0);
         for (unsigned int i = 0; i < t->lambda; i++) {
             gf2x_t sh;
 
-            gf2x_copy(&cx->ximod[tr][i], &xk);
-            gf2x_shl(&sh, &xk, 1);
-            gf2x_mod(&xk, &sh, &t->Mi[tr]);
+            voleith_gf2x_copy(&cx->ximod[tr][i], &xk);
+            voleith_gf2x_shl(&sh, &xk, 1);
+            voleith_gf2x_mod(&xk, &sh, &t->Mi[tr]);
         }
         for (unsigned int j = 0; j < t->n_delta; j++)
-            gf2x_mod(&cx->dlmod[tr][j], &t->wcrt[j], &t->Mi[tr]);
+            voleith_gf2x_mod(&cx->dlmod[tr][j], &t->wcrt[j], &t->Mi[tr]);
     }
 
     for (unsigned int i = 0; i < t->lambda; i++) {
@@ -155,17 +155,17 @@ b6_identity(const vcrt_tables_t *t, const vcrt_assembled_t *asm_,
             gf2x_t prod, lhs, rem, res_tree;
 
             /* LHS = ToBits(x^i . delta mod P_lambda),  delta = wcrt[j]. */
-            gf2x_shl(&prod, &t->wcrt[j], i);
-            gf2x_mod(&lhs, &prod, &cx->pmod);
+            voleith_gf2x_shl(&prod, &t->wcrt[j], i);
+            voleith_gf2x_mod(&lhs, &prod, &cx->pmod);
 
             /* res_tau: the product's residue over each tree modulus. */
-            gf2x_zero(&res_tree);
+            voleith_gf2x_zero(&res_tree);
             for (unsigned int tr = 0; tr < t->tau; tr++) {
-                gf2x_mulmod(&rem, &cx->ximod[tr][i], &cx->dlmod[tr][j],
-                            &t->Mi[tr]);
+                voleith_gf2x_mulmod(&rem, &cx->ximod[tr][i], &cx->dlmod[tr][j],
+                                    &t->Mi[tr]);
                 for (unsigned int b = 0; b < t->di[tr]; b++)
-                    if (gf2x_getbit(&rem, b))
-                        gf2x_setbit(&res_tree, t->start[tr] + b);
+                    if (voleith_gf2x_getbit(&rem, b))
+                        voleith_gf2x_setbit(&res_tree, t->start[tr] + b);
             }
 
             /* gate outputs (F . x^i) AND (G . e_j). */
@@ -177,7 +177,7 @@ b6_identity(const vcrt_tables_t *t, const vcrt_assembled_t *asm_,
                 unsigned int rhs = gf2x_dot(&asm_->Wtree[r], &res_tree) ^
                                    gmask_dot(&asm_->Wgate[r], &gate);
 
-                if (rhs != gf2x_getbit(&lhs, r))
+                if (rhs != voleith_gf2x_getbit(&lhs, r))
                     return 0;
             }
         }
@@ -202,8 +202,9 @@ main(void)
         char name[96];
 
         snprintf(name, sizeof(name), "%s build", set_names[s]);
-        if (vcrt_build(t, sets[s]) != 0 || vcrt_portfolio_build(t, pf) != 0 ||
-            vcrt_assemble_build(t, pf, asm_) != 0) {
+        if (voleith_vcrt_build(t, sets[s]) != 0 ||
+            voleith_vcrt_portfolio_build(t, pf) != 0 ||
+            voleith_vcrt_assemble_build(t, pf, asm_) != 0) {
             check(name, 0);
             continue;
         }

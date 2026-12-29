@@ -15,6 +15,7 @@
 #include "rs_epoch_bit.h"
 
 #include "../core/prg.h"
+#include "../core/stack_scrub.h"
 #include "../core/util.h"
 
 #include <stdlib.h>
@@ -24,7 +25,7 @@
 static const uint8_t EPOCH_PRG_IV[16] = VOLEITH_RS_EPOCH_BIT_PRG_IV_TAG;
 
 #define SEED_MAX VOLEITH_RS_BIT_EPOCH_SEED_MAX_BYTES
-#define NODE_MAX NODE_HASH_BIT_VT_MAX_NODE_BYTES
+#define NODE_MAX VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES
 
 /* Depth (distance from the root) of a heap-indexed node: floor(log2(H)). */
 static size_t
@@ -151,10 +152,11 @@ voleith_rs_epoch_bit_state_init(voleith_rs_epoch_bit_state_t *st,
     return 0;
 }
 
-int
-voleith_rs_epoch_bit_derive_sk(const voleith_rs_epoch_bit_state_t *st,
-                               uint64_t t, uint8_t *sk_out)
+VOLEITH_SECRET_BODY static int
+voleith_rs_epoch_bit_derive_sk_body(const voleith_rs_epoch_bit_state_t *st,
+                                    uint64_t t, uint8_t *sk_out)
 {
+    voleith_builder_enter();
     if (st == NULL || sk_out == NULL)
         return -1;
     if (t < st->t || t >= st->T)
@@ -172,6 +174,19 @@ voleith_rs_epoch_bit_derive_sk(const voleith_rs_epoch_bit_state_t *st,
         }
     }
     return -1;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_epoch_bit_derive_sk(const voleith_rs_epoch_bit_state_t *st,
+                               uint64_t t, uint8_t *sk_out)
+{
+    int rc;
+
+    rc = voleith_rs_epoch_bit_derive_sk_body(st, t, sk_out);
+    voleith_builder_leave();
+    return rc;
 }
 
 int
@@ -578,14 +593,12 @@ voleith_rs_epoch_bit_state_load(voleith_rs_epoch_bit_state_t *state_out,
  * ================================================================ */
 
 int
-voleith_rs_epoch_bit_sign(voleith_rs_bit_sig_t *sig_out,
-                          const voleith_rs_epoch_bit_state_t *state,
-                          const voleith_rs_bit_config_t *cfg,
-                          const voleith_params_t *params, const uint8_t *attrs,
-                          const voleith_rs_bit_path_t *path, const uint8_t *id,
-                          const uint8_t *rand,
-                          const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                          size_t m_len)
+voleith_rs_epoch_bit_sign(
+    voleith_rs_bit_sig_t *sig_out, const voleith_rs_epoch_bit_state_t *state,
+    const voleith_rs_bit_config_t *cfg, const voleith_params_t *params,
+    const uint8_t *attrs, const voleith_rs_bit_path_t *path, const uint8_t *id,
+    const uint8_t *rand, const voleith_rs_bit_public_t *pub, const uint8_t *m,
+    size_t m_len, const voleith_threading_opts_t *opts, const uint8_t *seed)
 {
     uint8_t fp[VOLEITH_RS_BIT_CONFIG_FINGERPRINT_BYTES];
     uint8_t sk_t[SEED_MAX];
@@ -623,10 +636,12 @@ voleith_rs_epoch_bit_sign(voleith_rs_bit_sig_t *sig_out,
     local.epoch_salt = state->leaf_salt_bytes > 0 ? state->leaf_salt : NULL;
 
     rc = voleith_rs_bit_sign(sig_out, cfg, params, NULL, attrs, &local, id,
-                             rand, pub, m, m_len);
+                             rand, pub, m, m_len, opts, seed);
 
 out:
     voleith_secure_zero(sk_t, sizeof(sk_t));
+    /* The copy of the path holds the signer's leaf index. */
+    voleith_secure_zero(&local, sizeof(local));
     if (epoch_sibs != NULL) {
         voleith_secure_zero(epoch_sibs, state->depth_e * state->node_bytes);
         free(epoch_sibs);

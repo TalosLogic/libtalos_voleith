@@ -14,10 +14,10 @@
  *     low_value < target < low_next
  *
  * and whose record leaf is in the tree (the Merkle path verifies).  The
- * ordering comparators (assert_lt) are the width-generic chain lifted
- * from the shipped fixed-128-bit indexed_merkle_circuit.c; the record-leaf
- * hash and the path walk reuse merkle_bit_vt_circuit.h (so the leaf / inode
- * hash split applies here too - see that header).
+ * ordering comparators (assert_lt) are a width-generic strict-less-than
+ * chain; the record-leaf hash and the path walk reuse
+ * merkle_bit_vt_circuit.h (so the leaf / inode hash split applies here
+ * too - see that header).
  *
  * Security model (standard indexed-Merkle): soundness assumes the tree
  * builder maintains the sorted-adjacency invariant; this circuit proves
@@ -27,7 +27,7 @@
  * The record leaf absorbed is low_value || low_next || next_index, hashed
  * by the leaf hash; the comparators treat each field as an unsigned
  * integer of the given bit width with wire[k] = bit k (LSB-first), the
- * same convention as the shipped indexed_merkle_circuit.c.
+ * same convention as compare_bit.h.
  */
 
 #ifndef VOLEITH_INDEXED_MERKLE_BIT_VT_CIRCUIT_H
@@ -56,19 +56,21 @@
  * failure.  The ordering asserts are internal; a target outside
  * (low_value, low_next) makes the proof fail to verify.
  */
-int indexed_merkle_bit_vt_nonmember_circuit(
+int voleith_indexed_merkle_bit_vt_nonmember_circuit(
     voleith_circuit_t *c, const voleith_node_hash_bit_vt *inode_h,
-    const voleith_node_hash_bit_vt *leaf_h, const wire_id *target,
-    size_t target_bits, const wire_id *low_value, const wire_id *low_next,
-    const wire_id *next_index, size_t index_bits, const wire_id *path_nodes,
-    const uint8_t *path_dirs, size_t depth, wire_id *root);
+    const voleith_node_hash_bit_vt *leaf_h, const voleith_wire_id *target,
+    size_t target_bits, const voleith_wire_id *low_value,
+    const voleith_wire_id *low_next, const voleith_wire_id *next_index,
+    size_t index_bits, const voleith_wire_id *path_nodes,
+    const uint8_t *path_dirs, size_t depth, voleith_wire_id *root);
 
 /* As above, but path_dirs are secret direction wires (one per level). */
-int indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
+int voleith_indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
     voleith_circuit_t *c, const voleith_node_hash_bit_vt *inode_h,
-    const voleith_node_hash_bit_vt *leaf_h, const wire_id *target,
-    size_t target_bits, const wire_id *low_value, const wire_id *low_next,
-    const wire_id *next_index, size_t index_bits, const wire_id *path_nodes,
-    const wire_id *path_dirs, size_t depth, wire_id *root);
+    const voleith_node_hash_bit_vt *leaf_h, const voleith_wire_id *target,
+    size_t target_bits, const voleith_wire_id *low_value,
+    const voleith_wire_id *low_next, const voleith_wire_id *next_index,
+    size_t index_bits, const voleith_wire_id *path_nodes,
+    const voleith_wire_id *path_dirs, size_t depth, voleith_wire_id *root);
 
 #endif /* VOLEITH_INDEXED_MERKLE_BIT_VT_CIRCUIT_H */

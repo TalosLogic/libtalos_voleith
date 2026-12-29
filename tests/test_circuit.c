@@ -36,7 +36,7 @@ check(const char *name, int cond)
 
 /* Helper: get the value of wire w from a wire_vals buffer */
 static uint8_t
-wire_val(const uint8_t *wire_vals, wire_id w)
+wire_val(const uint8_t *wire_vals, voleith_wire_id w)
 {
     return (wire_vals[w / 8] >> (w % 8)) & 1;
 }
@@ -61,11 +61,11 @@ test_wire_id_assignment(void)
     voleith_circuit_t *c = voleith_circuit_new();
     check("circuit_new returns non-NULL", c != NULL);
 
-    wire_id w0 = voleith_circuit_add_witness(c);
-    wire_id w1 = voleith_circuit_add_witness(c);
-    wire_id i0 = voleith_circuit_add_instance(c);
-    wire_id k0 = voleith_circuit_add_const(c, 0);
-    wire_id k1 = voleith_circuit_add_const(c, 1);
+    voleith_wire_id w0 = voleith_circuit_add_witness(c);
+    voleith_wire_id w1 = voleith_circuit_add_witness(c);
+    voleith_wire_id i0 = voleith_circuit_add_instance(c);
+    voleith_wire_id k0 = voleith_circuit_add_const(c, 0);
+    voleith_wire_id k1 = voleith_circuit_add_const(c, 1);
 
     check("wire IDs are sequential",
           w0 == 0 && w1 == 1 && i0 == 2 && k0 == 3 && k1 == 4);
@@ -85,13 +85,13 @@ test_gate_counts(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id a = voleith_circuit_add_witness(c);
-    wire_id b = voleith_circuit_add_witness(c);
+    voleith_wire_id a = voleith_circuit_add_witness(c);
+    voleith_wire_id b = voleith_circuit_add_witness(c);
 
-    wire_id x = voleith_circuit_add_xor(c, a, b);
-    wire_id y = voleith_circuit_add_and(c, a, b);
-    wire_id z = voleith_circuit_add_not(c, a);
-    wire_id w = voleith_circuit_add_and(c, x, y);
+    voleith_wire_id x = voleith_circuit_add_xor(c, a, b);
+    voleith_wire_id y = voleith_circuit_add_and(c, a, b);
+    voleith_wire_id z = voleith_circuit_add_not(c, a);
+    voleith_wire_id w = voleith_circuit_add_and(c, x, y);
     (void)z;
     (void)w;
 
@@ -110,23 +110,25 @@ test_topological_order(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id a = voleith_circuit_add_witness(c);
-    wire_id b = voleith_circuit_add_witness(c);
-    wire_id x = voleith_circuit_add_xor(c, a, b);
-    wire_id y = voleith_circuit_add_and(c, a, x);
-    wire_id z = voleith_circuit_add_not(c, y);
+    voleith_wire_id a = voleith_circuit_add_witness(c);
+    voleith_wire_id b = voleith_circuit_add_witness(c);
+    voleith_wire_id x = voleith_circuit_add_xor(c, a, b);
+    voleith_wire_id y = voleith_circuit_add_and(c, a, x);
+    voleith_wire_id z = voleith_circuit_add_not(c, y);
     (void)z;
 
-    const wire_entry_t *wires = voleith_circuit_wires(c);
+    const voleith_wire_entry_t *wires = voleith_circuit_wires(c);
     size_t n = voleith_circuit_wire_count(c);
 
     int ok = 1;
     for (size_t i = 0; i < n; i++) {
-        if (wires[i].a != WIRE_ID_INVALID && wires[i].a >= (wire_id)i) {
+        if (wires[i].a != VOLEITH_WIRE_ID_INVALID &&
+            wires[i].a >= (voleith_wire_id)i) {
             ok = 0;
             break;
         }
-        if (wires[i].b != WIRE_ID_INVALID && wires[i].b >= (wire_id)i) {
+        if (wires[i].b != VOLEITH_WIRE_ID_INVALID &&
+            wires[i].b >= (voleith_wire_id)i) {
             ok = 0;
             break;
         }
@@ -149,13 +151,13 @@ test_eval_gate_semantics(void)
      *   xor_k  = a XOR 1  (= NOT a via XOR with const 1)
      */
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id a = voleith_circuit_add_witness(c);
-    wire_id b = voleith_circuit_add_witness(c);
-    wire_id k1 = voleith_circuit_add_const(c, 1);
-    wire_id xor_ab = voleith_circuit_add_xor(c, a, b);
-    wire_id and_ab = voleith_circuit_add_and(c, a, b);
-    wire_id not_a = voleith_circuit_add_not(c, a);
-    wire_id xor_k = voleith_circuit_add_xor(c, a, k1);
+    voleith_wire_id a = voleith_circuit_add_witness(c);
+    voleith_wire_id b = voleith_circuit_add_witness(c);
+    voleith_wire_id k1 = voleith_circuit_add_const(c, 1);
+    voleith_wire_id xor_ab = voleith_circuit_add_xor(c, a, b);
+    voleith_wire_id and_ab = voleith_circuit_add_and(c, a, b);
+    voleith_wire_id not_a = voleith_circuit_add_not(c, a);
+    voleith_wire_id xor_k = voleith_circuit_add_xor(c, a, k1);
     (void)k1;
 
     size_t n_wires = voleith_circuit_wire_count(c);
@@ -201,9 +203,9 @@ test_constraints(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id a = voleith_circuit_add_witness(c);
-    wire_id b = voleith_circuit_add_witness(c);
-    wire_id xab = voleith_circuit_add_xor(c, a, b);
+    voleith_wire_id a = voleith_circuit_add_witness(c);
+    voleith_wire_id b = voleith_circuit_add_witness(c);
+    voleith_wire_id xab = voleith_circuit_add_xor(c, a, b);
 
     /* assert a XOR b == 0 (i.e., a == b) */
     voleith_circuit_assert_zero(c, xab);
@@ -246,8 +248,8 @@ test_assert_equal(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id a = voleith_circuit_add_witness(c);
-    wire_id b = voleith_circuit_add_instance(c);
+    voleith_wire_id a = voleith_circuit_add_witness(c);
+    voleith_wire_id b = voleith_circuit_add_instance(c);
     voleith_circuit_assert_equal(c, a, b);
 
     check("assert_equal adds one constraint",
@@ -286,14 +288,14 @@ test_larger_circuit(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id wa = voleith_circuit_add_witness(c);
-    wire_id wb = voleith_circuit_add_witness(c);
-    wire_id wc = voleith_circuit_add_witness(c);
-    wire_id target = voleith_circuit_add_instance(c);
+    voleith_wire_id wa = voleith_circuit_add_witness(c);
+    voleith_wire_id wb = voleith_circuit_add_witness(c);
+    voleith_wire_id wc = voleith_circuit_add_witness(c);
+    voleith_wire_id target = voleith_circuit_add_instance(c);
 
-    wire_id ab = voleith_circuit_add_and(c, wa, wb);
-    wire_id ab_xc = voleith_circuit_add_xor(c, ab, wc);
-    wire_id diff = voleith_circuit_add_xor(c, ab_xc, target);
+    voleith_wire_id ab = voleith_circuit_add_and(c, wa, wb);
+    voleith_wire_id ab_xc = voleith_circuit_add_xor(c, ab, wc);
+    voleith_wire_id diff = voleith_circuit_add_xor(c, ab_xc, target);
     voleith_circuit_assert_zero(c, diff);
 
     check("larger circuit: 1 AND gate", voleith_circuit_and_gate_count(c) == 1);
@@ -341,8 +343,8 @@ static void
 test_set_max_qs_degree(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id a = voleith_circuit_add_witness(c);
-    wire_id b = voleith_circuit_add_witness(c);
+    voleith_wire_id a = voleith_circuit_add_witness(c);
+    voleith_wire_id b = voleith_circuit_add_witness(c);
     (void)voleith_circuit_add_and(c, a, b);
     check("set_max_qs_degree: floors at 2 before any declaration",
           voleith_circuit_qs_degree(c) == 2);

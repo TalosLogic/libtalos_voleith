@@ -14,7 +14,7 @@
  * circuits/indexed_merkle_vt_gf8_circuit.{h,c}: each leaf is the hash
  * of the concatenation low_value || low_next || next_index, and the
  * multi-byte fields are encoded byte 0 = LSB through byte n-1 = MSB
- * (the same little-endian convention used by indexed_merkle_gf8_assert_lt).
+ * (the same little-endian convention used by voleith_indexed_merkle_gf8_assert_lt).
  *
  * Records are sort-ordered by `value` ascending; the linked-list
  * `next_index` field is consistent with sort order (records[i].next_index
@@ -98,7 +98,15 @@ int voleith_imt_vt_build(const voleith_node_hash_vt *vt,
  * voleith_merkle_vt_compute_path.
  *
  * Comparison is over the value field, little-endian (byte 0 = LSB),
- * matching the circuit-side indexed_merkle_gf8_assert_lt convention.
+ * matching the circuit-side voleith_indexed_merkle_gf8_assert_lt convention.
+ *
+ * `target` and the index returned are treated as secrets: for a revocation
+ * list the target is the signer's own leaf, and the record found says which
+ * gap of the public list holds it.  Every record is read and compared in
+ * full, there is no exit at the record found, and the sibling path is
+ * selected under a mask (voleith_merkle_vt_compute_path).  What the call
+ * does show is its result: a refused target returns earlier than an
+ * accepted one, without the hashing of the tree.  The records are public.
  *
  * vt                 - node-hash vt providing leaf_hash, inode_hash.
  * records            - n_records entries (sort-ordered).
@@ -138,7 +146,7 @@ int voleith_imt_vt_lookup_nonmember(const voleith_node_hash_vt *vt,
  * to three invariants on the record array:
  *
  *   1. Sort order.  records[i].value <= records[i+1].value, treated
- *      lsb-first per the indexed_merkle_gf8_assert_lt convention.
+ *      lsb-first per the voleith_indexed_merkle_gf8_assert_lt convention.
  *      Equality is permitted so trailing "max" sentinels with
  *      value == next_value == MAX can be repeated to pad n_records
  *      to a power of two.

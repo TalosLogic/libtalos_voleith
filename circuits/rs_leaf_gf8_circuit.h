@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 /*
- * rs_leaf_gf8_build_circuit - emit leaf_node = OWF(sk || attributes).
+ * voleith_rs_leaf_gf8_build_circuit - emit leaf_node = OWF(sk || attributes).
  *
  * Assembles a contiguous preimage wire array (sk_wires followed by
  * attr_wires; wire IDs only, no value copy) and feeds it to
@@ -57,7 +57,8 @@
  *
  * Returns 0 on success, -1 on a NULL required argument (c, owf_vt,
  * out_leaf_node; sk_wires when sk_bytes > 0; attr_wires when
- * attr_total_bytes > 0), size overflow of the preimage width, or
+ * attr_total_bytes > 0), an empty preimage (sk_bytes and
+ * attr_total_bytes both 0), size overflow of the preimage width, or
  * allocation failure for the preimage wire array.
  *
  * Does NOT itself check the preimage against owf_vt->leaf_block_bytes;
@@ -65,42 +66,45 @@
  * than a fixed-input vt's capacity is a caller error (the vt's
  * leaf_circuit defines the truncation / zero-pad behavior).
  */
-int rs_leaf_gf8_build_circuit(voleith_gf8_circuit_t *c,
-                              const voleith_node_hash_vt *owf_vt,
-                              const gf8_wire_id *sk_wires, size_t sk_bytes,
-                              const gf8_wire_id *attr_wires,
-                              size_t attr_total_bytes,
-                              gf8_wire_id *out_leaf_node);
+int voleith_rs_leaf_gf8_build_circuit(voleith_gf8_circuit_t *c,
+                                      const voleith_node_hash_vt *owf_vt,
+                                      const voleith_gf8_wire_id *sk_wires,
+                                      size_t sk_bytes,
+                                      const voleith_gf8_wire_id *attr_wires,
+                                      size_t attr_total_bytes,
+                                      voleith_gf8_wire_id *out_leaf_node);
 
 /*
- * rs_leaf_gf8_invin_bytes - inv_in witness byte count the leaf emits,
+ * voleith_rs_leaf_gf8_invin_bytes - inv_in witness byte count the leaf emits,
  * = owf_vt->leaf_invin_bytes(sk_bytes + attr_total_bytes).
  *
  * Returns 0 if owf_vt is NULL.
  */
-size_t rs_leaf_gf8_invin_bytes(const voleith_node_hash_vt *owf_vt,
-                               size_t sk_bytes, size_t attr_total_bytes);
+size_t voleith_rs_leaf_gf8_invin_bytes(const voleith_node_hash_vt *owf_vt,
+                                       size_t sk_bytes,
+                                       size_t attr_total_bytes);
 
 /*
- * rs_leaf_gf8_build_witness - compute the leaf inv_in witness over the
+ * voleith_rs_leaf_gf8_build_witness - compute the leaf inv_in witness over the
  * concatenated preimage sk || attributes.
  *
  * Concatenates sk (sk_bytes) and attrs (attr_total_bytes) into a
  * transient buffer and calls owf_vt->leaf_build_witness on it, writing
- * rs_leaf_gf8_invin_bytes(owf_vt, sk_bytes, attr_total_bytes) bytes to
+ * voleith_rs_leaf_gf8_invin_bytes(owf_vt, sk_bytes, attr_total_bytes) bytes to
  * inv_out.
  *
  * Returns 0 on success, -1 on a NULL required argument, size overflow,
  * allocation failure, or propagated vt builder failure.  The transient
  * preimage buffer is securely zeroed before return.
  */
-int rs_leaf_gf8_build_witness(const voleith_node_hash_vt *owf_vt,
-                              const uint8_t *sk, size_t sk_bytes,
-                              const uint8_t *attrs, size_t attr_total_bytes,
-                              uint8_t *inv_out);
+int voleith_rs_leaf_gf8_build_witness(const voleith_node_hash_vt *owf_vt,
+                                      const uint8_t *sk, size_t sk_bytes,
+                                      const uint8_t *attrs,
+                                      size_t attr_total_bytes,
+                                      uint8_t *inv_out);
 
 /*
- * rs_leaf_gf8_hash - software leaf node over the concatenated preimage
+ * voleith_rs_leaf_gf8_hash - software leaf node over the concatenated preimage
  * sk || attributes (test oracle / ring construction).
  *
  * Writes owf_vt->node_bytes bytes to out_node.  Returns 0 on success,
@@ -108,8 +112,9 @@ int rs_leaf_gf8_build_witness(const voleith_node_hash_vt *owf_vt,
  * propagated vt hash failure.  The transient preimage buffer is securely
  * zeroed before return.
  */
-int rs_leaf_gf8_hash(const voleith_node_hash_vt *owf_vt, const uint8_t *sk,
-                     size_t sk_bytes, const uint8_t *attrs,
-                     size_t attr_total_bytes, uint8_t *out_node);
+int voleith_rs_leaf_gf8_hash(const voleith_node_hash_vt *owf_vt,
+                             const uint8_t *sk, size_t sk_bytes,
+                             const uint8_t *attrs, size_t attr_total_bytes,
+                             uint8_t *out_node);
 
 #endif /* VOLEITH_RS_LEAF_GF8_CIRCUIT_H */

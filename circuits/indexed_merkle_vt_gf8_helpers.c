@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../core/ct_mask.h"
+
 static int
 is_power_of_two(size_t n)
 {
@@ -27,7 +29,11 @@ is_power_of_two(size_t n)
 /*
  * Compare two little-endian multi-byte unsigned integers (byte 0 = LSB).
  * Returns -1, 0, or +1 with the usual memcmp semantics.  Matches the
- * byte ordering enforced by indexed_merkle_gf8_assert_lt.
+ * byte ordering enforced by voleith_indexed_merkle_gf8_assert_lt.
+ *
+ * Stops at the first byte that differs: for the public records only
+ * (voleith_imt_vt_validate_records).  The lookup compares its target with
+ * voleith_ct_lsb_lt / voleith_ct_lsb_eq (core/ct_mask.h).
  */
 static int
 lsb_uint_cmp(const uint8_t *a, const uint8_t *b, size_t n)
@@ -102,7 +108,8 @@ validate_common(const voleith_node_hash_vt *vt,
 {
     if (vt == NULL || records == NULL)
         return -1;
-    if (vt->node_bytes == 0 || vt->node_bytes > MERKLE_VT_MAX_NODE_BYTES)
+    if (vt->node_bytes == 0 ||
+        vt->node_bytes > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
     if (vt->leaf_hash == NULL || vt->inode_hash == NULL)
         return -1;
@@ -199,29 +206,34 @@ voleith_imt_vt_lookup_nonmember(const voleith_node_hash_vt *vt,
         return -1;
 
     /*
-     * Membership check first: if target equals any record's value the
-     * caller cannot prove non-membership for it, regardless of which
-     * (if any) record's interval covers it.
+     * The target is a secret of the caller where the set is a revocation
+     * list: it is the signer's own leaf, and the record found says which gap
+     * of the public list that leaf lies in.  So one pass reads every record
+     * in full, with compares that do not stop at the first differing byte
+     * and no exit at the record found; the results are kept as masks and the
+     * one refusal is decided after the pass.
+     *
+     *   member: target equals some record's value.  The caller cannot prove
+     *           non-membership for it, whichever interval covers it.
+     *   found:  some record straddles it, value < target < next_value.  The
+     *           first such record is taken; a well-formed tree has at most
+     *           one.
      */
-    for (size_t i = 0; i < n_records; i++) {
-        if (lsb_uint_cmp(records[i].value, target, value_bytes) == 0)
-            return -1;
-    }
+    size_t adj = 0;
+    unsigned int member = 0, found = 0;
 
-    /*
-     * Locate the straddling record: value < target < next_value.  Sort
-     * order is the caller's contract, so a single forward scan suffices
-     * and there is at most one match in a well-formed tree.
-     */
-    size_t adj = n_records; /* sentinel: "not found" */
     for (size_t i = 0; i < n_records; i++) {
-        if (lsb_uint_cmp(records[i].value, target, value_bytes) < 0 &&
-            lsb_uint_cmp(target, records[i].next_value, value_bytes) < 0) {
-            adj = i;
-            break;
-        }
+        unsigned int eq =
+            voleith_ct_lsb_eq(records[i].value, target, value_bytes);
+        unsigned int hit =
+            voleith_ct_lsb_lt(records[i].value, target, value_bytes) &
+            voleith_ct_lsb_lt(target, records[i].next_value, value_bytes);
+
+        member |= eq;
+        adj |= i & voleith_ct_mask_size(hit & (found ^ 1u));
+        found |= hit;
     }
-    if (adj == n_records)
+    if ((member | (found ^ 1u)) != 0u)
         return -1;
 
     uint8_t *leaf_nodes =

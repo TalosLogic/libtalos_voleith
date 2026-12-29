@@ -5,10 +5,10 @@
  * node_hash_grostl_d7_gf8.c - fixed-input Grostl node-hash vts with the
  * FAEST v3 degree-7 S-box.  See node_hash_grostl_d7_gf8.h.
  *
- * The construction bodies and IV constants are shared with the frozen /
- * norm vts through node_hash_grostl_gf8_internal.h; this file is the d7
+ * The construction bodies and IV constants are shared with the norm
+ * vts through node_hash_grostl_gf8_internal.h; this file is the d7
  * instantiation, driving the shared vt macros with the data-path
- * selector = 2.  Same node output as the frozen / norm vts, smaller
+ * selector = 2.  Same node output as the norm vts, smaller
  * witness (the d7 round-pair commits only the nst s_tilde bytes, no
  * packed-norm bytes; Grostl has no key schedule).  The software helpers
  * (leaf_hash / inode_hash) are reused unchanged: the node output is

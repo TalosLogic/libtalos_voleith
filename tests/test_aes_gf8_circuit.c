@@ -2,38 +2,39 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_aes_gf8_circuit.c - Tests for the GF(2⁸) element-level AES circuit
+ * test_aes_gf8_circuit.c - Tests for the GF(2⁸) element-level AES S-box,
+ * key schedule and norm circuit
+ *
+ * The d7 circuit has its own file, test_aes_d7_gf8_circuit.c.
  *
  * Tests:
  *   1:  S-box evaluated on all 256 inputs matches reference S-box
  *   2:  S-box VOLE slot cost: 1 witness, 0 mul gates, 2 assert_products
- *   3:  AES-128 structural: witness_count=216, mul_count=0,
- *       assert_product_count=400, ell=216
- *   4:  AES-256 structural: witness_count=308, mul_count=0,
- *       assert_product_count=552, ell=308
+ *   3:  AES-128 norm structural: witness_count=176, mul_count=0, ell=176
+ *   4:  AES-256 norm structural: witness_count=252, mul_count=0, ell=252
  *   5:  AES-128 FIPS 197 Appendix C.1 test vector (round-trip evaluate)
  *   6:  AES-128 FIPS 197 Appendix B test vector
  *   7:  AES-128 wrong inv_in witness fails assert_product constraints
  *   8:  AES-256 FIPS 197 Appendix C.3 test vector (round-trip evaluate)
  *   9:  AES-128 ciphertext output matches voleith_aes_encrypt (core AES)
  *  10:  AES-256 ciphertext output matches voleith_aes_encrypt (core AES)
- *  11:  AES-256 split (expand_key + encrypt_rk) matches monolithic
- *       wrapper in witness/assert counts and ciphertext
+ *  11:  AES-256 split (expand_key + norm encrypt_rk) matches the
+ *       one-call circuit in witness count and ciphertext
  *  12:  AES-256 split witness builders produce byte-identical inv_in
- *       and ciphertext to aes256_gf8_build_witness
- *  13:  AES-128 split (expand_key + encrypt_rk) matches monolithic
- *       wrapper in witness/assert counts and ciphertext
+ *       and ciphertext to voleith_aes256_norm_gf8_build_witness
+ *  13:  AES-128 split (expand_key + norm encrypt_rk) matches the
+ *       one-call circuit in witness count and ciphertext
  *  14:  AES-128 split witness builders produce byte-identical inv_in
- *       and ciphertext to aes128_gf8_build_witness
- *  15:  AES-128 composed split equals monolithic wrapper byte-for-byte
+ *       and ciphertext to voleith_aes128_norm_gf8_build_witness
+ *  15:  AES-128 composed split equals the one-call circuit byte-for-byte
  *       (circuit fingerprints agree)
  *  16:  AES-128 expand_key round keys match FIPS 197 Appendix A.1
- *  17:  AES-128 encrypt_rk ciphertext from precomputed round keys
+ *  17:  AES-128 norm encrypt_rk ciphertext from precomputed round keys
  *       matches FIPS 197 Appendix C.1
- *  18:  AES-128 monolithic circuit fingerprint regression pin (golden)
+ *  then the norm circuits' output, witness size and fingerprint pins.
  */
 
-#include "../circuits/aes_gf8_circuit.h"
+#include "../circuits/aes_key_schedule_gf8_circuit.h"
 #include "../circuits/aes_norm_gf8_circuit.h"
 #include "../proof/gf8_circuit.h"
 #include "../proof/gf8_circuit_fingerprint.h"
@@ -45,34 +46,20 @@
 #include <stdint.h>
 
 /*
- * Golden 16-byte fingerprint of aes128_gf8_circuit (test 18 regression
- * pin).  Capture once from a build of this commit: run the test, copy
- * the 16 bytes it prints under "AES-128 circuit fingerprint:", and
- * replace the comma-separated list below.  Until pinned, test 18 fails
- * by design (the all-zero placeholder will not match).
- */
-#ifndef AES128_GF8_FP_GOLDEN_BYTES
-#define AES128_GF8_FP_GOLDEN_BYTES                                             \
-    0x0c, 0x81, 0x5c, 0x89, 0x7e, 0x6f, 0x88, 0xe5, 0xe0, 0xed, 0xa5, 0x56,    \
-        0xb8, 0xb2, 0x21, 0xad
-#endif
-
-/*
- * Golden fingerprints of the norm S-box AES circuits (new twins).  Capture
- * once from a build of this commit: run the test, copy the bytes printed under
- * the matching "... norm circuit fingerprint:" line, and replace the
- * placeholder.  Until pinned, the all-zero placeholder prints a NOTE and the
- * golden assert is skipped.
+ * Golden fingerprints of the norm S-box AES circuits.  To re-pin: run the
+ * test, copy the bytes printed under the matching "... norm circuit
+ * fingerprint:" line, and replace the list.  An all-zero list prints a NOTE
+ * and the golden assert is skipped.
  */
 #ifndef AES128_NORM_GF8_FP_GOLDEN_BYTES
 #define AES128_NORM_GF8_FP_GOLDEN_BYTES                                        \
-    0x1d, 0x6a, 0x69, 0xf8, 0xde, 0x07, 0x16, 0xd2, 0x91, 0x22, 0x4b, 0x87,    \
-        0x9f, 0xcb, 0x5c, 0xb3
+    0xa5, 0xc6, 0xde, 0x96, 0xb2, 0xa9, 0x75, 0xcf, 0x97, 0x7e, 0x0d, 0x19,    \
+        0x42, 0xe0, 0x92, 0xa9
 #endif
 #ifndef AES256_NORM_GF8_FP_GOLDEN_BYTES
 #define AES256_NORM_GF8_FP_GOLDEN_BYTES                                        \
-    0x6a, 0x07, 0xea, 0x52, 0x69, 0xe1, 0xc6, 0xc8, 0x35, 0xd8, 0xec, 0xbb,    \
-        0xe2, 0x04, 0x0e, 0xfc
+    0xec, 0x89, 0x3b, 0x25, 0xa1, 0xc7, 0x2c, 0xf4, 0xca, 0xe8, 0x70, 0xab,    \
+        0x96, 0x85, 0x46, 0x7c
 #endif
 
 static int test_count = 0;
@@ -139,7 +126,7 @@ sbox_ref(uint8_t x)
  * ================================================================ */
 
 /*
- * Build and evaluate a circuit with a single aes_gf8_sbox call.
+ * Build and evaluate a circuit with a single voleith_aes_gf8_sbox call.
  * Returns the evaluated S-box output for input `x`.
  * Also reads out the wire_count and constraint counts.
  */
@@ -150,8 +137,8 @@ eval_single_sbox(uint8_t x, size_t *out_witness_count, size_t *out_mul_count,
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
 
     /* Input: one witness wire for the S-box input. */
-    gf8_wire_id in_wire = voleith_gf8_add_witness(c);
-    gf8_wire_id out_wire = aes_gf8_sbox(c, in_wire);
+    voleith_gf8_wire_id in_wire = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id out_wire = voleith_aes_gf8_sbox(c, in_wire);
 
     if (out_witness_count)
         *out_witness_count = voleith_gf8_circuit_witness_count(c);
@@ -223,28 +210,32 @@ test_sbox_vole_cost(void)
  * ================================================================ */
 
 static void
-build_aes128_circuit(voleith_gf8_circuit_t **c_out, gf8_wire_id key_out[16],
-                     gf8_wire_id pt_out[16], gf8_wire_id ct_out[16])
+build_aes128_circuit(voleith_gf8_circuit_t **c_out,
+                     voleith_gf8_wire_id key_out[16],
+                     voleith_gf8_wire_id pt_out[16],
+                     voleith_gf8_wire_id ct_out[16])
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     for (int i = 0; i < 16; i++)
         key_out[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt_out[i] = voleith_gf8_add_instance(c);
-    aes128_gf8_circuit(c, key_out, pt_out, ct_out);
+    voleith_aes128_norm_gf8_circuit(c, key_out, pt_out, ct_out);
     *c_out = c;
 }
 
 static void
-build_aes256_circuit(voleith_gf8_circuit_t **c_out, gf8_wire_id key_out[32],
-                     gf8_wire_id pt_out[16], gf8_wire_id ct_out[16])
+build_aes256_circuit(voleith_gf8_circuit_t **c_out,
+                     voleith_gf8_wire_id key_out[32],
+                     voleith_gf8_wire_id pt_out[16],
+                     voleith_gf8_wire_id ct_out[16])
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     for (int i = 0; i < 32; i++)
         key_out[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt_out[i] = voleith_gf8_add_instance(c);
-    aes256_gf8_circuit(c, key_out, pt_out, ct_out);
+    voleith_aes256_norm_gf8_circuit(c, key_out, pt_out, ct_out);
     *c_out = c;
 }
 
@@ -255,19 +246,16 @@ static void
 test_aes128_structure(void)
 {
     voleith_gf8_circuit_t *c;
-    gf8_wire_id key[16], pt[16], ct[16];
+    voleith_gf8_wire_id key[16], pt[16], ct[16];
     build_aes128_circuit(&c, key, pt, ct);
 
-    /* 16 key witnesses + 200 inv_in witnesses (40 key schedule + 160 data path) */
-    check("AES-128: witness_count = 216",
-          voleith_gf8_circuit_witness_count(c) == 216);
+    /* 16 key witnesses + 40 key-schedule inv_in + 120 data-path bytes */
+    check("AES-128: witness_count = 176",
+          voleith_gf8_circuit_witness_count(c) == 176);
     check("AES-128: mul_count = 0 (no add_mul gates)",
           voleith_gf8_circuit_mul_count(c) == 0);
-    /* 200 S-boxes × 2 assert_product each = 400 */
-    check("AES-128: assert_product_count = 400",
-          voleith_gf8_circuit_assert_product_count(c) == 400);
-    /* ell = witness_count + mul_count = 216 */
-    check("AES-128: ell = 216", voleith_gf8_qs_ell(c) == 216);
+    /* ell = witness_count + mul_count = 176 */
+    check("AES-128: ell = 176", voleith_gf8_qs_ell(c) == 176);
     check("AES-128: instance_count = 16",
           voleith_gf8_circuit_instance_count(c) == 16);
 
@@ -281,35 +269,31 @@ static void
 test_aes256_structure(void)
 {
     voleith_gf8_circuit_t *c;
-    gf8_wire_id key[32], pt[16], ct[16];
+    voleith_gf8_wire_id key[32], pt[16], ct[16];
     build_aes256_circuit(&c, key, pt, ct);
 
-    /* 32 key witnesses + 276 inv_in witnesses (52 key schedule + 224 data path) */
-    check("AES-256: witness_count = 308",
-          voleith_gf8_circuit_witness_count(c) == 308);
+    /* 32 key witnesses + 52 key-schedule inv_in + 168 data-path bytes */
+    check("AES-256: witness_count = 252",
+          voleith_gf8_circuit_witness_count(c) == 252);
     check("AES-256: mul_count = 0", voleith_gf8_circuit_mul_count(c) == 0);
-    /* 276 S-boxes × 2 = 552 */
-    check("AES-256: assert_product_count = 552",
-          voleith_gf8_circuit_assert_product_count(c) == 552);
-    check("AES-256: ell = 308", voleith_gf8_qs_ell(c) == 308);
+    check("AES-256: ell = 252", voleith_gf8_qs_ell(c) == 252);
 
     voleith_gf8_circuit_free(c);
 }
 
 /* ================================================================
  * Evaluate AES-128 circuit and return ciphertext bytes.
- * witness[216] and instance[16] must be pre-built.
  * ================================================================ */
 static void
 eval_aes128(const uint8_t key[16], const uint8_t plaintext[16],
             uint8_t ct_out[16])
 {
     voleith_gf8_circuit_t *c;
-    gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16];
+    voleith_gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16];
     build_aes128_circuit(&c, key_wires, pt_wires, ct_wires);
 
-    uint8_t witness[216];
-    aes128_gf8_build_witness(key, plaintext, witness, NULL);
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
+    voleith_aes128_norm_gf8_build_witness(key, plaintext, witness, NULL);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -328,11 +312,11 @@ eval_aes256(const uint8_t key[32], const uint8_t plaintext[16],
             uint8_t ct_out[16])
 {
     voleith_gf8_circuit_t *c;
-    gf8_wire_id key_wires[32], pt_wires[16], ct_wires[16];
+    voleith_gf8_wire_id key_wires[32], pt_wires[16], ct_wires[16];
     build_aes256_circuit(&c, key_wires, pt_wires, ct_wires);
 
-    uint8_t witness[308];
-    aes256_gf8_build_witness(key, plaintext, witness, NULL);
+    uint8_t witness[VOLEITH_AES256_NORM_GF8_WITNESS_BYTES];
+    voleith_aes256_norm_gf8_build_witness(key, plaintext, witness, NULL);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -370,8 +354,8 @@ test_aes128_fips197_c1(void)
           memcmp(ct, EXPECTED, 16) == 0);
 
     /* Also verify build_witness returns the correct ciphertext. */
-    uint8_t witness[216], ct2[16];
-    aes128_gf8_build_witness(KEY, PT, witness, ct2);
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES], ct2[16];
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct2);
     check("AES-128 build_witness returns correct ciphertext",
           memcmp(ct2, EXPECTED, 16) == 0);
 }
@@ -415,12 +399,12 @@ test_aes128_wrong_witness_fails(void)
                                    0xcc, 0xdd, 0xee, 0xff};
 
     voleith_gf8_circuit_t *c;
-    gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16];
+    voleith_gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16];
     build_aes128_circuit(&c, key_wires, pt_wires, ct_wires);
     (void)ct_wires;
 
-    uint8_t witness[216];
-    aes128_gf8_build_witness(KEY, PT, witness, NULL);
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, NULL);
 
     /* Corrupt one inv_in byte (witness[16] is first key schedule inv_in). */
     witness[16] ^= 0xFF;
@@ -460,8 +444,8 @@ test_aes256_fips197_c3(void)
     check("AES-256 FIPS 197 C.3: ciphertext matches",
           memcmp(ct, EXPECTED, 16) == 0);
 
-    uint8_t witness[308], ct2[16];
-    aes256_gf8_build_witness(KEY, PT, witness, ct2);
+    uint8_t witness[VOLEITH_AES256_NORM_GF8_WITNESS_BYTES], ct2[16];
+    voleith_aes256_norm_gf8_build_witness(KEY, PT, witness, ct2);
     check("AES-256 build_witness returns correct ciphertext",
           memcmp(ct2, EXPECTED, 16) == 0);
 }
@@ -520,8 +504,8 @@ test_aes256_matches_core_aes(void)
 }
 
 /* ================================================================
- * Test 11: AES-256 split functions (expand_key + encrypt_rk) emit the
- * same circuit and same ciphertext as the monolithic wrapper.
+ * Test 11: AES-256 split functions (expand_key + norm encrypt_rk) give
+ * the same witness count and ciphertext as the one-call circuit.
  * ================================================================ */
 static void
 test_aes256_split_circuit_equivalence(void)
@@ -538,24 +522,22 @@ test_aes256_split_circuit_equivalence(void)
                                          0x4b, 0x49, 0x60, 0x89};
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[32], pt[16], ct[16];
-    gf8_wire_id rk[15][16];
+    voleith_gf8_wire_id key[32], pt[16], ct[16];
+    voleith_gf8_wire_id rk[15][16];
     for (int i = 0; i < 32; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_instance(c);
-    aes256_gf8_expand_key(c, key, rk);
-    aes256_gf8_encrypt_rk(c, rk, pt, ct);
+    voleith_aes256_gf8_expand_key(c, key, rk);
+    voleith_aes256_norm_gf8_encrypt_rk(c, rk, pt, ct);
 
-    check("AES-256 split: witness_count = 308",
-          voleith_gf8_circuit_witness_count(c) == 308);
-    check("AES-256 split: assert_product_count = 552",
-          voleith_gf8_circuit_assert_product_count(c) == 552);
+    check("AES-256 split: witness_count = 252",
+          voleith_gf8_circuit_witness_count(c) == 252);
     check("AES-256 split: mul_count = 0",
           voleith_gf8_circuit_mul_count(c) == 0);
 
-    uint8_t witness[308];
-    aes256_gf8_build_witness(KEY, PT, witness, NULL);
+    uint8_t witness[VOLEITH_AES256_NORM_GF8_WITNESS_BYTES];
+    voleith_aes256_norm_gf8_build_witness(KEY, PT, witness, NULL);
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
     voleith_gf8_circuit_eval(c, witness, PT, vals);
@@ -580,27 +562,27 @@ test_aes256_split_witness_equivalence(void)
                                    0x20, 0x57, 0x6f, 0x72, 0x6c, 0x64,
                                    0x21, 0x00, 0x00, 0x00};
 
-    uint8_t w_mono[308], ct_mono[16];
-    aes256_gf8_build_witness(KEY, PT, w_mono, ct_mono);
+    uint8_t w_mono[VOLEITH_AES256_NORM_GF8_WITNESS_BYTES], ct_mono[16];
+    voleith_aes256_norm_gf8_build_witness(KEY, PT, w_mono, ct_mono);
 
-    uint8_t inv_ks[AES256_GF8_KS_INVIN_BYTES];
-    uint8_t inv_enc[AES256_GF8_ENC_INVIN_BYTES];
+    uint8_t inv_ks[VOLEITH_AES256_GF8_KS_INVIN_BYTES];
+    uint8_t inv_enc[VOLEITH_AES256_NORM_GF8_ENC_INVIN_BYTES];
     uint8_t rk[15][16], ct_split[16];
-    aes256_gf8_expand_key_witness(KEY, inv_ks, rk);
-    aes256_gf8_encrypt_rk_witness(rk, PT, inv_enc, ct_split);
+    voleith_aes256_gf8_expand_key_witness(KEY, inv_ks, rk);
+    voleith_aes256_norm_gf8_encrypt_rk_witness(rk, PT, inv_enc, ct_split);
 
     check("AES-256 split witness: KS inv_in matches monolithic",
-          memcmp(inv_ks, w_mono + 32, AES256_GF8_KS_INVIN_BYTES) == 0);
+          memcmp(inv_ks, w_mono + 32, VOLEITH_AES256_GF8_KS_INVIN_BYTES) == 0);
     check("AES-256 split witness: data-path inv_in matches monolithic",
-          memcmp(inv_enc, w_mono + 32 + AES256_GF8_KS_INVIN_BYTES,
-                 AES256_GF8_ENC_INVIN_BYTES) == 0);
+          memcmp(inv_enc, w_mono + 32 + VOLEITH_AES256_GF8_KS_INVIN_BYTES,
+                 VOLEITH_AES256_NORM_GF8_ENC_INVIN_BYTES) == 0);
     check("AES-256 split witness: ciphertext matches monolithic",
           memcmp(ct_split, ct_mono, 16) == 0);
 }
 
 /* ================================================================
- * Test 13: AES-128 split functions (expand_key + encrypt_rk) emit the
- * same circuit and same ciphertext as the monolithic wrapper.
+ * Test 13: AES-128 split functions (expand_key + norm encrypt_rk) give
+ * the same witness count and ciphertext as the one-call circuit.
  * ================================================================ */
 static void
 test_aes128_split_circuit_equivalence(void)
@@ -616,24 +598,22 @@ test_aes128_split_circuit_equivalence(void)
                                          0x70, 0xb4, 0xc5, 0x5a};
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16], pt[16], ct[16];
-    gf8_wire_id rk[11][16];
+    voleith_gf8_wire_id key[16], pt[16], ct[16];
+    voleith_gf8_wire_id rk[11][16];
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_instance(c);
-    aes128_gf8_expand_key(c, key, rk);
-    aes128_gf8_encrypt_rk(c, rk, pt, ct);
+    voleith_aes128_gf8_expand_key(c, key, rk);
+    voleith_aes128_norm_gf8_encrypt_rk(c, rk, pt, ct);
 
-    check("AES-128 split: witness_count = 216",
-          voleith_gf8_circuit_witness_count(c) == 216);
-    check("AES-128 split: assert_product_count = 400",
-          voleith_gf8_circuit_assert_product_count(c) == 400);
+    check("AES-128 split: witness_count = 176",
+          voleith_gf8_circuit_witness_count(c) == 176);
     check("AES-128 split: mul_count = 0",
           voleith_gf8_circuit_mul_count(c) == 0);
 
-    uint8_t witness[216];
-    aes128_gf8_build_witness(KEY, PT, witness, NULL);
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, NULL);
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
     voleith_gf8_circuit_eval(c, witness, PT, vals);
@@ -649,7 +629,7 @@ test_aes128_split_circuit_equivalence(void)
 
 /* ================================================================
  * Test 14: AES-128 split witness builders produce byte-identical
- * inv_in and ciphertext to aes128_gf8_build_witness.
+ * inv_in and ciphertext to voleith_aes128_norm_gf8_build_witness.
  * ================================================================ */
 static void
 test_aes128_split_witness_equivalence(void)
@@ -661,26 +641,26 @@ test_aes128_split_witness_equivalence(void)
                                    0x20, 0x57, 0x6f, 0x72, 0x6c, 0x64,
                                    0x21, 0x00, 0x00, 0x00};
 
-    uint8_t w_mono[216], ct_mono[16];
-    aes128_gf8_build_witness(KEY, PT, w_mono, ct_mono);
+    uint8_t w_mono[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES], ct_mono[16];
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, w_mono, ct_mono);
 
-    uint8_t inv_ks[AES128_GF8_KS_INVIN_BYTES];
-    uint8_t inv_enc[AES128_GF8_ENC_INVIN_BYTES];
+    uint8_t inv_ks[VOLEITH_AES128_GF8_KS_INVIN_BYTES];
+    uint8_t inv_enc[VOLEITH_AES128_NORM_GF8_ENC_INVIN_BYTES];
     uint8_t rk[11][16], ct_split[16];
-    aes128_gf8_expand_key_witness(KEY, inv_ks, rk);
-    aes128_gf8_encrypt_rk_witness(rk, PT, inv_enc, ct_split);
+    voleith_aes128_gf8_expand_key_witness(KEY, inv_ks, rk);
+    voleith_aes128_norm_gf8_encrypt_rk_witness(rk, PT, inv_enc, ct_split);
 
     check("AES-128 split witness: KS inv_in matches monolithic",
-          memcmp(inv_ks, w_mono + 16, AES128_GF8_KS_INVIN_BYTES) == 0);
+          memcmp(inv_ks, w_mono + 16, VOLEITH_AES128_GF8_KS_INVIN_BYTES) == 0);
     check("AES-128 split witness: data-path inv_in matches monolithic",
-          memcmp(inv_enc, w_mono + 16 + AES128_GF8_KS_INVIN_BYTES,
-                 AES128_GF8_ENC_INVIN_BYTES) == 0);
+          memcmp(inv_enc, w_mono + 16 + VOLEITH_AES128_GF8_KS_INVIN_BYTES,
+                 VOLEITH_AES128_NORM_GF8_ENC_INVIN_BYTES) == 0);
     check("AES-128 split witness: ciphertext matches monolithic",
           memcmp(ct_split, ct_mono, 16) == 0);
 }
 
 /* ================================================================
- * Test 15: the monolithic aes128_gf8_circuit wrapper emits a circuit
+ * Test 15: the one-call voleith_aes128_norm_gf8_circuit emits a circuit
  * byte-for-byte identical to the manual expand_key + encrypt_rk
  * composition.  Circuit fingerprints agree iff the canonical wire and
  * constraint tables agree byte-for-byte (collision probability 2^-128).
@@ -690,17 +670,17 @@ test_aes128_composed_equals_monolithic(void)
 {
     /* Manual composition. */
     voleith_gf8_circuit_t *c_split = voleith_gf8_circuit_new();
-    gf8_wire_id key_s[16], pt_s[16], ct_s[16], rk_s[11][16];
+    voleith_gf8_wire_id key_s[16], pt_s[16], ct_s[16], rk_s[11][16];
     for (int i = 0; i < 16; i++)
         key_s[i] = voleith_gf8_add_witness(c_split);
     for (int i = 0; i < 16; i++)
         pt_s[i] = voleith_gf8_add_instance(c_split);
-    aes128_gf8_expand_key(c_split, key_s, rk_s);
-    aes128_gf8_encrypt_rk(c_split, rk_s, pt_s, ct_s);
+    voleith_aes128_gf8_expand_key(c_split, key_s, rk_s);
+    voleith_aes128_norm_gf8_encrypt_rk(c_split, rk_s, pt_s, ct_s);
 
     /* Monolithic wrapper. */
     voleith_gf8_circuit_t *c_mono;
-    gf8_wire_id key_m[16], pt_m[16], ct_m[16];
+    voleith_gf8_wire_id key_m[16], pt_m[16], ct_m[16];
     build_aes128_circuit(&c_mono, key_m, pt_m, ct_m);
 
     uint8_t fp_split[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES];
@@ -735,10 +715,10 @@ test_aes128_expand_key_fips197(void)
                                      0xb6, 0x63, 0x0c, 0xa6};
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16], rk[11][16];
+    voleith_gf8_wire_id key[16], rk[11][16];
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
-    aes128_gf8_expand_key(c, key, rk);
+    voleith_aes128_gf8_expand_key(c, key, rk);
 
     /* Key-schedule-only circuit: 16 key + 40 inv_in witnesses, no data path. */
     check("AES-128 expand_key: witness_count = 56",
@@ -750,7 +730,7 @@ test_aes128_expand_key_fips197(void)
     uint8_t witness[56];
     uint8_t rk_bytes[11][16];
     memcpy(witness, KEY, 16);
-    aes128_gf8_expand_key_witness(KEY, witness + 16, rk_bytes);
+    voleith_aes128_gf8_expand_key_witness(KEY, witness + 16, rk_bytes);
 
     size_t n = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n, 1);
@@ -776,7 +756,7 @@ test_aes128_expand_key_fips197(void)
 }
 
 /* ================================================================
- * Test 17: AES-128 encrypt_rk produces the FIPS 197 Appendix C.1
+ * Test 17: AES-128 norm encrypt_rk produces the FIPS 197 Appendix C.1
  * ciphertext when fed the precomputed round keys for the C.1 key.
  * ================================================================ */
 static void
@@ -794,26 +774,25 @@ test_aes128_encrypt_rk_fips197(void)
 
     /* Round keys as plain instance wires (the schedule is not re-derived). */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id rk[11][16], pt[16], ct[16];
+    voleith_gf8_wire_id rk[11][16], pt[16], ct[16];
     for (int r = 0; r < 11; r++)
         for (int b = 0; b < 16; b++)
             rk[r][b] = voleith_gf8_add_instance(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_instance(c);
-    aes128_gf8_encrypt_rk(c, rk, pt, ct);
+    voleith_aes128_norm_gf8_encrypt_rk(c, rk, pt, ct);
 
-    /* Data-path-only circuit: 160 inv_in witnesses, no key bytes. */
-    check("AES-128 encrypt_rk: witness_count = 160",
-          voleith_gf8_circuit_witness_count(c) == 160);
-    check("AES-128 encrypt_rk: assert_product_count = 320",
-          voleith_gf8_circuit_assert_product_count(c) == 320);
+    /* Data-path-only circuit: 120 witness bytes, no key bytes. */
+    check("AES-128 encrypt_rk: witness_count = 120",
+          voleith_gf8_circuit_witness_count(c) ==
+              VOLEITH_AES128_NORM_GF8_ENC_INVIN_BYTES);
 
     /* Build the round-key table and the data-path inv_in witnesses. */
     uint8_t rk_bytes[11][16];
-    uint8_t inv_ks[AES128_GF8_KS_INVIN_BYTES];
-    uint8_t inv_enc[AES128_GF8_ENC_INVIN_BYTES];
-    aes128_gf8_expand_key_witness(KEY, inv_ks, rk_bytes);
-    aes128_gf8_encrypt_rk_witness(rk_bytes, PT, inv_enc, NULL);
+    uint8_t inv_ks[VOLEITH_AES128_GF8_KS_INVIN_BYTES];
+    uint8_t inv_enc[VOLEITH_AES128_NORM_GF8_ENC_INVIN_BYTES];
+    voleith_aes128_gf8_expand_key_witness(KEY, inv_ks, rk_bytes);
+    voleith_aes128_norm_gf8_encrypt_rk_witness(rk_bytes, PT, inv_enc, NULL);
 
     /* Instance layout: rk[0..10] (176 bytes) then pt (16 bytes). */
     uint8_t instance[176 + 16];
@@ -833,49 +812,6 @@ test_aes128_encrypt_rk_fips197(void)
           memcmp(got, EXPECTED, 16) == 0);
 
     free(vals);
-    voleith_gf8_circuit_free(c);
-}
-
-/* ================================================================
- * Test 18: regression pin for the AES-128 monolithic circuit
- * fingerprint.  The split refactor is gate-for-gate identical to the
- * pre-split builder, so this 16-byte golden must stay constant across
- * the refactor and any future change to the AES-128 lowering.
- *
- * GOLDEN is captured once from a build of this commit (see the printf
- * below) and pinned here.  A failure means the AES-128 circuit shape
- * changed: if intentional, re-pin; if not, it is a regression.
- * ================================================================ */
-static const uint8_t
-    AES128_GF8_FP_GOLDEN[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES] = {
-        AES128_GF8_FP_GOLDEN_BYTES};
-
-static void
-test_aes128_fingerprint_pin(void)
-{
-    voleith_gf8_circuit_t *c;
-    gf8_wire_id key[16], pt[16], ct[16];
-    build_aes128_circuit(&c, key, pt, ct);
-
-    uint8_t fp[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES];
-    int r = voleith_gf8_circuit_fingerprint(c, fp);
-    check("AES-128 fingerprint: computed", r == 0);
-
-    printf("  AES-128 circuit fingerprint:");
-    for (int i = 0; i < VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES; i++)
-        printf(" %02x", fp[i]);
-    printf("\n");
-
-    uint8_t zero[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES] = {0};
-    if (memcmp(AES128_GF8_FP_GOLDEN, zero,
-               VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES) == 0)
-        printf("  NOTE: AES128_GF8_FP_GOLDEN_BYTES is unset; pin the bytes "
-               "printed above.\n");
-
-    check("AES-128 circuit fingerprint matches golden pin",
-          memcmp(fp, AES128_GF8_FP_GOLDEN,
-                 VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES) == 0);
-
     voleith_gf8_circuit_free(c);
 }
 
@@ -918,22 +854,22 @@ test_aes128_norm(void)
                                          0x70, 0xb4, 0xc5, 0x5a};
     static const uint8_t GOLDEN[16] = {AES128_NORM_GF8_FP_GOLDEN_BYTES};
 
-    uint8_t witness[AES128_NORM_GF8_WITNESS_BYTES], ct[16];
-    aes128_norm_gf8_build_witness(KEY, PT, witness, ct);
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES], ct[16];
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct);
     check("AES-128 norm: build_witness ciphertext matches FIPS 197 C.1",
           memcmp(ct, EXPECTED, 16) == 0);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16], pt[16], out[16];
+    voleith_gf8_wire_id key[16], pt[16], out[16];
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_instance(c);
-    aes128_norm_gf8_circuit(c, key, pt, out);
+    voleith_aes128_norm_gf8_circuit(c, key, pt, out);
     check("AES-128 norm: builder ok", voleith_gf8_circuit_ok(c));
-    check("AES-128 norm: witness size 176 (vs frozen 216)",
+    check("AES-128 norm: witness size 176",
           voleith_gf8_circuit_witness_count(c) ==
-              AES128_NORM_GF8_WITNESS_BYTES);
+              VOLEITH_AES128_NORM_GF8_WITNESS_BYTES);
     check("AES-128 norm: zero mul gates (all data-path S-boxes free)",
           voleith_gf8_circuit_mul_count(c) == 0);
     check("AES-128 norm: qs_degree == 2",
@@ -971,22 +907,22 @@ test_aes256_norm(void)
                                          0x4b, 0x49, 0x60, 0x89};
     static const uint8_t GOLDEN[16] = {AES256_NORM_GF8_FP_GOLDEN_BYTES};
 
-    uint8_t witness[AES256_NORM_GF8_WITNESS_BYTES], ct[16];
-    aes256_norm_gf8_build_witness(KEY, PT, witness, ct);
+    uint8_t witness[VOLEITH_AES256_NORM_GF8_WITNESS_BYTES], ct[16];
+    voleith_aes256_norm_gf8_build_witness(KEY, PT, witness, ct);
     check("AES-256 norm: build_witness ciphertext matches FIPS 197 C.3",
           memcmp(ct, EXPECTED, 16) == 0);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[32], pt[16], out[16];
+    voleith_gf8_wire_id key[32], pt[16], out[16];
     for (int i = 0; i < 32; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_instance(c);
-    aes256_norm_gf8_circuit(c, key, pt, out);
+    voleith_aes256_norm_gf8_circuit(c, key, pt, out);
     check("AES-256 norm: builder ok", voleith_gf8_circuit_ok(c));
-    check("AES-256 norm: witness size 252 (vs frozen 308)",
+    check("AES-256 norm: witness size 252",
           voleith_gf8_circuit_witness_count(c) ==
-              AES256_NORM_GF8_WITNESS_BYTES);
+              VOLEITH_AES256_NORM_GF8_WITNESS_BYTES);
     check("AES-256 norm: zero mul gates",
           voleith_gf8_circuit_mul_count(c) == 0);
 
@@ -1032,7 +968,6 @@ main(void)
     test_aes128_composed_equals_monolithic();
     test_aes128_expand_key_fips197();
     test_aes128_encrypt_rk_fips197();
-    test_aes128_fingerprint_pin();
     test_aes128_norm();
     test_aes256_norm();
 

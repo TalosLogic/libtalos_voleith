@@ -23,11 +23,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC (via bench_util.h) */
 #define _POSIX_C_SOURCE 199309L
-
-#include "aes_d7_gf8_circuit.h"
-#include "aes_norm_gf8_circuit.h" /* witness-size comparison constants */
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,8 +51,8 @@ run_d7(const char *label, int key_bits, const voleith_params_t *params,
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     size_t key_bytes = (key_bits == 256) ? 32u : 16u;
-    gf8_wire_id key_wires[32], pt_wires[16], ct_computed[16];
-    uint8_t witness[AES256_D7_GF8_WITNESS_BYTES];
+    voleith_gf8_wire_id key_wires[32], pt_wires[16], ct_computed[16];
+    uint8_t witness[VOLEITH_AES256_D7_GF8_WITNESS_BYTES];
     uint8_t ct_ref[16], instance[32];
     double prove_ms[BENCH_PROVE_ITERS], verify_ms[BENCH_VERIFY_ITERS];
     voleith_proof_t kept = {0};
@@ -70,14 +66,14 @@ run_d7(const char *label, int key_bits, const voleith_params_t *params,
         pt_wires[i] = voleith_gf8_add_instance(c);
 
     if (key_bits == 256) {
-        aes256_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
-        aes256_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
+        voleith_aes256_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+        voleith_aes256_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
     } else {
-        aes128_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
-        aes128_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
+        voleith_aes128_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+        voleith_aes128_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
     }
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, ct_computed[i], ct_inst);
     }
     if (!voleith_gf8_circuit_ok(c)) {
@@ -102,20 +98,26 @@ run_d7(const char *label, int key_bits, const voleith_params_t *params,
 
     for (int w = 0; w < BENCH_WARMUP; w++) {
         voleith_proof_t p = {0};
-        if (voleith_gf8_prove(&p, params, c, witness, instance, label,
-                              strlen(label)) != 0) {
+        if (voleith_gf8_prove(&p, params, c, witness,
+                              voleith_gf8_circuit_witness_byte_len(c), instance,
+                              voleith_gf8_circuit_instance_byte_len(c), label,
+                              strlen(label), NULL, NULL) != 0) {
             fprintf(stderr, "%s: prove failed (warmup)\n", label);
             voleith_gf8_circuit_free(c);
             return 1;
         }
-        voleith_gf8_verify(&p, params, c, instance, label, strlen(label));
+        voleith_gf8_verify(&p, params, c, instance,
+                           voleith_gf8_circuit_instance_byte_len(c), label,
+                           strlen(label), NULL);
         voleith_proof_free(&p);
     }
     for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
         voleith_proof_t p = {0};
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_prove(&p, params, c, witness, instance, label,
-                                   strlen(label));
+        int rc = voleith_gf8_prove(
+            &p, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+            instance, voleith_gf8_circuit_instance_byte_len(c), label,
+            strlen(label), NULL, NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0) {
             fprintf(stderr, "%s: prove failed\n", label);
@@ -132,8 +134,9 @@ run_d7(const char *label, int key_bits, const voleith_params_t *params,
     (void)ilen;
     for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_verify(&kept, params, c, instance, label,
-                                    strlen(label));
+        int rc = voleith_gf8_verify(&kept, params, c, instance,
+                                    voleith_gf8_circuit_instance_byte_len(c),
+                                    label, strlen(label), NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0)
             verify_ok = 0;
@@ -164,9 +167,9 @@ main(void)
     printf("default; legacy / norm remain selectable and unchanged.\n\n");
 
     rc |= run_d7("aes128-d7 (em_128f_v3)", 128, &voleith_params_em_128f_v3,
-                 AES128_NORM_GF8_WITNESS_BYTES);
+                 VOLEITH_AES128_NORM_GF8_WITNESS_BYTES);
     rc |= run_d7("aes256-d7 (em_256f_v3)", 256, &voleith_params_em_256f_v3,
-                 AES256_NORM_GF8_WITNESS_BYTES);
+                 VOLEITH_AES256_NORM_GF8_WITNESS_BYTES);
 
     return (rc == 0) ? 0 : 1;
 }

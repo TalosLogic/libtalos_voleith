@@ -31,7 +31,10 @@ extern const dudect_target_t target_voleith_gf256_mul;
 extern const dudect_target_t target_voleith_byte_combine_128;
 extern const dudect_target_t target_voleith_byte_combine_192;
 extern const dudect_target_t target_voleith_byte_combine_256;
-extern const dudect_target_t target_voleith_grostl256_gf8_build_witness_msg;
+extern const dudect_target_t
+    target_voleith_grostl256_norm_gf8_build_witness_msg;
+extern const dudect_target_t target_voleith_aes128_norm_gf8_build_witness;
+extern const dudect_target_t target_voleith_aes128_d7_gf8_build_witness;
 extern const dudect_target_t target_voleith_ec_matrix_invert_ct;
 extern const dudect_target_t target_voleith_confrlnc_permute;
 extern const dudect_target_t target_voleith_confrlnc_permute_inverse;
@@ -47,6 +50,17 @@ extern const dudect_target_t target_voleith_crt_label;
 extern const dudect_target_t target_voleith_crt_residues;
 extern const dudect_target_t target_voleith_crt_combine;
 extern const dudect_target_t target_voleith_crt_lift_row;
+extern const dudect_target_t target_voleith_prover_transpose_bit;
+extern const dudect_target_t target_voleith_prover_transpose_gf8;
+extern const dudect_target_t target_voleith_prover_transpose_gf16;
+extern const dudect_target_t target_voleith_prover_mul_alpha_bit;
+extern const dudect_target_t target_voleith_prover_mul_alpha_gf8;
+extern const dudect_target_t target_voleith_prover_mul_alpha_gf16;
+extern const dudect_target_t target_voleith_prover_syndrome_factors_bit;
+extern const dudect_target_t target_voleith_circuit_eval_wires;
+extern const dudect_target_t target_voleith_circuit_eval_lt;
+extern const dudect_target_t target_voleith_gf8_circuit_eval_lt;
+extern const dudect_target_t target_voleith_gf16_circuit_eval_lt;
 
 static const dudect_target_t *const target_registry[] = {
     &target_sentinel_leak,
@@ -57,7 +71,9 @@ static const dudect_target_t *const target_registry[] = {
     &target_voleith_byte_combine_128,
     &target_voleith_byte_combine_192,
     &target_voleith_byte_combine_256,
-    &target_voleith_grostl256_gf8_build_witness_msg,
+    &target_voleith_grostl256_norm_gf8_build_witness_msg,
+    &target_voleith_aes128_norm_gf8_build_witness,
+    &target_voleith_aes128_d7_gf8_build_witness,
     &target_voleith_ec_matrix_invert_ct,
     &target_voleith_confrlnc_permute,
     &target_voleith_confrlnc_permute_inverse,
@@ -73,6 +89,17 @@ static const dudect_target_t *const target_registry[] = {
     &target_voleith_crt_residues,
     &target_voleith_crt_combine,
     &target_voleith_crt_lift_row,
+    &target_voleith_prover_transpose_bit,
+    &target_voleith_prover_transpose_gf8,
+    &target_voleith_prover_transpose_gf16,
+    &target_voleith_prover_mul_alpha_bit,
+    &target_voleith_prover_mul_alpha_gf8,
+    &target_voleith_prover_mul_alpha_gf16,
+    &target_voleith_prover_syndrome_factors_bit,
+    &target_voleith_circuit_eval_wires,
+    &target_voleith_circuit_eval_lt,
+    &target_voleith_gf8_circuit_eval_lt,
+    &target_voleith_gf16_circuit_eval_lt,
     NULL,
 };
 

@@ -5,9 +5,8 @@
  * merkle_bit_vt_circuit.c - generic vt-driven base-GF(2) Merkle path.
  *
  * See merkle_bit_vt_circuit.h for the surface and the direction
- * convention.  The inode chain and the direction mux are the width-
- * generic lift of merkle_circuit.c's fixed-128-bit walk, parameterised
- * by h->node_bytes.
+ * convention.  The inode chain and the direction mux are width-generic,
+ * parameterised by h->node_bytes.
  */
 
 #include "merkle_bit_vt_circuit.h"
@@ -24,17 +23,18 @@
  */
 static void
 walk_inodes_public_dir(voleith_circuit_t *c, const voleith_node_hash_bit_vt *h,
-                       wire_id *current, const wire_id *path_nodes,
+                       voleith_wire_id *current,
+                       const voleith_wire_id *path_nodes,
                        const uint8_t *path_dirs, size_t depth)
 {
     size_t nbits = h->node_bytes * 8u;
     size_t level, i;
 
     for (level = 0; level < depth; level++) {
-        const wire_id *sibling = path_nodes + level * nbits;
-        const wire_id *left = path_dirs[level] ? sibling : current;
-        const wire_id *right = path_dirs[level] ? current : sibling;
-        wire_id next[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+        const voleith_wire_id *sibling = path_nodes + level * nbits;
+        const voleith_wire_id *left = path_dirs[level] ? sibling : current;
+        const voleith_wire_id *right = path_dirs[level] ? current : sibling;
+        voleith_wire_id next[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
 
         h->inode_circuit(c, left, right, next);
         for (i = 0; i < nbits; i++)
@@ -55,22 +55,24 @@ walk_inodes_public_dir(voleith_circuit_t *c, const voleith_node_hash_bit_vt *h,
  */
 static void
 walk_inodes_secret_dir(voleith_circuit_t *c, const voleith_node_hash_bit_vt *h,
-                       wire_id *current, const wire_id *path_nodes,
-                       const wire_id *path_dirs, size_t depth)
+                       voleith_wire_id *current,
+                       const voleith_wire_id *path_nodes,
+                       const voleith_wire_id *path_dirs, size_t depth)
 {
     size_t nbits = h->node_bytes * 8u;
     size_t level, i;
 
     for (level = 0; level < depth; level++) {
-        const wire_id *sibling = path_nodes + level * nbits;
-        wire_id dir = path_dirs[level];
-        wire_id left[NODE_HASH_BIT_VT_MAX_NODE_BITS];
-        wire_id right[NODE_HASH_BIT_VT_MAX_NODE_BITS];
-        wire_id next[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+        const voleith_wire_id *sibling = path_nodes + level * nbits;
+        voleith_wire_id dir = path_dirs[level];
+        voleith_wire_id left[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
+        voleith_wire_id right[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
+        voleith_wire_id next[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
 
         for (i = 0; i < nbits; i++) {
-            wire_id diff = voleith_circuit_add_xor(c, current[i], sibling[i]);
-            wire_id sel_diff = voleith_circuit_add_and(c, dir, diff);
+            voleith_wire_id diff =
+                voleith_circuit_add_xor(c, current[i], sibling[i]);
+            voleith_wire_id sel_diff = voleith_circuit_add_and(c, dir, diff);
             left[i] = voleith_circuit_add_xor(c, current[i], sel_diff);
             right[i] = voleith_circuit_add_xor(c, sibling[i], sel_diff);
         }
@@ -93,7 +95,7 @@ resolve_leaf(const voleith_node_hash_bit_vt *inode_h,
              const voleith_node_hash_bit_vt *leaf_h)
 {
     if (inode_h == NULL ||
-        inode_h->node_bytes > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+        inode_h->node_bytes > VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES)
         return NULL;
     if (leaf_h == NULL)
         return inode_h;
@@ -104,18 +106,16 @@ resolve_leaf(const voleith_node_hash_bit_vt *inode_h,
 }
 
 int
-merkle_bit_vt_path_from_leaf_node(voleith_circuit_t *c,
-                                  const voleith_node_hash_bit_vt *inode_h,
-                                  const wire_id *leaf_node,
-                                  const wire_id *path_nodes,
-                                  const uint8_t *path_dirs, size_t depth,
-                                  wire_id *root)
+voleith_merkle_bit_vt_path_from_leaf_node(
+    voleith_circuit_t *c, const voleith_node_hash_bit_vt *inode_h,
+    const voleith_wire_id *leaf_node, const voleith_wire_id *path_nodes,
+    const uint8_t *path_dirs, size_t depth, voleith_wire_id *root)
 {
     size_t nbits, i;
-    wire_id current[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id current[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
 
     if (inode_h == NULL ||
-        inode_h->node_bytes > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+        inode_h->node_bytes > VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES)
         return -1;
     nbits = inode_h->node_bytes * 8u;
 
@@ -130,16 +130,16 @@ merkle_bit_vt_path_from_leaf_node(voleith_circuit_t *c,
 }
 
 int
-merkle_bit_vt_path_from_leaf_node_secret_dir(
+voleith_merkle_bit_vt_path_from_leaf_node_secret_dir(
     voleith_circuit_t *c, const voleith_node_hash_bit_vt *inode_h,
-    const wire_id *leaf_node, const wire_id *path_nodes,
-    const wire_id *path_dirs, size_t depth, wire_id *root)
+    const voleith_wire_id *leaf_node, const voleith_wire_id *path_nodes,
+    const voleith_wire_id *path_dirs, size_t depth, voleith_wire_id *root)
 {
     size_t nbits, i;
-    wire_id current[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id current[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
 
     if (inode_h == NULL ||
-        inode_h->node_bytes > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+        inode_h->node_bytes > VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES)
         return -1;
     nbits = inode_h->node_bytes * 8u;
 
@@ -154,16 +154,15 @@ merkle_bit_vt_path_from_leaf_node_secret_dir(
 }
 
 int
-merkle_bit_vt_path_circuit(voleith_circuit_t *c,
-                           const voleith_node_hash_bit_vt *inode_h,
-                           const voleith_node_hash_bit_vt *leaf_h,
-                           const wire_id *leaf_data, size_t leaf_data_bits,
-                           const wire_id *path_nodes, const uint8_t *path_dirs,
-                           size_t depth, wire_id *root)
+voleith_merkle_bit_vt_path_circuit(
+    voleith_circuit_t *c, const voleith_node_hash_bit_vt *inode_h,
+    const voleith_node_hash_bit_vt *leaf_h, const voleith_wire_id *leaf_data,
+    size_t leaf_data_bits, const voleith_wire_id *path_nodes,
+    const uint8_t *path_dirs, size_t depth, voleith_wire_id *root)
 {
     const voleith_node_hash_bit_vt *lh = resolve_leaf(inode_h, leaf_h);
     size_t nbits, i;
-    wire_id current[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id current[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
 
     if (lh == NULL)
         return -1;
@@ -179,15 +178,15 @@ merkle_bit_vt_path_circuit(voleith_circuit_t *c,
 }
 
 int
-merkle_bit_vt_path_circuit_secret_dir(
+voleith_merkle_bit_vt_path_circuit_secret_dir(
     voleith_circuit_t *c, const voleith_node_hash_bit_vt *inode_h,
-    const voleith_node_hash_bit_vt *leaf_h, const wire_id *leaf_data,
-    size_t leaf_data_bits, const wire_id *path_nodes, const wire_id *path_dirs,
-    size_t depth, wire_id *root)
+    const voleith_node_hash_bit_vt *leaf_h, const voleith_wire_id *leaf_data,
+    size_t leaf_data_bits, const voleith_wire_id *path_nodes,
+    const voleith_wire_id *path_dirs, size_t depth, voleith_wire_id *root)
 {
     const voleith_node_hash_bit_vt *lh = resolve_leaf(inode_h, leaf_h);
     size_t nbits, i;
-    wire_id current[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id current[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
 
     if (lh == NULL)
         return -1;

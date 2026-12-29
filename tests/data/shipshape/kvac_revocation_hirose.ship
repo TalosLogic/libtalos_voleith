@@ -15,10 +15,11 @@
 # root and is rejected.  See example_shipshape_kvac for the full arc and
 # example_shipshape_anon_membership for the membership building block.
 #
-# Indexed leaf layout (hirose_fixed_32): each IMT leaf record is
+# Indexed leaf layout (hirose_fixed_32_norm): each IMT leaf record is
 #   value(12) || next_value(12) || next_index(8) = 32 bytes,
-# exactly the fixed 32-byte single-block hirose leaf.  That FREEZES the field
-# widths: value/next_value are 12 bytes and next_index is 8 bytes here, NOT 32.
+# which fills the 32-byte single-block hirose leaf.  The record must fit that
+# block (2 * value width + index width <= 32), which bounds the field widths:
+# value/next_value are 12 bytes and next_index is 8 bytes here, NOT 32.
 # Comparisons are little-endian (byte 0 = LSB) per the assert_lt convention, so
 # the target must be strictly between the empty set bounds (not all 0x00, not
 # all 0xFF).
@@ -29,14 +30,14 @@
 # the path internally (like ring_sig/v1): there is no ASSERT_EQUAL block.
 #
 # Tree shape: depth 8 (256-record IMT).  Node width is fixed at 32 bytes by
-# hirose_fixed_32, so depth scales by changing only %sib (byte[D * 32]) and
+# hirose_fixed_32_norm, so depth scales by changing only %sib (byte[D * 32]) and
 # %dirs (byte[D]); the value/index widths and %root stay fixed.  ext
 # (declaration order) =
 #   target(12) | low(12) | hi(12) | nidx(8) | sib(8 * 32 = 256) | dirs(8)
 #   = 308 bytes;  instance = root(32).
-.shipshape 1
+.shipshape 2
 field GF(2^8) irreducible 0x11B
-stdlib crypto-v2
+stdlib crypto-v1
 
 WITNESS  -> %target : byte[12]
 WITNESS  -> %low    : byte[12]
@@ -46,4 +47,4 @@ WITNESS  -> %sib    : byte[256]
 WITNESS  -> %dirs   : byte[8]
 INSTANCE -> %root   : byte[32]
 
-stdlib/crypto/indexed_merkle/nonmember_secret[hirose_fixed_32](%target, %low, %hi, %nidx, %sib, %dirs, %root)
+stdlib/crypto/indexed_merkle/nonmember_secret[hirose_fixed_32_norm](%target, %low, %hi, %nidx, %sib, %dirs, %root)

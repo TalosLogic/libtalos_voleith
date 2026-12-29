@@ -41,7 +41,7 @@ check(const char *name, int cond)
 
 /* Return bit w from a wire_vals (or similar bit-packed) array. */
 static uint8_t
-bit_at(const uint8_t *arr, wire_id w)
+bit_at(const uint8_t *arr, voleith_wire_id w)
 {
     return (arr[w / 8] >> (w % 8)) & 1;
 }
@@ -72,7 +72,7 @@ static void
 test_round_trip(void)
 {
     voleith_bristol_input_role_t roles[2];
-    voleith_bristol_config_t cfg;
+    voleith_bristol_config_t cfg = {0}; /* max_wires 0: the default */
     voleith_bristol_parsed_t p;
     uint8_t witness[1], instance[1], wire_vals[8];
     int r;
@@ -131,8 +131,8 @@ test_round_trip(void)
  * 1-bit output.  a is bit 0 of witness, b is bit 1.
  */
 static uint8_t
-eval_2w1o(const voleith_circuit_t *c, const wire_id *out_wires, uint8_t a,
-          uint8_t b)
+eval_2w1o(const voleith_circuit_t *c, const voleith_wire_id *out_wires,
+          uint8_t a, uint8_t b)
 {
     uint8_t witness[1], wire_vals[8];
 
@@ -148,7 +148,8 @@ eval_2w1o(const voleith_circuit_t *c, const wire_id *out_wires, uint8_t a,
  * 1-bit output.
  */
 static uint8_t
-eval_1w1o(const voleith_circuit_t *c, const wire_id *out_wires, uint8_t a)
+eval_1w1o(const voleith_circuit_t *c, const voleith_wire_id *out_wires,
+          uint8_t a)
 {
     uint8_t witness[1], wire_vals[8];
 
@@ -161,7 +162,7 @@ eval_1w1o(const voleith_circuit_t *c, const wire_id *out_wires, uint8_t a)
 
 /* Evaluate a circuit with no inputs (constant output). */
 static uint8_t
-eval_0io(const voleith_circuit_t *c, const wire_id *out_wires)
+eval_0io(const voleith_circuit_t *c, const voleith_wire_id *out_wires)
 {
     uint8_t wire_vals[8];
 
@@ -209,8 +210,8 @@ test_gate_sweep(void)
                                   "1 1 1 0 EQ\n";
 
     voleith_bristol_input_role_t role_w = VOLEITH_BRISTOL_WITNESS;
-    voleith_bristol_config_t cfg_1v = {&role_w, 1};
-    voleith_bristol_config_t cfg_0v = {NULL, 0};
+    voleith_bristol_config_t cfg_1v = {&role_w, 1, 0};
+    voleith_bristol_config_t cfg_0v = {NULL, 0, 0};
     voleith_bristol_parsed_t p;
     int r;
 
@@ -275,8 +276,8 @@ static void
 test_error_codes(void)
 {
     voleith_bristol_input_role_t role_w = VOLEITH_BRISTOL_WITNESS;
-    voleith_bristol_config_t cfg_1v = {&role_w, 1};
-    voleith_bristol_config_t cfg_0v = {NULL, 0};
+    voleith_bristol_config_t cfg_1v = {&role_w, 1, 0};
+    voleith_bristol_config_t cfg_0v = {NULL, 0, 0};
     voleith_bristol_parsed_t p;
     int r;
 
@@ -315,11 +316,19 @@ test_error_codes(void)
     /*
      * ERR_WIRE_ORDER: in0 (2) has not been defined yet when gate runs.
      * Gate: "2 1 2 0 1 XOR" -> n_in=2 n_out=1 in0=2 in1=0 out=1.
-     * Wire 2 is never written by any earlier gate or input declaration.
+     * Wire 2 is written by the gate after it, so the counts of the header
+     * agree (3 wires = 1 input bit + 2 gates) and the order is the only
+     * defect.  With one gate line the file also left wire 2 undefined, which
+     * the parser now refuses from the header, as ERR_WIRE_COUNT, before it
+     * reads a gate.
      */
+    r = voleith_bristol_parse_buffer(
+        &p, "2 3\n1 1\n1 2\n\n2 1 2 0 1 XOR\n1 1 0 2 INV\n", 0, &cfg_1v);
+    check("err: ERR_WIRE_ORDER", r == VOLEITH_BRISTOL_ERR_WIRE_ORDER);
     r = voleith_bristol_parse_buffer(&p, "1 3\n1 1\n1 2\n\n2 1 2 0 1 XOR\n", 0,
                                      &cfg_1v);
-    check("err: ERR_WIRE_ORDER", r == VOLEITH_BRISTOL_ERR_WIRE_ORDER);
+    check("err: ERR_WIRE_COUNT before a gate is read",
+          r == VOLEITH_BRISTOL_ERR_WIRE_COUNT);
 
     /* ERR_WIRE_REDEF: two gates both write to wire 1 */
     r = voleith_bristol_parse_buffer(
@@ -356,7 +365,7 @@ static void
 test_aes128_file(void)
 {
     voleith_bristol_input_role_t roles[2];
-    voleith_bristol_config_t cfg;
+    voleith_bristol_config_t cfg = {0}; /* max_wires 0: the default */
     voleith_bristol_parsed_t p;
     uint8_t *wire_vals;
     uint8_t instance[32]; /* key[16] || plaintext[16] */
@@ -464,7 +473,7 @@ static void
 test_aes256_file(void)
 {
     voleith_bristol_input_role_t roles[2];
-    voleith_bristol_config_t cfg;
+    voleith_bristol_config_t cfg = {0}; /* max_wires 0: the default */
     voleith_bristol_parsed_t p;
     uint8_t *wire_vals;
     uint8_t instance[48]; /* key[32] reversed || plaintext[16] reversed */
@@ -549,12 +558,12 @@ static void
 test_prove_verify(void)
 {
     voleith_bristol_input_role_t roles[2];
-    voleith_bristol_config_t cfg;
+    voleith_bristol_config_t cfg = {0}; /* max_wires 0: the default */
     voleith_bristol_parsed_t p;
     voleith_proof_t proof;
     uint8_t witness[16];
     uint8_t instance[16];
-    wire_id cw;
+    voleith_wire_id cw;
     int bit, r, i;
 
     roles[0] = VOLEITH_BRISTOL_WITNESS;  /* key */
@@ -588,18 +597,18 @@ test_prove_verify(void)
         instance[i] = AES128_PT[15 - i];
 
     memset(&proof, 0, sizeof(proof));
-    r = voleith_prove_v2(&proof, &voleith_params_em_128f, p.circuit, witness,
-                         voleith_circuit_witness_byte_len(p.circuit), instance,
-                         voleith_circuit_instance_byte_len(p.circuit),
-                         PROVE_VERIFY_FS_SEED,
-                         sizeof(PROVE_VERIFY_FS_SEED) - 1);
+    r = voleith_prove(&proof, &voleith_params_em_128f, p.circuit, witness,
+                      voleith_circuit_witness_byte_len(p.circuit), instance,
+                      voleith_circuit_instance_byte_len(p.circuit),
+                      PROVE_VERIFY_FS_SEED, sizeof(PROVE_VERIFY_FS_SEED) - 1,
+                      NULL, NULL);
     check("prove_verify: prove ok", r == 0);
 
     if (r == 0) {
-        r = voleith_verify_v2(
-            &proof, &voleith_params_em_128f, p.circuit, instance,
-            voleith_circuit_instance_byte_len(p.circuit), PROVE_VERIFY_FS_SEED,
-            sizeof(PROVE_VERIFY_FS_SEED) - 1);
+        r = voleith_verify(&proof, &voleith_params_em_128f, p.circuit, instance,
+                           voleith_circuit_instance_byte_len(p.circuit),
+                           PROVE_VERIFY_FS_SEED,
+                           sizeof(PROVE_VERIFY_FS_SEED) - 1, NULL);
         check("prove_verify: verify ok", r == 0);
     }
 
@@ -622,7 +631,7 @@ test_prove_verify(void)
  * ================================================================ */
 
 static uint64_t
-output_to_u64(const uint8_t *wire_vals, const wire_id *out_wires)
+output_to_u64(const uint8_t *wire_vals, const voleith_wire_id *out_wires)
 {
     uint64_t v = 0;
     int i;
@@ -635,7 +644,7 @@ static void
 test_neg64_file(void)
 {
     voleith_bristol_input_role_t role = VOLEITH_BRISTOL_WITNESS;
-    voleith_bristol_config_t cfg = {&role, 1};
+    voleith_bristol_config_t cfg = {&role, 1, 0};
     voleith_bristol_parsed_t p;
     uint8_t witness[8];
     uint8_t *wire_vals;
@@ -716,7 +725,7 @@ static void
 test_mult2_64_file(void)
 {
     voleith_bristol_input_role_t roles[2];
-    voleith_bristol_config_t cfg;
+    voleith_bristol_config_t cfg = {0}; /* max_wires 0: the default */
     voleith_bristol_parsed_t p;
     uint8_t witness[16];
     uint8_t *wire_vals;

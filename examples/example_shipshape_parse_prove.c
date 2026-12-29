@@ -2,8 +2,7 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * example_shipshape_parse_prove.c - end-to-end Shipshape pipeline (W7.2 of
- * the implementation plan).
+ * example_shipshape_parse_prove.c - end-to-end Shipshape pipeline.
  *
  * Loads a `.ship` file, parses it to a GF(2^8) circuit, generates the full
  * witness from the external input, then proves and verifies with the
@@ -16,12 +15,8 @@
  *   ./example_shipshape_parse_prove [path/to/file.ship]
  */
 
-#include "aes.h"
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "shipshape.h"
-#include "shipshape_witness.h"
-#include "util.h"
+#include "voleith_gf8.h"
+#include "voleith_parsers.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -46,9 +41,9 @@ main(int argc, char **argv)
                            "/aes128_key_knowledge.ship";
     const voleith_params_t *params = &voleith_params_em_128f;
     voleith_shipshape_parsed_t p;
-    voleith_aes_ctx_t aes;
     voleith_proof_t proof;
     uint8_t ct[16];
+    uint8_t ref[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
     uint8_t instance[32]; /* pt || ct, in declaration order */
     uint8_t fs_seed[16];
     uint8_t *witness = NULL;
@@ -89,13 +84,13 @@ main(int argc, char **argv)
         goto out;
     }
 
-    /* 2. Compute the public ciphertext ct = AES-128_K(pt). */
-    if (voleith_aes_key_expand(&aes, KEY, 128) != 0) {
-        fprintf(stderr, "AES key expansion failed\n");
-        goto out;
-    }
-    voleith_aes_encrypt(&aes, ct, PT);
-    voleith_aes_ctx_clear(&aes);
+    /*
+     * 2. Compute the public ciphertext ct = AES-128_K(pt).  The witness
+     * builder of the same circuit returns it; the witness it also writes
+     * holds the key and is not needed here, so it is wiped.
+     */
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, ref, ct);
+    voleith_secure_zero(ref, sizeof(ref));
     memcpy(instance, PT, 16);
     memcpy(instance + 16, ct, 16);
 
@@ -111,8 +106,8 @@ main(int argc, char **argv)
 
     /* 4. Prove. */
     memset(fs_seed, 0x5A, sizeof(fs_seed));
-    r = voleith_gf8_prove_v2(&proof, params, p.circuit, witness, witness_len,
-                             instance, 32, fs_seed, sizeof(fs_seed));
+    r = voleith_gf8_prove(&proof, params, p.circuit, witness, witness_len,
+                          instance, 32, fs_seed, sizeof(fs_seed), NULL, NULL);
     if (r != 0) {
         fprintf(stderr, "prove failed (%d)\n", r);
         goto out_witness;
@@ -120,8 +115,8 @@ main(int argc, char **argv)
     printf("Proof:             %zu bytes\n\n", proof.len);
 
     /* 5. Verify. */
-    r = voleith_gf8_verify_v2(&proof, params, p.circuit, instance, 32, fs_seed,
-                              sizeof(fs_seed));
+    r = voleith_gf8_verify(&proof, params, p.circuit, instance, 32, fs_seed,
+                           sizeof(fs_seed), NULL);
     printf("Verification: %s\n", r == 0 ? "PASS" : "FAIL");
     rc = (r == 0) ? 0 : 1;
 

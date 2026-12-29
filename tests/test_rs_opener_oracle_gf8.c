@@ -215,17 +215,16 @@ run_level(const char *label, voleith_rs_opener_argus_set_t vset,
         voleith_threading_opts_t pool_opts = {8u, NULL};
 
         check("honest sign ok",
-              voleith_rs_sign_ex(&sig, &cfg, params, sks, NULL, &path, &pub,
-                                 msg, msg_len, &pool_opts) == 0);
+              voleith_rs_sign(&sig, &cfg, params, sks, NULL, &path, &pub, msg,
+                              msg_len, &pool_opts, NULL) == 0);
         check("honest verify accepts",
-              voleith_rs_verify_ex(&sig, &cfg, params, &pub, msg, msg_len,
-                                   &pool_opts) == 0);
+              voleith_rs_verify(&sig, &cfg, params, &pub, msg, msg_len,
+                                &pool_opts) == 0);
         if (sig.data == NULL)
             goto done;
 
-        /* Serialize to VRSC v2: proof + opener section. */
-        if (voleith_rs_sig_pack_init(&packer, &cfg, params,
-                                     VOLEITH_RS_SIG_FORMAT_AUTO) != 0 ||
+        /* Serialize to VRSC: proof + opener section. */
+        if (voleith_rs_sig_pack_init(&packer, &cfg, params) != 0 ||
             voleith_rs_sig_pack_proof(packer, &sig) != 0 ||
             voleith_rs_sig_pack_opener(packer, &pub) != 0) {
             check("v2 pack (proof+opener)", 0);
@@ -310,12 +309,14 @@ int
 main(void)
 {
     printf("test_rs_opener_oracle_gf8 (OP.ORACLE syndrome-backed e2e)\n");
+    /* v3 sets: the opener circuit is above the baseline degree, which a v2
+     * set does not prove (test_v2_degree_limit). */
     run_level("lambda128", VOLEITH_RS_OPENER_ARGUS_SET_128_5,
-              SYNDROME_SET_128_5, &voleith_node_hash_aes_dm,
-              &voleith_params_em_128f, 16);
+              SYNDROME_SET_128_5, &voleith_node_hash_aes_dm_d7,
+              &voleith_params_em_128f_v3, 16);
     run_level("lambda256", VOLEITH_RS_OPENER_ARGUS_SET_256_5,
-              SYNDROME_SET_256_5, &voleith_node_hash_grostl256,
-              &voleith_params_em_256f, 32);
+              SYNDROME_SET_256_5, &voleith_node_hash_hirose_d7,
+              &voleith_params_em_256f_v3, 32);
     printf("\n%d/%d passed\n", pass_count, test_count);
     return (pass_count == test_count) ? 0 : 1;
 }

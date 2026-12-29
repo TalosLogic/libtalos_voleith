@@ -12,7 +12,9 @@
 #include "../circuits/node_hash_bit_vt.h"
 #include "../circuits/rs_bit_circuit.h"
 #include "../circuits/rs_opener_dem_shake_bit.h"
+#include "../core/ct_mask.h"
 #include "../core/hash.h"
+#include "../core/stack_scrub.h"
 #include "../core/util.h"
 #include "rs_opener_shake.h"
 
@@ -20,7 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAXW NODE_HASH_BIT_VT_MAX_NODE_BYTES
+#define MAXW VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES
 
 /* ================================================================
  * Module bitmap + validation.
@@ -122,9 +124,13 @@ voleith_rs_bit_config_validate(const voleith_rs_bit_config_t *cfg)
     if (cfg->depth_e > 0) {
         if (m->sk_bytes != 0)
             return -1;
-    } else if (m->sk_bytes == 0) {
+    } else if (m->sk_bytes == 0 ||
+               m->sk_bytes > VOLEITH_RS_MEMBERSHIP_BIT_SK_MAX_BYTES) {
         return -1;
     }
+    /* The builders multiply each width by eight. */
+    if (cfg->scope_bytes > VOLEITH_RS_BIT_FIELD_MAX_BYTES)
+        return -1;
     if (m->owf_hash != NULL) {
         if (m->owf_hash->node_bytes != m->tree_hash->node_bytes)
             return -1;
@@ -142,10 +148,12 @@ voleith_rs_bit_config_validate(const voleith_rs_bit_config_t *cfg)
                 return -1;
             if (s->fields[i].pred > VOLEITH_RS_BIT_ATTR_PRED_RANGE)
                 return -1;
+            /* Tested before the addition, so that the sum cannot wrap. */
+            if (s->fields[i].width_bytes >
+                VOLEITH_RS_BIT_ATTR_TOTAL_MAX_BYTES - tot)
+                return -1;
             tot += s->fields[i].width_bytes;
         }
-        if (tot > VOLEITH_RS_BIT_ATTR_TOTAL_MAX_BYTES)
-            return -1;
     }
 
     if (cfg->depth_s > 0) {
@@ -158,6 +166,11 @@ voleith_rs_bit_config_validate(const voleith_rs_bit_config_t *cfg)
     if (cfg->enable_commitment) {
         if (cfg->commit_id_bytes == 0 || cfg->commit_rand_bytes == 0)
             return -1;
+        /* The sum is an allocation size and a copy length, and the
+         * builders multiply it by eight. */
+        if (cfg->commit_id_bytes > VOLEITH_RS_BIT_FIELD_MAX_BYTES ||
+            cfg->commit_rand_bytes > VOLEITH_RS_BIT_FIELD_MAX_BYTES)
+            return -1;
     }
 
     if (cfg->depth_e > 0) {
@@ -169,6 +182,10 @@ voleith_rs_bit_config_validate(const voleith_rs_bit_config_t *cfg)
         /* The epoch root heads the ring-leaf preimage, so it must be the
          * membership tree node width. */
         if (eh->node_bytes != m->tree_hash->node_bytes)
+            return -1;
+        /* Strength: the epoch tree must not be the weakest link, as in the
+         * GF(2^8) validator.  This stack has no preimage opt-in. */
+        if (eh->cr_bits < m->tree_hash->cr_bits)
             return -1;
         if (cfg->leaf_salt_bytes > VOLEITH_RS_BIT_EPOCH_SALT_MAX_BYTES)
             return -1;
@@ -309,22 +326,31 @@ walk_states(const voleith_node_hash_bit_vt *vt, const uint8_t *leaf_node,
             const uint8_t *siblings, size_t index, size_t depth,
             size_t per_level, uint8_t *out)
 {
-    uint8_t cur[MAXW], nxt[MAXW];
+    uint8_t cur[MAXW], nxt[MAXW], lr[2u * MAXW];
     size_t W = vt->node_bytes;
+    int rc = -1;
 
     memcpy(cur, leaf_node, W);
     for (size_t k = 0; k < depth; k++) {
         const uint8_t *sib = siblings + k * W;
-        uint8_t dir = (uint8_t)((index >> k) & 1u);
-        const uint8_t *L = dir ? sib : cur;
-        const uint8_t *R = dir ? cur : sib;
-        if (vt->inode_build_witness(L, R, out + k * per_level) != 0)
-            return -1;
-        if (vt->inode_hash(L, R, nxt) != 0)
-            return -1;
+
+        /* `index` is the signer's position, a secret: no branch on its
+         * bits and no address chosen by them (core/ct_mask.h). */
+        voleith_ct_order_pair(lr, cur, sib, W,
+                              (unsigned int)((index >> k) & 1u));
+        if (vt->inode_build_witness(lr, lr + W, out + k * per_level) != 0)
+            goto done;
+        if (vt->inode_hash(lr, lr + W, nxt) != 0)
+            goto done;
         memcpy(cur, nxt, W);
     }
-    return 0;
+    rc = 0;
+done:
+    /* The nodes on the signer's path say which leaf is the signer's. */
+    voleith_secure_zero(cur, sizeof(cur));
+    voleith_secure_zero(nxt, sizeof(nxt));
+    voleith_secure_zero(lr, sizeof(lr));
+    return rc;
 }
 
 /* leaf_build_witness over (domain || data). */
@@ -332,13 +358,18 @@ static int
 leaf_states_prefixed(const voleith_node_hash_bit_vt *vt, uint8_t domain,
                      const uint8_t *data, size_t data_len, uint8_t *out)
 {
-    uint8_t *buf = malloc(1u + data_len);
+    uint8_t *buf;
     int rc;
+
+    if (data_len > SIZE_MAX - 1u) /* 1 + data_len would wrap */
+        return -1;
+    buf = malloc(1u + data_len);
     if (buf == NULL)
         return -1;
     buf[0] = domain;
     memcpy(buf + 1u, data, data_len);
     rc = vt->leaf_build_witness(buf, 1u + data_len, out);
+    voleith_secure_zero(buf, 1u + data_len);
     free(buf);
     return rc;
 }
@@ -348,13 +379,18 @@ static int
 leaf_hash_prefixed(const voleith_node_hash_bit_vt *vt, uint8_t domain,
                    const uint8_t *data, size_t data_len, uint8_t *out)
 {
-    uint8_t *buf = malloc(1u + data_len);
+    uint8_t *buf;
     int rc;
+
+    if (data_len > SIZE_MAX - 1u) /* 1 + data_len would wrap */
+        return -1;
+    buf = malloc(1u + data_len);
     if (buf == NULL)
         return -1;
     buf[0] = domain;
     memcpy(buf + 1u, data, data_len);
     rc = vt->leaf_hash(buf, 1u + data_len, out);
+    voleith_secure_zero(buf, 1u + data_len);
     free(buf);
     return rc;
 }
@@ -373,24 +409,33 @@ epoch_walk(const voleith_node_hash_bit_vt *vt, const uint8_t *sk_t,
 {
     uint8_t cur[MAXW], nxt[MAXW];
     size_t W = vt->node_bytes;
+    int rc = -1;
 
     if (vt->leaf_build_witness(sk_t, sk_bytes, leaf_invin_out) != 0)
-        return -1;
+        goto done;
     if (vt->leaf_hash(sk_t, sk_bytes, cur) != 0)
-        return -1;
+        goto done;
     for (size_t k = 0; k < depth; k++) {
         const uint8_t *sib = siblings + k * W;
+        /* The epoch index is public (it is in the instance): a plain
+         * select, unlike walk_states. */
         uint8_t dir = (uint8_t)((epoch >> k) & 1u);
         const uint8_t *L = dir ? sib : cur;
         const uint8_t *R = dir ? cur : sib;
         if (vt->inode_build_witness(L, R, path_invin_out + k * per_level) != 0)
-            return -1;
+            goto done;
         if (vt->inode_hash(L, R, nxt) != 0)
-            return -1;
+            goto done;
         memcpy(cur, nxt, W);
     }
     memcpy(root_out, cur, W);
-    return 0;
+    rc = 0;
+done:
+    /* The epoch tree is the signer's own.  Its nodes hold no key, but they
+     * identify the signer (rs_epoch_gf8.h, at public_nodes): wiped. */
+    voleith_secure_zero(cur, sizeof(cur));
+    voleith_secure_zero(nxt, sizeof(nxt));
+    return rc;
 }
 
 /* Pack one IMT non-membership branch's committed states. */
@@ -404,38 +449,43 @@ pack_imt_branch(const voleith_node_hash_bit_vt *vt, const uint8_t *low_value,
     uint8_t pre[2u * MAXW + VOLEITH_RSV1_BIT_REV_INDEX_BYTES];
     uint8_t rec_leaf[MAXW];
     size_t pre_len = 2u * value_bytes + index_bytes;
+    int rc = -1;
 
     memcpy(pre, low_value, value_bytes);
     memcpy(pre + value_bytes, low_next, value_bytes);
     memcpy(pre + 2u * value_bytes, next_index, index_bytes);
 
-    if (vt->leaf_build_witness(pre, pre_len, leaf_invin_out) != 0)
-        return -1;
-    if (vt->leaf_hash(pre, pre_len, rec_leaf) != 0)
-        return -1;
-    return walk_states(vt, rec_leaf, siblings, adj_leaf_index, depth, per_level,
-                       path_invin_out);
+    if (vt->leaf_build_witness(pre, pre_len, leaf_invin_out) == 0 &&
+        vt->leaf_hash(pre, pre_len, rec_leaf) == 0)
+        rc = walk_states(vt, rec_leaf, siblings, adj_leaf_index, depth,
+                         per_level, path_invin_out);
+    /* Which record of the set neighbours the signer's value is a secret of
+     * the signer. */
+    voleith_secure_zero(pre, sizeof(pre));
+    voleith_secure_zero(rec_leaf, sizeof(rec_leaf));
+    return rc;
 }
 
-int
-voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
-                            const voleith_rs_bit_layout_t *layout,
-                            const uint8_t *sk, const uint8_t *attrs,
-                            const voleith_rs_bit_path_t *path,
-                            const uint8_t *id, const uint8_t *rand,
-                            uint8_t *witness_out)
+VOLEITH_SECRET_BODY static int
+voleith_rs_bit_pack_witness_body(const voleith_rs_bit_config_t *cfg,
+                                 const voleith_rs_bit_layout_t *layout,
+                                 const uint8_t *sk, const uint8_t *attrs,
+                                 const voleith_rs_bit_path_t *path,
+                                 const uint8_t *id, const uint8_t *rand,
+                                 uint8_t *witness_out)
 {
+    voleith_builder_enter();
     const voleith_node_hash_bit_vt *tree_vt, *owf_vt, *ep_vt = NULL;
     const voleith_rs_membership_bit_layout_t *ml;
     const voleith_rs_opener_argus_params_t *op;
-    size_t W, attr_total, lead_bytes, salt_bytes = 0, pre_len;
+    size_t W, attr_total, lead_bytes, salt_bytes = 0, pre_len = 0;
     size_t id_bytes = 0;
     const uint8_t *key_ptr;
     size_t key_len;
     uint8_t leaf_node[MAXW];
     uint8_t epoch_root[MAXW];
     uint8_t *owf_pre = NULL;
-    int epoch_on, opener_on;
+    int epoch_on, opener_on, st;
     int rc = -1;
 
     if (cfg == NULL || layout == NULL || path == NULL ||
@@ -481,6 +531,36 @@ voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
     if (cfg->enable_commitment && (id == NULL || rand == NULL))
         return -1;
     if (cfg->scope_bytes > 0 && path->scope == NULL)
+        return -1;
+    /* The revocation and spent-set records, tested here with the other
+     * arguments so that no refusal follows a copy into witness_out. */
+    if (cfg->membership.depth_r > 0 &&
+        (path->membership.rev_siblings == NULL ||
+         path->membership.rev_low_value == NULL ||
+         path->membership.rev_low_next == NULL ||
+         path->membership.rev_next_index == NULL))
+        return -1;
+    if (cfg->depth_s > 0 &&
+        (path->spent_siblings == NULL || path->spent_low_value == NULL ||
+         path->spent_low_next == NULL || path->spent_next_index == NULL))
+        return -1;
+    /*
+     * An index outside its tree is refused, as in the other three packers:
+     * its high bits would be dropped and the witness would be the one of
+     * another leaf.  The four indexes are tested here, before anything
+     * secret is copied into witness_out.
+     */
+    if (ml->depth_m < sizeof(size_t) * 8 &&
+        path->membership.leaf_index >= ((size_t)1u << ml->depth_m))
+        return -1;
+    if (ml->depth_r > 0 && ml->depth_r < sizeof(size_t) * 8 &&
+        path->membership.rev_adj_leaf_index >= ((size_t)1u << ml->depth_r))
+        return -1;
+    if (cfg->depth_s > 0 && cfg->depth_s < sizeof(size_t) * 8 &&
+        path->spent_adj_leaf_index >= ((size_t)1u << cfg->depth_s))
+        return -1;
+    if (epoch_on && cfg->depth_e < 64u &&
+        path->epoch >= ((uint64_t)1u << cfg->depth_e))
         return -1;
 
     /* 1. sk, attrs, idrand, siblings (byte memcpy). */
@@ -552,14 +632,13 @@ voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
             goto done;
         memcpy(idr, id, cfg->commit_id_bytes);
         memcpy(idr + cfg->commit_id_bytes, rand, cfg->commit_rand_bytes);
-        rc = leaf_states_prefixed(tree_vt, VOLEITH_RS_BIT_COMMIT_DOMAIN, idr,
+        st = leaf_states_prefixed(tree_vt, VOLEITH_RS_BIT_COMMIT_DOMAIN, idr,
                                   cfg->commit_id_bytes + cfg->commit_rand_bytes,
                                   witness_out + layout->commit_invin_off);
+        voleith_secure_zero(idr, cfg->commit_id_bytes + cfg->commit_rand_bytes);
         free(idr);
-        if (rc != 0) {
-            rc = -1;
+        if (st != 0)
             goto done;
-        }
     }
 
     /* 4. [V2] nullifier states over (0x02 || key || scope); key = sk or
@@ -570,23 +649,17 @@ voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
             goto done;
         memcpy(np, key_ptr, key_len);
         memcpy(np + key_len, path->scope, cfg->scope_bytes);
-        rc = leaf_states_prefixed(tree_vt, VOLEITH_RS_BIT_NULLIFIER_DOMAIN, np,
+        st = leaf_states_prefixed(tree_vt, VOLEITH_RS_BIT_NULLIFIER_DOMAIN, np,
                                   key_len + cfg->scope_bytes,
                                   witness_out + layout->nullifier_invin_off);
+        voleith_secure_zero(np, key_len + cfg->scope_bytes);
         free(np);
-        if (rc != 0) {
-            rc = -1;
+        if (st != 0)
             goto done;
-        }
     }
 
     /* 5. [revocation] external record + states. */
     if (cfg->membership.depth_r > 0) {
-        if (path->membership.rev_siblings == NULL ||
-            path->membership.rev_low_value == NULL ||
-            path->membership.rev_low_next == NULL ||
-            path->membership.rev_next_index == NULL)
-            goto done;
         memcpy(witness_out + ml->rev_low_value_off,
                path->membership.rev_low_value, W);
         memcpy(witness_out + ml->rev_low_next_off,
@@ -610,9 +683,6 @@ voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
 
     /* 6. [V2 spent-set] external record + states. */
     if (cfg->depth_s > 0) {
-        if (path->spent_siblings == NULL || path->spent_low_value == NULL ||
-            path->spent_low_next == NULL || path->spent_next_index == NULL)
-            goto done;
         memcpy(witness_out + layout->spent_low_value_off, path->spent_low_value,
                W);
         memcpy(witness_out + layout->spent_low_next_off, path->spent_low_next,
@@ -634,7 +704,9 @@ voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
             goto done;
     }
 
-    /* 7. [V5 opener] support bits (MSB-first per index) + id + DEM states. */
+    /* 7. [V5 opener] support bits (MSB-first per index) + id + DEM states.
+     * The support is the secret error: each bit is merged in, not branched
+     * on. */
     if (opener_on) {
         uint8_t dem_ds_iv[VOLEITH_RS_OPENER_ARGUS_DS_IV_BYTES];
         uint8_t *sup = witness_out + layout->opener_support_off;
@@ -643,11 +715,13 @@ voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
                 size_t pos = (size_t)k * op->idx_bits + b;
                 unsigned int bit =
                     (path->opener_support[k] >> (op->idx_bits - 1u - b)) & 1u;
-                if (bit)
-                    sup[pos >> 3] |= (uint8_t)(1u << (pos & 7u));
-                else
-                    sup[pos >> 3] &= (uint8_t) ~(1u << (pos & 7u));
+                unsigned int sh = (unsigned int)(pos & 7u);
+
+                sup[pos >> 3] =
+                    (uint8_t)((sup[pos >> 3] & ~(1u << sh)) | (bit << sh));
             }
+        /* With V4 on this is the commitment's id slot, written above with
+         * the same bytes: one id witness for both. */
         memcpy(witness_out + layout->opener_id_off, id, id_bytes);
         voleith_rs_opener_shake_ds_iv(op, dem_ds_iv);
         if (voleith_rs_opener_dem_shake_bit_build_states(
@@ -663,7 +737,27 @@ voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
 done:
     voleith_secure_zero(leaf_node, sizeof(leaf_node));
     voleith_secure_zero(epoch_root, sizeof(epoch_root));
+    if (owf_pre != NULL) /* sk or epoch root, attributes, id, salt */
+        voleith_secure_zero(owf_pre, pre_len);
     free(owf_pre);
+    return rc;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_bit_pack_witness(const voleith_rs_bit_config_t *cfg,
+                            const voleith_rs_bit_layout_t *layout,
+                            const uint8_t *sk, const uint8_t *attrs,
+                            const voleith_rs_bit_path_t *path,
+                            const uint8_t *id, const uint8_t *rand,
+                            uint8_t *witness_out)
+{
+    int rc;
+
+    rc = voleith_rs_bit_pack_witness_body(cfg, layout, sk, attrs, path, id,
+                                          rand, witness_out);
+    voleith_builder_leave();
     return rc;
 }
 
@@ -726,6 +820,17 @@ voleith_rs_bit_pack_instance(const voleith_rs_bit_config_t *cfg,
         size_t j;
         if (pub->opener_s == NULL || pub->opener_tag_ct == NULL)
             return -1;
+        /* opener_s is ceil(p / 8) bytes and its bits above p are padding.
+         * They are not circuit inputs, but the whole of opener_s goes into
+         * the Fiat-Shamir seed, so a set pad bit would give a second
+         * encoding of one syndrome that signs and verifies.  The canonical
+         * packing has them zero (the opener's own verify refuses anything
+         * else, as does the GF(2^8) verifier): refuse it here, for sign and
+         * for verify. */
+        for (j = layout->inst_opener_s_bits;
+             j < ((layout->inst_opener_s_bits + 7u) / 8u) * 8u; j++)
+            if ((pub->opener_s[j >> 3] >> (j & 7u)) & 1u)
+                return -1;
         for (j = 0; j < layout->inst_opener_s_bits; j++) {
             unsigned int bit = (pub->opener_s[j >> 3] >> (j & 7u)) & 1u;
             size_t pos = layout->inst_opener_s_off * 8u + j;
@@ -991,14 +1096,20 @@ out:
     return rc;
 }
 
-int
-voleith_rs_bit_nullifier(const voleith_rs_bit_config_t *cfg, const uint8_t *sk,
-                         const uint8_t *scope, uint8_t *t_out)
+VOLEITH_SECRET_BODY static int
+voleith_rs_bit_nullifier_body(const voleith_rs_bit_config_t *cfg,
+                              const uint8_t *sk, const uint8_t *scope,
+                              uint8_t *t_out)
 {
+    voleith_builder_enter();
     uint8_t *buf;
     int rc;
     size_t kb;
     if (cfg == NULL || sk == NULL || scope == NULL || t_out == NULL)
+        return -1;
+    /* A valid configuration bounds the two widths summed below; without
+     * the nullifier module (scope_bytes 0) there is no nullifier. */
+    if (voleith_rs_bit_config_validate(cfg) != 0 || cfg->scope_bytes == 0)
         return -1;
     kb = key_bytes(cfg); /* sk_bytes, or epoch_sk_bytes under V6 */
     buf = malloc(kb + cfg->scope_bytes);
@@ -1014,14 +1125,33 @@ voleith_rs_bit_nullifier(const voleith_rs_bit_config_t *cfg, const uint8_t *sk,
     return rc;
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 int
-voleith_rs_bit_commitment(const voleith_rs_bit_config_t *cfg, const uint8_t *id,
-                          const uint8_t *rand, uint8_t *c_out)
+voleith_rs_bit_nullifier(const voleith_rs_bit_config_t *cfg, const uint8_t *sk,
+                         const uint8_t *scope, uint8_t *t_out)
 {
+    int rc;
+
+    rc = voleith_rs_bit_nullifier_body(cfg, sk, scope, t_out);
+    voleith_builder_leave();
+    return rc;
+}
+
+VOLEITH_SECRET_BODY static int
+voleith_rs_bit_commitment_body(const voleith_rs_bit_config_t *cfg,
+                               const uint8_t *id, const uint8_t *rand,
+                               uint8_t *c_out)
+{
+    voleith_builder_enter();
     uint8_t *buf;
     int rc;
     size_t n;
     if (cfg == NULL || id == NULL || rand == NULL || c_out == NULL)
+        return -1;
+    /* A valid configuration bounds the two widths summed below; without
+     * the commitment module there is no commitment. */
+    if (voleith_rs_bit_config_validate(cfg) != 0 || !cfg->enable_commitment)
         return -1;
     n = cfg->commit_id_bytes + cfg->commit_rand_bytes;
     buf = malloc(n);
@@ -1031,7 +1161,21 @@ voleith_rs_bit_commitment(const voleith_rs_bit_config_t *cfg, const uint8_t *id,
     memcpy(buf + cfg->commit_id_bytes, rand, cfg->commit_rand_bytes);
     rc = leaf_hash_prefixed(cfg->membership.tree_hash,
                             VOLEITH_RS_BIT_COMMIT_DOMAIN, buf, n, c_out);
+    voleith_secure_zero(buf, n);
     free(buf);
+    return rc;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_bit_commitment(const voleith_rs_bit_config_t *cfg, const uint8_t *id,
+                          const uint8_t *rand, uint8_t *c_out)
+{
+    int rc;
+
+    rc = voleith_rs_bit_commitment_body(cfg, id, rand, c_out);
+    voleith_builder_leave();
     return rc;
 }
 
@@ -1155,13 +1299,14 @@ voleith_rs_bit_sig_free(voleith_rs_bit_sig_t *sig)
 }
 
 int
-voleith_rs_bit_sign_ex(voleith_rs_bit_sig_t *sig_out,
-                       const voleith_rs_bit_config_t *cfg,
-                       const voleith_params_t *params, const uint8_t *sk,
-                       const uint8_t *attrs, const voleith_rs_bit_path_t *path,
-                       const uint8_t *id, const uint8_t *rand,
-                       const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                       size_t m_len, const voleith_threading_opts_t *opts)
+voleith_rs_bit_sign(voleith_rs_bit_sig_t *sig_out,
+                    const voleith_rs_bit_config_t *cfg,
+                    const voleith_params_t *params, const uint8_t *sk,
+                    const uint8_t *attrs, const voleith_rs_bit_path_t *path,
+                    const uint8_t *id, const uint8_t *rand,
+                    const voleith_rs_bit_public_t *pub, const uint8_t *m,
+                    size_t m_len, const voleith_threading_opts_t *opts,
+                    const uint8_t *seed)
 {
     voleith_circuit_t *circuit = NULL;
     voleith_rs_bit_layout_t layout;
@@ -1202,9 +1347,9 @@ voleith_rs_bit_sign_ex(voleith_rs_bit_sig_t *sig_out,
     if (voleith_rs_bit_compute_fs_seed(cfg, pub, m, m_len, fs_seed) != 0)
         goto out;
 
-    if (voleith_prove_v2_ex(
-            &proof, params, circuit, witness, layout.witness_bytes, instance,
-            layout.instance_bytes, fs_seed, sizeof(fs_seed), opts) != 0)
+    if (voleith_prove(&proof, params, circuit, witness, layout.witness_bytes,
+                      instance, layout.instance_bytes, fs_seed, sizeof(fs_seed),
+                      opts, seed) != 0)
         goto out;
 
     sig_out->data = proof.data;
@@ -1226,26 +1371,11 @@ out:
 }
 
 int
-voleith_rs_bit_sign(voleith_rs_bit_sig_t *sig_out,
-                    const voleith_rs_bit_config_t *cfg,
-                    const voleith_params_t *params, const uint8_t *sk,
-                    const uint8_t *attrs, const voleith_rs_bit_path_t *path,
-                    const uint8_t *id, const uint8_t *rand,
-                    const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                    size_t m_len)
-{
-    voleith_threading_opts_t opts = {.nthreads = 1, .pool = NULL};
-
-    return voleith_rs_bit_sign_ex(sig_out, cfg, params, sk, attrs, path, id,
-                                  rand, pub, m, m_len, &opts);
-}
-
-int
-voleith_rs_bit_verify_ex(const voleith_rs_bit_sig_t *sig,
-                         const voleith_rs_bit_config_t *cfg,
-                         const voleith_params_t *params,
-                         const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                         size_t m_len, const voleith_threading_opts_t *opts)
+voleith_rs_bit_verify(const voleith_rs_bit_sig_t *sig,
+                      const voleith_rs_bit_config_t *cfg,
+                      const voleith_params_t *params,
+                      const voleith_rs_bit_public_t *pub, const uint8_t *m,
+                      size_t m_len, const voleith_threading_opts_t *opts)
 {
     voleith_circuit_t *circuit = NULL;
     voleith_rs_bit_layout_t layout;
@@ -1278,9 +1408,9 @@ voleith_rs_bit_verify_ex(const voleith_rs_bit_sig_t *sig,
 
     proof_view.data = sig->data;
     proof_view.len = sig->len;
-    if (voleith_verify_v2_ex(&proof_view, params, circuit, instance,
-                             layout.instance_bytes, fs_seed, sizeof(fs_seed),
-                             opts) != 0)
+    if (voleith_verify(&proof_view, params, circuit, instance,
+                       layout.instance_bytes, fs_seed, sizeof(fs_seed),
+                       opts) != 0)
         goto out;
     rc = 0;
 
@@ -1289,16 +1419,4 @@ out:
     voleith_secure_zero(fs_seed, sizeof(fs_seed));
     voleith_circuit_free(circuit);
     return rc;
-}
-
-int
-voleith_rs_bit_verify(const voleith_rs_bit_sig_t *sig,
-                      const voleith_rs_bit_config_t *cfg,
-                      const voleith_params_t *params,
-                      const voleith_rs_bit_public_t *pub, const uint8_t *m,
-                      size_t m_len)
-{
-    voleith_threading_opts_t opts = {.nthreads = 1, .pool = NULL};
-
-    return voleith_rs_bit_verify_ex(sig, cfg, params, pub, m, m_len, &opts);
 }

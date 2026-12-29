@@ -13,6 +13,7 @@
 #include "rs_epoch_gf8.h"
 
 #include "../core/prg.h"
+#include "../core/stack_scrub.h"
 #include "../core/util.h"
 
 #include <stdlib.h>
@@ -160,10 +161,11 @@ voleith_rs_epoch_state_init(voleith_rs_epoch_state_t *st, size_t depth_e,
     return 0;
 }
 
-int
-voleith_rs_epoch_derive_sk(const voleith_rs_epoch_state_t *st, uint64_t t,
-                           uint8_t *sk_out)
+VOLEITH_SECRET_BODY static int
+voleith_rs_epoch_derive_sk_body(const voleith_rs_epoch_state_t *st, uint64_t t,
+                                uint8_t *sk_out)
 {
+    voleith_builder_enter();
     if (st == NULL || sk_out == NULL)
         return -1;
     if (t < st->t || t >= st->T)
@@ -181,6 +183,19 @@ voleith_rs_epoch_derive_sk(const voleith_rs_epoch_state_t *st, uint64_t t,
         }
     }
     return -1; /* not covered (should not happen for t in [st->t, T)) */
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_epoch_derive_sk(const voleith_rs_epoch_state_t *st, uint64_t t,
+                           uint8_t *sk_out)
+{
+    int rc;
+
+    rc = voleith_rs_epoch_derive_sk_body(st, t, sk_out);
+    voleith_builder_leave();
+    return rc;
 }
 
 int
@@ -246,8 +261,8 @@ voleith_rs_epoch_state_clear(voleith_rs_epoch_state_t *st)
 {
     if (st == NULL)
         return;
-    /* public_nodes are not secret, but zeroize before free is harmless and
-     * keeps the whole struct scrub uniform. */
+    /* public_nodes hold no key, but they identify the signer
+     * (rs_epoch_gf8.h): wiped with the rest of the state. */
     if (st->public_nodes != NULL) {
         voleith_secure_zero(st->public_nodes, st->public_nodes_len);
         free(st->public_nodes);
@@ -346,7 +361,7 @@ voleith_rs_epoch_keygen(const voleith_rs_config_t *cfg,
                                leaf_nodes) != 0)
         goto fail;
 
-    /* Step 3: build the full tree, keeping all 2T-1 public node hashes in
+    /* Step 3: build the full tree, keeping all 2T-1 tree node hashes in
      * level-major order (leaves first).  Total nodes = 2T-1. */
     state_out->public_nodes_len = (size_t)(2u * T - 1u) * W;
     state_out->public_nodes = malloc(state_out->public_nodes_len);
@@ -541,7 +556,7 @@ voleith_rs_epoch_state_load(voleith_rs_epoch_state_t *state_out,
         cover_count > (uint64_t)(VOLEITH_RS_EPOCH_MAX_DEPTH + 1))
         return -1;
 
-    /* Exact length: header + cover + salt + public nodes; reject truncation
+    /* Exact length: header + cover + salt + tree nodes; reject truncation
      * and trailing bytes. */
     size_t expect_len = (size_t)VOLEITH_RS_EPOCH_STATE_HEADER_BYTES +
                         (size_t)cover_count * (8u + sb) + salt_bytes +
@@ -595,7 +610,7 @@ voleith_rs_epoch_state_load(voleith_rs_epoch_state_t *state_out,
     }
     memcpy(state_out->public_nodes, buf + off, public_len);
 
-    /* Epoch root is the last public node (level-major, root last). */
+    /* Epoch root is the last tree node (level-major, root last). */
     memcpy(state_out->epoch_root,
            state_out->public_nodes + (size_t)(2u * T - 2u) * W, W);
 
@@ -613,7 +628,8 @@ voleith_rs_epoch_sign(voleith_rs_sig_t *sig_out,
                       const voleith_params_t *params, const uint8_t *attrs,
                       const voleith_rs_path_t *path,
                       const voleith_rs_public_t *pub, const uint8_t *m,
-                      size_t m_len)
+                      size_t m_len, const voleith_threading_opts_t *opts,
+                      const uint8_t *seed)
 {
     uint8_t fp[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
     uint8_t sk_t[VOLEITH_RS_EPOCH_SEED_MAX_BYTES];
@@ -652,10 +668,12 @@ voleith_rs_epoch_sign(voleith_rs_sig_t *sig_out,
     local.epoch = pub->epoch;
 
     rc = voleith_rs_sign(sig_out, cfg, params, NULL, attrs, &local, pub, m,
-                         m_len);
+                         m_len, opts, seed);
 
 out:
     voleith_secure_zero(sk_t, sizeof(sk_t));
+    /* The copy of the path holds the signer's leaf index. */
+    voleith_secure_zero(&local, sizeof(local));
     if (epoch_sibs != NULL) {
         voleith_secure_zero(epoch_sibs, state->depth_e * state->node_bytes);
         free(epoch_sibs);

@@ -25,7 +25,6 @@
 #include "gf8_verifier.h"
 #include "gf8_circuit.h"
 #include "qs_degree.h" /* VOLEITH_QS_COEFFS_MAX */
-#include "aes_gf8_circuit.h"
 #include "aes_norm_gf8_circuit.h"
 #include "gf8_grostl_norm_const.h"
 #include "field.h"
@@ -240,9 +239,9 @@ test_ell_ellhat(void)
 {
     /* Circuit: 2 witness wires, 1 mul gate */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wc = voleith_gf8_add_mul(c, wa, wb);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wc = voleith_gf8_add_mul(c, wa, wb);
     (void)wc;
 
     check("ell = 2+1 = 3", voleith_gf8_qs_ell(c) == 3);
@@ -270,11 +269,11 @@ test_roundtrip(void)
     uint8_t val_c = voleith_gf8_mul(val_a, val_b);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);       /* a */
-    gf8_wire_id wb = voleith_gf8_add_witness(c);       /* b */
-    gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb); /* a*b */
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);       /* a */
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);       /* b */
+    voleith_gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb); /* a*b */
     /* Assert the product matches a public instance */
-    gf8_wire_id w_expected = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id w_expected = voleith_gf8_add_instance(c);
     voleith_gf8_assert_equal(c, wout, w_expected);
 
     uint8_t witness[] = {val_a, val_b};
@@ -302,10 +301,10 @@ test_soundness(void)
     uint8_t val_c = voleith_gf8_mul(val_a, val_b);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb);
-    gf8_wire_id wexp = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb);
+    voleith_gf8_wire_id wexp = voleith_gf8_add_instance(c);
     voleith_gf8_assert_equal(c, wout, wexp);
 
     uint8_t witness_bad[] = {0xFF, val_b}; /* wrong val_a */
@@ -330,10 +329,10 @@ test_tampered_a1(void)
     uint8_t val_c = voleith_gf8_mul(val_a, val_b);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb);
-    gf8_wire_id wexp = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wout = voleith_gf8_add_mul(c, wa, wb);
+    voleith_gf8_wire_id wexp = voleith_gf8_add_instance(c);
     voleith_gf8_assert_equal(c, wout, wexp);
 
     uint8_t witness[] = {val_a, val_b};
@@ -395,10 +394,10 @@ test_assert_product_inversion(void)
     }
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);     /* a */
-    gf8_wire_id wy = voleith_gf8_add_witness(c);     /* y = a⁻¹ */
-    gf8_wire_id wa2 = voleith_gf8_add_square(c, wa); /* a² (free) */
-    gf8_wire_id wy2 = voleith_gf8_add_square(c, wy); /* y² (free) */
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);     /* a */
+    voleith_gf8_wire_id wy = voleith_gf8_add_witness(c);     /* y = a⁻¹ */
+    voleith_gf8_wire_id wa2 = voleith_gf8_add_square(c, wa); /* a² (free) */
+    voleith_gf8_wire_id wy2 = voleith_gf8_add_square(c, wy); /* y² (free) */
     /* assert a² · y = a */
     voleith_gf8_assert_product(c, wa2, wy, wa);
     /* assert a · y² = y */
@@ -456,9 +455,9 @@ test_assert_product_soundness(void)
     uint8_t cheat = (uint8_t)(prod ^ 0x01); /* guaranteed != a*b */
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wc = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wc = voleith_gf8_add_witness(c);
     voleith_gf8_assert_product(c, wa, wb, wc);
 
     /* Positive control: c = a*b verifies. */
@@ -556,9 +555,9 @@ test_assert_product_forgery(void)
     uint8_t cheat = (uint8_t)(prod ^ 0x01); /* guaranteed != a*b */
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wc = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wc = voleith_gf8_add_witness(c);
     voleith_gf8_assert_product(c, wa, wb, wc);
 
     /* Control: the unchecked seam still verifies an HONEST witness. */
@@ -588,9 +587,9 @@ test_assert_zero(void)
 {
     /* Circuit: witness w, instance z, assert w XOR z = 0 (i.e. w = z) */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id w = voleith_gf8_add_witness(c);
-    gf8_wire_id z = voleith_gf8_add_instance(c);
-    gf8_wire_id xr = voleith_gf8_add_xor(c, w, z);
+    voleith_gf8_wire_id w = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id z = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id xr = voleith_gf8_add_xor(c, w, z);
     voleith_gf8_assert_zero(c, xr);
 
     uint8_t witness[] = {0xAB};
@@ -610,8 +609,8 @@ test_assert_equal(void)
 {
     /* Circuit: two witness wires, assert they're equal */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
     voleith_gf8_assert_equal(c, wa, wb);
 
     uint8_t witness_eq[] = {0x77, 0x77};
@@ -638,10 +637,10 @@ test_xor_const_linear_map(void)
     uint8_t expected = key ^ 0x63;
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id w = voleith_gf8_add_witness(c);
-    gf8_wire_id xc = voleith_gf8_add_xor_const(c, w, 0x63);
-    gf8_wire_id lm = voleith_gf8_add_linear_map(c, xc, IDENT);
-    gf8_wire_id exp = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id w = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id xc = voleith_gf8_add_xor_const(c, w, 0x63);
+    voleith_gf8_wire_id lm = voleith_gf8_add_linear_map(c, xc, IDENT);
+    voleith_gf8_wire_id exp = voleith_gf8_add_instance(c);
     voleith_gf8_assert_equal(c, lm, exp);
 
     uint8_t witness[] = {key};
@@ -666,14 +665,14 @@ test_multiple_mul_gates(void)
     uint8_t e = ab ^ cd;
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wc = voleith_gf8_add_witness(c);
-    gf8_wire_id wd = voleith_gf8_add_witness(c);
-    gf8_wire_id wab = voleith_gf8_add_mul(c, wa, wb);
-    gf8_wire_id wcd = voleith_gf8_add_mul(c, wc, wd);
-    gf8_wire_id we = voleith_gf8_add_xor(c, wab, wcd);
-    gf8_wire_id wexp = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wc = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wd = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wab = voleith_gf8_add_mul(c, wa, wb);
+    voleith_gf8_wire_id wcd = voleith_gf8_add_mul(c, wc, wd);
+    voleith_gf8_wire_id we = voleith_gf8_add_xor(c, wab, wcd);
+    voleith_gf8_wire_id wexp = voleith_gf8_add_instance(c);
     voleith_gf8_assert_equal(c, we, wexp);
 
     check("multiple mul: ell = 6", voleith_gf8_qs_ell(c) == 6);
@@ -719,17 +718,17 @@ test_aes128_integration(void)
         return;
     }
 
-    gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16];
+    voleith_gf8_wire_id key_wires[16], pt_wires[16], ct_wires[16];
     for (int i = 0; i < 16; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt_wires[i] = voleith_gf8_add_instance(c);
 
-    aes128_gf8_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_aes128_norm_gf8_circuit(c, key_wires, pt_wires, ct_wires);
 
     /* Constrain output = public CT */
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id w_ct = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id w_ct = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, ct_wires[i], w_ct);
     }
 
@@ -739,12 +738,13 @@ test_aes128_integration(void)
         return;
     }
 
-    check("aes128 integration: ell = 216", voleith_gf8_qs_ell(c) == 216);
+    check("aes128 integration: ell = 176",
+          voleith_gf8_qs_ell(c) == VOLEITH_AES128_NORM_GF8_WITNESS_BYTES);
 
-    /* Build witness: key bytes (16) + inv_in bytes (200) */
+    /* Build witness: key bytes (16) + key-schedule and data-path bytes (160) */
     uint8_t ct_out[16];
-    uint8_t witness[216];
-    aes128_gf8_build_witness(KEY, PT, witness, ct_out);
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct_out);
 
     check("aes128 integration: ct matches", memcmp(ct_out, CT, 16) == 0);
 
@@ -753,7 +753,8 @@ test_aes128_integration(void)
     memcpy(instance, PT, 16);
     memcpy(instance + 16, CT, 16);
 
-    int r = prove_verify(c, witness, 216, instance, 32, 128, 0xDDDDDDDDu);
+    int r = prove_verify(c, witness, sizeof(witness), instance, 32, 128,
+                         0xDDDDDDDDu);
     check("aes128 integration: roundtrip lambda=128", r == 1);
 
     voleith_gf8_circuit_free(c);
@@ -839,16 +840,16 @@ build_lt_circuit(unsigned int w, int with_product)
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     if (!c)
         return NULL;
-    gf8_wire_id a_bits[32], b_bits[32];
+    voleith_gf8_wire_id a_bits[32], b_bits[32];
     for (unsigned int i = 0; i < w; i++)
         a_bits[i] = voleith_gf8_add_witness(c);
     for (unsigned int i = 0; i < w; i++)
         b_bits[i] = voleith_gf8_add_witness(c);
     voleith_gf8_assert_lt(c, a_bits, b_bits, w);
     if (with_product) {
-        gf8_wire_id pa = voleith_gf8_add_witness(c);
-        gf8_wire_id pb = voleith_gf8_add_witness(c);
-        gf8_wire_id pc = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id pa = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id pb = voleith_gf8_add_witness(c);
+        voleith_gf8_wire_id pc = voleith_gf8_add_witness(c);
         voleith_gf8_assert_product(c, pa, pb, pc);
     }
     return c;
@@ -951,8 +952,8 @@ static void
 test_lt_degree_accessor(void)
 {
     voleith_gf8_circuit_t *c0 = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c0);
-    gf8_wire_id b = voleith_gf8_add_witness(c0);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c0);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c0);
     (void)voleith_gf8_add_mul(c0, a, b);
     check("qs_degree=2 for LT-free circuit",
           voleith_gf8_circuit_qs_degree(c0) == 2);
@@ -972,8 +973,8 @@ static void
 test_set_max_qs_degree(void)
 {
     voleith_gf8_circuit_t *c0 = voleith_gf8_circuit_new();
-    gf8_wire_id a = voleith_gf8_add_witness(c0);
-    gf8_wire_id b = voleith_gf8_add_witness(c0);
+    voleith_gf8_wire_id a = voleith_gf8_add_witness(c0);
+    voleith_gf8_wire_id b = voleith_gf8_add_witness(c0);
     (void)voleith_gf8_add_mul(c0, a, b);
     check("set_max_qs_degree: floors at 2 before any declaration",
           voleith_gf8_circuit_qs_degree(c0) == 2);
@@ -1047,10 +1048,10 @@ build_product3_circuit(void)
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     if (c == NULL)
         return NULL;
-    gf8_wire_id wa = voleith_gf8_add_witness(c);
-    gf8_wire_id wb = voleith_gf8_add_witness(c);
-    gf8_wire_id wc = voleith_gf8_add_witness(c);
-    gf8_wire_id wd = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wb = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wc = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wd = voleith_gf8_add_witness(c);
     voleith_gf8_assert_product3(c, wa, wb, wc, wd);
     return c;
 }
@@ -1144,12 +1145,12 @@ test_product3_norm(void)
         }
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa = voleith_gf8_add_witness(c);       /* a */
-    gf8_wire_id wy = voleith_gf8_add_witness(c);       /* y = a⁻¹⁷ */
-    gf8_wire_id wa2 = voleith_gf8_add_square(c, wa);   /* a² (free) */
-    gf8_wire_id wa4 = voleith_gf8_add_square(c, wa2);  /* a⁴ */
-    gf8_wire_id wa8 = voleith_gf8_add_square(c, wa4);  /* a⁸ */
-    gf8_wire_id wa16 = voleith_gf8_add_square(c, wa8); /* a¹⁶ (free) */
+    voleith_gf8_wire_id wa = voleith_gf8_add_witness(c);     /* a */
+    voleith_gf8_wire_id wy = voleith_gf8_add_witness(c);     /* y = a⁻¹⁷ */
+    voleith_gf8_wire_id wa2 = voleith_gf8_add_square(c, wa); /* a² (free) */
+    voleith_gf8_wire_id wa4 = voleith_gf8_add_square(c, wa2); /* a⁴ */
+    voleith_gf8_wire_id wa8 = voleith_gf8_add_square(c, wa4); /* a⁸ */
+    voleith_gf8_wire_id wa16 = voleith_gf8_add_square(c, wa8); /* a¹⁶ (free) */
     voleith_gf8_assert_product3(c, wy, wa2, wa16, wa);
 
     /* ell = 2 (just a and y); the conjugates are free squaring gates. */
@@ -1228,25 +1229,25 @@ test_norm_packing(void)
     uint8_t packed = (uint8_t)(n_lo | (n_hi << 4));
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id wa_lo = voleith_gf8_add_witness(c);
-    gf8_wire_id wa_hi = voleith_gf8_add_witness(c);
-    gf8_wire_id wpack = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wa_lo = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wa_hi = voleith_gf8_add_witness(c);
+    voleith_gf8_wire_id wpack = voleith_gf8_add_witness(c);
 
     /* Extract + embed: all free. */
-    gf8_wire_id nlo = voleith_gf8_add_nibble(c, wpack, 0);
-    gf8_wire_id nhi = voleith_gf8_add_nibble(c, wpack, 1);
-    gf8_wire_id clo = voleith_gf8_add_norm_embed(c, nlo);
-    gf8_wire_id chi = voleith_gf8_add_norm_embed(c, nhi);
+    voleith_gf8_wire_id nlo = voleith_gf8_add_nibble(c, wpack, 0);
+    voleith_gf8_wire_id nhi = voleith_gf8_add_nibble(c, wpack, 1);
+    voleith_gf8_wire_id clo = voleith_gf8_add_norm_embed(c, nlo);
+    voleith_gf8_wire_id chi = voleith_gf8_add_norm_embed(c, nhi);
 
     /* Conjugates a^2, a^16: free Frobenius squares. */
-    gf8_wire_id a2_lo = voleith_gf8_add_square(c, wa_lo);
-    gf8_wire_id a4_lo = voleith_gf8_add_square(c, a2_lo);
-    gf8_wire_id a8_lo = voleith_gf8_add_square(c, a4_lo);
-    gf8_wire_id a16_lo = voleith_gf8_add_square(c, a8_lo);
-    gf8_wire_id a2_hi = voleith_gf8_add_square(c, wa_hi);
-    gf8_wire_id a4_hi = voleith_gf8_add_square(c, a2_hi);
-    gf8_wire_id a8_hi = voleith_gf8_add_square(c, a4_hi);
-    gf8_wire_id a16_hi = voleith_gf8_add_square(c, a8_hi);
+    voleith_gf8_wire_id a2_lo = voleith_gf8_add_square(c, wa_lo);
+    voleith_gf8_wire_id a4_lo = voleith_gf8_add_square(c, a2_lo);
+    voleith_gf8_wire_id a8_lo = voleith_gf8_add_square(c, a4_lo);
+    voleith_gf8_wire_id a16_lo = voleith_gf8_add_square(c, a8_lo);
+    voleith_gf8_wire_id a2_hi = voleith_gf8_add_square(c, wa_hi);
+    voleith_gf8_wire_id a4_hi = voleith_gf8_add_square(c, a2_hi);
+    voleith_gf8_wire_id a8_hi = voleith_gf8_add_square(c, a4_hi);
+    voleith_gf8_wire_id a16_hi = voleith_gf8_add_square(c, a8_hi);
 
     voleith_gf8_assert_product3(c, clo, a2_lo, a16_lo, wa_lo);
     voleith_gf8_assert_product3(c, chi, a2_hi, a16_hi, wa_hi);
@@ -1393,7 +1394,7 @@ test_norm_roundpair(void)
 
     /* Build the circuit: witness order a[16], packed[8], s_tilde[16], k0[16]. */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a_w[16], pk_w[8], st_w[16], k_w[16], c_w[16];
+    voleith_gf8_wire_id a_w[16], pk_w[8], st_w[16], k_w[16], c_w[16];
     for (int i = 0; i < 16; i++)
         a_w[i] = voleith_gf8_add_witness(c);
     for (int j = 0; j < 8; j++)
@@ -1404,13 +1405,13 @@ test_norm_roundpair(void)
         k_w[i] = voleith_gf8_add_witness(c);
 
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id nw =
+        voleith_gf8_wire_id nw =
             voleith_gf8_add_nibble(c, pk_w[i / 2], (unsigned)i % 2);
         c_w[i] = voleith_gf8_add_norm_embed(c, nw);
-        gf8_wire_id a2 = voleith_gf8_add_square(c, a_w[i]);
-        gf8_wire_id a4 = voleith_gf8_add_square(c, a2);
-        gf8_wire_id a8 = voleith_gf8_add_square(c, a4);
-        gf8_wire_id a16 = voleith_gf8_add_square(c, a8);
+        voleith_gf8_wire_id a2 = voleith_gf8_add_square(c, a_w[i]);
+        voleith_gf8_wire_id a4 = voleith_gf8_add_square(c, a2);
+        voleith_gf8_wire_id a8 = voleith_gf8_add_square(c, a4);
+        voleith_gf8_wire_id a16 = voleith_gf8_add_square(c, a8);
         voleith_gf8_assert_product3(c, c_w[i], a2, a16, a_w[i]);
     }
     voleith_gf8_assert_aes_norm_roundpair(c, a_w, c_w, st_w, k_w, 16, 0);
@@ -1515,7 +1516,7 @@ test_grostl_norm_roundpair(void)
 
     /* Build the circuit: witness order a[64], packed[32], s_tilde[64]. */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id a_w[NST], pk_w[NST / 2], st_w[NST], c_w[NST];
+    voleith_gf8_wire_id a_w[NST], pk_w[NST / 2], st_w[NST], c_w[NST];
     for (int i = 0; i < NST; i++)
         a_w[i] = voleith_gf8_add_witness(c);
     for (int j = 0; j < NST / 2; j++)
@@ -1524,13 +1525,13 @@ test_grostl_norm_roundpair(void)
         st_w[i] = voleith_gf8_add_witness(c);
 
     for (int i = 0; i < NST; i++) {
-        gf8_wire_id nw =
+        voleith_gf8_wire_id nw =
             voleith_gf8_add_nibble(c, pk_w[i / 2], (unsigned)i % 2);
         c_w[i] = voleith_gf8_add_norm_embed(c, nw);
-        gf8_wire_id a2 = voleith_gf8_add_square(c, a_w[i]);
-        gf8_wire_id a4 = voleith_gf8_add_square(c, a2);
-        gf8_wire_id a8 = voleith_gf8_add_square(c, a4);
-        gf8_wire_id a16 = voleith_gf8_add_square(c, a8);
+        voleith_gf8_wire_id a2 = voleith_gf8_add_square(c, a_w[i]);
+        voleith_gf8_wire_id a4 = voleith_gf8_add_square(c, a2);
+        voleith_gf8_wire_id a8 = voleith_gf8_add_square(c, a4);
+        voleith_gf8_wire_id a16 = voleith_gf8_add_square(c, a8);
         voleith_gf8_assert_product3(c, c_w[i], a2, a16, a_w[i]);
     }
     voleith_gf8_assert_grostl_norm_roundpair(c, a_w, c_w, st_w, NST, COLS,
@@ -1590,45 +1591,435 @@ test_norm_aes128_roundtrip(void)
                                    0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb,
                                    0xcc, 0xdd, 0xee, 0xff};
 
-    uint8_t witness[AES128_NORM_GF8_WITNESS_BYTES];
-    aes128_norm_gf8_build_witness(KEY, PT, witness, NULL);
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, NULL);
 
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16], pt[16], out[16];
+    voleith_gf8_wire_id key[16], pt[16], out[16];
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_instance(c);
-    aes128_norm_gf8_circuit(c, key, pt, out);
+    voleith_aes128_norm_gf8_circuit(c, key, pt, out);
 
     check("norm aes128: honest accepts (128)",
-          prove_verify(c, witness, AES128_NORM_GF8_WITNESS_BYTES, PT, 16, 128,
-                       0xae000001u) == 1);
+          prove_verify(c, witness, VOLEITH_AES128_NORM_GF8_WITNESS_BYTES, PT,
+                       16, 128, 0xae000001u) == 1);
     check("norm aes128: honest accepts (192)",
-          prove_verify(c, witness, AES128_NORM_GF8_WITNESS_BYTES, PT, 16, 192,
-                       0xae000002u) == 1);
+          prove_verify(c, witness, VOLEITH_AES128_NORM_GF8_WITNESS_BYTES, PT,
+                       16, 192, 0xae000002u) == 1);
     check("norm aes128: honest accepts (256)",
-          prove_verify(c, witness, AES128_NORM_GF8_WITNESS_BYTES, PT, 16, 256,
-                       0xae000003u) == 1);
+          prove_verify(c, witness, VOLEITH_AES128_NORM_GF8_WITNESS_BYTES, PT,
+                       16, 256, 0xae000003u) == 1);
 
     /* Tamper a committed s_tilde byte in the first pair (witness offset 16+40+8
      * = first pair's s_tilde[0]). */
-    uint8_t bad[AES128_NORM_GF8_WITNESS_BYTES];
+    uint8_t bad[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
     memcpy(bad, witness, sizeof(bad));
     bad[16 + 40 + 8] ^= 0x01;
     check("norm aes128: tampered state rejected",
-          prove_verify(c, bad, AES128_NORM_GF8_WITNESS_BYTES, PT, 16, 128,
-                       0xae000004u) != 1);
+          prove_verify(c, bad, VOLEITH_AES128_NORM_GF8_WITNESS_BYTES, PT, 16,
+                       128, 0xae000004u) != 1);
 
     /* Wrong instance (flip a plaintext byte the prover did not commit to). */
     uint8_t bad_pt[16];
     memcpy(bad_pt, PT, 16);
     bad_pt[0] ^= 0x01;
     check("norm aes128: wrong instance rejected",
-          prove_verify(c, witness, AES128_NORM_GF8_WITNESS_BYTES, bad_pt, 16,
-                       128, 0xae000005u) != 1);
+          prove_verify(c, witness, VOLEITH_AES128_NORM_GF8_WITNESS_BYTES,
+                       bad_pt, 16, 128, 0xae000005u) != 1);
 
     voleith_gf8_circuit_free(c);
+}
+
+/* =====================================================================
+ * R1: an opened coefficient cannot carry a constraint's value
+ * (REV-1 finding R1, 2026-12-22)
+ *
+ * In releases 1.0.0 - 1.13.0 the value of an assert_zero / assert_equal sat
+ * in the opened coefficient a_1 and the product of an assert_product in the
+ * opened a_2.  A prover who sent the true coefficients for a violating
+ * witness was accepted.  The library's own prover did not do that, which is
+ * why the forgery tests above passed; here the prover's output is changed
+ * the way such a prover would change it.
+ *
+ * Each circuit below has exactly one constraint and no MUL gate, so the
+ * hash weight of the constraint is r0 + r1, and each witness violates it by
+ * the value 0x01, whose embedding is the field one.  Adding r0 + r1 to an
+ * opened coefficient is therefore exactly "put the constraint's value
+ * there".  Every such proof must be rejected, as must the unchanged one.
+ * ===================================================================== */
+
+/* forge_verify with one change by the prover: r0 + r1 is added to the
+ * opened coefficient a_patch (patch = 1 or 2). */
+static int
+forge_verify_patched(voleith_gf8_circuit_t *c, const uint8_t *witness,
+                     unsigned int lambda, uint32_t prng_seed,
+                     unsigned int patch)
+{
+    size_t ell = voleith_gf8_qs_ell(c);
+    size_t ellhat_bytes = voleith_gf8_qs_ellhat(c, lambda);
+    unsigned int nb = lambda / 8;
+
+    vole_state_t vs;
+    if (vole_alloc(&vs, lambda, ellhat_bytes) < 0)
+        return -2;
+
+    prng_reset(prng_seed);
+    vole_fill(&vs);
+
+    uint8_t *d = calloc(2 * ell + 1, 1);
+    if (!d) {
+        vole_free(&vs);
+        return -2;
+    }
+    if (voleith_gf8_qs_compute_d_unchecked(c, witness, NULL, vs.u, d) < 0) {
+        free(d);
+        vole_free(&vs);
+        return -2;
+    }
+
+    uint8_t a0[32] = {0}, a1[32] = {0}, a2[32] = {0};
+    uint8_t *a_out[3] = {a0, a1, a2};
+    if (voleith_gf8_qs_prove_unchecked(c, witness, NULL, lambda, vs.u,
+                                       (const uint8_t **)vs.V_rows, vs.chall_2,
+                                       d, a_out) != 0) {
+        free(d);
+        vole_free(&vs);
+        return -2;
+    }
+
+    uint8_t *target = (patch == 1) ? a1 : a2;
+    for (unsigned int k = 0; k < nb; k++)
+        target[k] ^= vs.chall_2[k] ^ vs.chall_2[nb + k];
+
+    uint8_t a0_v[32] = {0};
+    const uint8_t *a_in[3] = {NULL, a1, a2};
+    if (voleith_gf8_qs_verify(c, NULL, lambda, (const uint8_t **)vs.Q_rows, d,
+                              vs.delta, vs.chall_2, a_in, a0_v) != 0) {
+        free(d);
+        vole_free(&vs);
+        return -2;
+    }
+
+    int match = (memcmp(a0, a0_v, nb) == 0) ? 1 : 0;
+    free(d);
+    vole_free(&vs);
+    return match;
+}
+
+static void
+test_r1_opened_coefficient(void)
+{
+    static const unsigned int lambdas[2] = {128u, 256u};
+
+    for (unsigned int li = 0; li < 2; li++) {
+        unsigned int lambda = lambdas[li];
+
+        /* assert_zero(w) with w = 0x01. */
+        {
+            voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
+            voleith_gf8_wire_id w = voleith_gf8_add_witness(c);
+            uint8_t bad[1] = {0x01};
+
+            voleith_gf8_assert_zero(c, w);
+            check("R1 assert_zero: violated, true coefficients, rejected",
+                  forge_verify(c, bad, lambda, 0x52310100u) == 0);
+            check("R1 assert_zero: violated, value in a_1, rejected",
+                  forge_verify_patched(c, bad, lambda, 0x52310101u, 1) == 0);
+            check("R1 assert_zero: violated, value in a_2, rejected",
+                  forge_verify_patched(c, bad, lambda, 0x52310102u, 2) == 0);
+            voleith_gf8_circuit_free(c);
+        }
+
+        /* assert_equal(a, b) with a + b = 0x01. */
+        {
+            voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
+            voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+            voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+            uint8_t bad[2] = {0x35, 0x34};
+
+            voleith_gf8_assert_equal(c, a, b);
+            check("R1 assert_equal: violated, true coefficients, rejected",
+                  forge_verify(c, bad, lambda, 0x52310200u) == 0);
+            check("R1 assert_equal: violated, value in a_1, rejected",
+                  forge_verify_patched(c, bad, lambda, 0x52310201u, 1) == 0);
+            check("R1 assert_equal: violated, value in a_2, rejected",
+                  forge_verify_patched(c, bad, lambda, 0x52310202u, 2) == 0);
+            voleith_gf8_circuit_free(c);
+        }
+
+        /* assert_product(a, b, c) with c = a*b + 0x01. */
+        {
+            voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
+            voleith_gf8_wire_id a = voleith_gf8_add_witness(c);
+            voleith_gf8_wire_id b = voleith_gf8_add_witness(c);
+            voleith_gf8_wire_id p = voleith_gf8_add_witness(c);
+            uint8_t va = 0x53, vb = 0xca;
+            uint8_t bad[3] = {va, vb,
+                              (uint8_t)(voleith_gf8_mul(va, vb) ^ 0x01)};
+            uint8_t good[3] = {va, vb, voleith_gf8_mul(va, vb)};
+
+            voleith_gf8_assert_product(c, a, b, p);
+            check("R1 assert_product: valid witness accepted",
+                  forge_verify(c, good, lambda, 0x52310300u) == 1);
+            check("R1 assert_product: violated, true coefficients, rejected",
+                  forge_verify(c, bad, lambda, 0x52310301u) == 0);
+            check("R1 assert_product: violated, value in a_1, rejected",
+                  forge_verify_patched(c, bad, lambda, 0x52310302u, 1) == 0);
+            check("R1 assert_product: violated, value in a_2, rejected",
+                  forge_verify_patched(c, bad, lambda, 0x52310303u, 2) == 0);
+            voleith_gf8_circuit_free(c);
+        }
+    }
+}
+
+/* =====================================================================
+ * R1 on a v3 parameter set: a prover that cheats
+ *
+ * test_r1_opened_coefficient above runs the v2 entry points.  On a v3 set
+ * the check degree is the circuit's degree, and in releases 1.0.0 - 1.13.0
+ * the value of an assert_zero / assert_equal sat in the sent coefficient
+ * a_1 there too.  The library's own prover never produced such a proof, so
+ * here the prover's arithmetic is written by hand: the committed values and
+ * the hashed coefficients are whatever a cheating prover chooses, and the
+ * library's v3 verifier (voleith_gf8_qs_verify_crt) judges them.
+ *
+ * Circuit: witnesses a, b; m = a * b; assert_zero(m + K); assert_equal(a, b).
+ * It is satisfied by a = b with a * a = K.
+ *
+ * Two ways to lay the coefficients of an assertion out:
+ *   new: key[w] * Delta, raised to the check degree 2: the tag on stream 1,
+ *        the value on stream 2, which is not sent.
+ *   old: key[w], the layout of releases 1.0.0 - 1.13.0: the tag on stream 0
+ *        and the value on the sent stream 1.  With it a prover sent the true
+ *        coefficients for values that violate the assertion and was accepted.
+ * ===================================================================== */
+
+#define R1V3_L 128u
+#define R1V3_NB 16u
+#define R1V3_BITS 8u /* bits per committed element */
+#define R1V3_ELEMS 3u
+#define R1V3_COLS (R1V3_ELEMS * R1V3_BITS)
+#define R1V3_NMASK 5u /* circuit degree 2, plus 3 */
+
+static void
+r1v3_mul(uint8_t *o, const uint8_t *x, const uint8_t *y)
+{
+    voleith_gf128_t X, Y, Z;
+
+    voleith_gf128_from_bytes(&X, x);
+    voleith_gf128_from_bytes(&Y, y);
+    voleith_gf128_mul(&Z, &X, &Y);
+    voleith_gf128_to_bytes(o, &Z);
+}
+
+static void
+r1v3_xor(uint8_t *o, const uint8_t *x)
+{
+    for (unsigned int k = 0; k < R1V3_NB; k++)
+        o[k] ^= x[k];
+}
+
+/* The two sent hash streams (coefficients of Delta^0 and Delta^1): h0 keyed
+ * by s, h1 keyed by t. */
+typedef struct {
+    uint8_t h0[2][R1V3_NB], h1[2][R1V3_NB], s[R1V3_NB], t[R1V3_NB];
+} r1v3_hash_t;
+
+/* One constraint: v0, v1 are its coefficients on streams 0 and 1, NULL for
+ * zero. */
+static void
+r1v3_push(r1v3_hash_t *h, const uint8_t *v0, const uint8_t *v1)
+{
+    static const uint8_t zero[R1V3_NB];
+    const uint8_t *v[2] = {v0 ? v0 : zero, v1 ? v1 : zero};
+    uint8_t m[R1V3_NB];
+
+    for (unsigned int j = 0; j < 2; j++) {
+        r1v3_mul(m, h->h0[j], h->s);
+        memcpy(h->h0[j], m, R1V3_NB);
+        r1v3_xor(h->h0[j], v[j]);
+        r1v3_mul(m, h->h1[j], h->t);
+        memcpy(h->h1[j], m, R1V3_NB);
+        r1v3_xor(h->h1[j], v[j]);
+    }
+}
+
+/* Embedding of a subfield element into GF(2^lambda). */
+static void
+r1v3_embed(uint8_t *o, uint8_t val)
+{
+    uint8_t bits[8];
+
+    for (unsigned int i = 0; i < 8; i++)
+        bits[i] = (val >> i) & 1u;
+    voleith_byte_combine(o, bits, (int)R1V3_L);
+}
+
+/*
+ * Run one case: old_layout selects the layout of the two assertions,
+ * (va, vb, vm) are the committed elements.  Returns 1 if the verifier's
+ * rebuilt a_0 equals the prover's (the proof would be accepted), 0 if it
+ * differs, -1 on a setup error.
+ */
+static int
+r1v3_run(int old_layout, uint8_t va, uint8_t vb, uint8_t vm)
+{
+    static const uint8_t K = 0xb5; /* 0x53 * 0x53 */
+    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
+    voleith_gf8_wire_id wa, wb, wm;
+    uint8_t tag[R1V3_COLS][R1V3_NB], Qc[R1V3_COLS][R1V3_NB];
+    uint8_t ubar[R1V3_NMASK][R1V3_NB], vbar[R1V3_NMASK][R1V3_NB];
+    uint8_t qbar[R1V3_NMASK * R1V3_NB];
+    uint8_t T[R1V3_ELEMS][R1V3_NB], E[R1V3_ELEMS][R1V3_NB];
+    uint8_t A[2][R1V3_NB], a0v[R1V3_NB];
+    uint8_t delta[R1V3_NB], ch2[3 * R1V3_NB + 8], alpha[R1V3_NB];
+    uint8_t v0[R1V3_NB], v1[R1V3_NB], m[R1V3_NB], ev[R1V3_NB];
+    uint8_t val[R1V3_ELEMS], d[R1V3_ELEMS] = {0};
+    const uint8_t *Q[R1V3_COLS], *a_in[3];
+    r1v3_hash_t h;
+    int rc, ret = -1;
+
+    if (c == NULL)
+        return -1;
+    wa = voleith_gf8_add_witness(c);
+    wb = voleith_gf8_add_witness(c);
+    wm = voleith_gf8_add_mul(c, wa, wb);
+    voleith_gf8_assert_zero(c, voleith_gf8_add_xor_const(c, wm, K));
+    voleith_gf8_assert_equal(c, wa, wb);
+    if (!voleith_gf8_circuit_ok(c) || voleith_gf8_qs_ell(c) != R1V3_ELEMS) {
+        voleith_gf8_circuit_free(c);
+        return -1;
+    }
+    val[0] = va;
+    val[1] = vb;
+    val[2] = vm;
+
+    prng_fill(delta, R1V3_NB);
+    prng_fill(ch2, sizeof(ch2));
+    memset(&h, 0, sizeof(h));
+    memcpy(h.s, ch2 + 2 * R1V3_NB, R1V3_NB);
+    memcpy(h.t, ch2 + 3 * R1V3_NB, 8);
+
+    /* One field tag per committed bit; the verifier's share is
+     * tag + u * Delta and the correction is bit + u. */
+    for (unsigned int col = 0; col < R1V3_COLS; col++) {
+        unsigned int s = col / R1V3_BITS, i = col % R1V3_BITS;
+        unsigned int ub = prng_byte() & 1u;
+
+        prng_fill(tag[col], R1V3_NB);
+        memcpy(Qc[col], tag[col], R1V3_NB);
+        if (ub)
+            r1v3_xor(Qc[col], delta);
+        d[s] |= (uint8_t)((((val[s] >> i) & 1u) ^ ub) << i);
+        Q[col] = Qc[col];
+    }
+    for (unsigned int j = 0; j < R1V3_NMASK; j++) {
+        prng_fill(ubar[j], R1V3_NB);
+        prng_fill(vbar[j], R1V3_NB);
+        r1v3_mul(m, ubar[j], delta);
+        for (unsigned int k = 0; k < R1V3_NB; k++)
+            qbar[j * R1V3_NB + k] = vbar[j][k] ^ m[k];
+    }
+
+    /* Element tag = sum_i tag_i * alpha^i (Horner), alpha the embedded
+     * generator; E = the embedded value. */
+    r1v3_embed(alpha, 0x02);
+    for (unsigned int s = 0; s < R1V3_ELEMS; s++) {
+        memcpy(T[s], tag[s * R1V3_BITS + R1V3_BITS - 1u], R1V3_NB);
+        for (int i = (int)R1V3_BITS - 2; i >= 0; i--) {
+            r1v3_mul(m, T[s], alpha);
+            memcpy(T[s], m, R1V3_NB);
+            r1v3_xor(T[s], tag[s * R1V3_BITS + (unsigned int)i]);
+        }
+        r1v3_embed(E[s], val[s]);
+    }
+
+    /* Bit constraints, one per committed bit: (V^2, V), value 0. */
+    for (unsigned int col = 0; col < R1V3_COLS; col++) {
+        r1v3_mul(v0, tag[col], tag[col]);
+        r1v3_push(&h, v0, tag[col]);
+    }
+    /* MUL gate: key[a]*key[b] + Delta*key[m], degree 2 = the check degree.
+     * Its value a*b + m would be stream 2, which is not sent. */
+    r1v3_mul(v0, T[0], T[1]);
+    memcpy(v1, T[2], R1V3_NB);
+    r1v3_mul(m, T[0], E[1]);
+    r1v3_xor(v1, m);
+    r1v3_mul(m, T[1], E[0]);
+    r1v3_xor(v1, m);
+    r1v3_push(&h, v0, v1);
+    /* assert_zero(m + K): tag T[m], value m + K. */
+    r1v3_embed(ev, (uint8_t)(val[2] ^ K));
+    if (old_layout)
+        r1v3_push(&h, T[2], ev);
+    else
+        r1v3_push(&h, NULL, T[2]);
+    /* assert_equal(a, b): tag T[a] + T[b], value a + b. */
+    memcpy(v0, T[0], R1V3_NB);
+    r1v3_xor(v0, T[1]);
+    r1v3_embed(ev, (uint8_t)(val[0] ^ val[1]));
+    if (old_layout)
+        r1v3_push(&h, v0, ev);
+    else
+        r1v3_push(&h, NULL, v0);
+
+    for (unsigned int j = 0; j < 2; j++) {
+        uint8_t p0[R1V3_NB], p1[R1V3_NB];
+
+        r1v3_mul(p0, ch2, h.h0[j]);
+        r1v3_mul(p1, ch2 + R1V3_NB, h.h1[j]);
+        for (unsigned int k = 0; k < R1V3_NB; k++)
+            A[j][k] = p0[k] ^ p1[k];
+    }
+    r1v3_xor(A[0], vbar[0]);
+    r1v3_xor(A[1], ubar[0]);
+    a_in[0] = NULL;
+    a_in[1] = A[1];
+    a_in[2] = NULL;
+    rc = voleith_gf8_qs_verify_crt(c, NULL, R1V3_L, Q, d, qbar, delta, ch2,
+                                   a_in, a0v, 0);
+    if (rc == 0)
+        ret = (memcmp(a0v, A[0], R1V3_NB) == 0) ? 1 : 0;
+    voleith_gf8_circuit_free(c);
+    return ret;
+}
+
+static void
+test_r1_v3_cheating_prover(void)
+{
+    /* a = b = 0x53, m = a * b = K satisfies the circuit. */
+    const uint8_t a = 0x53, k = voleith_gf8_mul(0x53, 0x53);
+    const uint8_t b2 = 0xca, m2 = voleith_gf8_mul(0x53, 0xca);
+
+    prng_reset(0x52330001u);
+    check("R1 v3: the constant K is 0x53 squared", k == 0xb5);
+
+    /* The hand-written prover is right: the satisfying assignment is
+     * accepted, and more than once (fresh tags and challenges each run). */
+    check("R1 v3: hand-written prover, valid witness accepted",
+          r1v3_run(0, a, a, k) == 1);
+    check("R1 v3: hand-written prover, valid witness accepted again",
+          r1v3_run(0, a, a, k) == 1);
+
+    /* A wrong MUL output: a = b, the committed m is K, and a * a is not. */
+    check("R1 v3: wrong MUL output rejected", r1v3_run(0, b2, b2, k) == 0);
+    /* A violated assert_zero: a = b, m = a * a, which is not K. */
+    check("R1 v3: violated assert_zero rejected",
+          r1v3_run(0, b2, b2, voleith_gf8_mul(b2, b2)) == 0);
+    /* A violated assert_equal: a != b, m = a * b. */
+    check("R1 v3: violated assert_equal rejected", r1v3_run(0, a, b2, m2) == 0);
+
+    /* The 1.0.0 - 1.13.0 layout: the same two violations were accepted.  The
+     * valid witness in that layout must be rejected as well: the verifier
+     * no longer reads an assertion's coefficients from those streams. */
+    check("R1 v3: old layout, violated assert_zero rejected",
+          r1v3_run(1, b2, b2, voleith_gf8_mul(b2, b2)) == 0);
+    check("R1 v3: old layout, violated assert_equal rejected",
+          r1v3_run(1, a, b2, m2) == 0);
+    check("R1 v3: old layout, valid witness rejected",
+          r1v3_run(1, a, a, k) == 0);
 }
 
 /* =====================================================================
@@ -1647,6 +2038,8 @@ main(void)
     test_assert_product_inversion();
     test_assert_product_soundness();
     test_assert_product_forgery();
+    test_r1_opened_coefficient();
+    test_r1_v3_cheating_prover();
     test_assert_zero();
     test_assert_equal();
     test_xor_const_linear_map();

@@ -14,19 +14,20 @@
 #include "node_hash_bit_vt.h"
 #include "rs_opener_dem_shake_bit.h"
 
+#include "../proof/circuit_highdeg.h"
 #include "../proof/circuit_syndrome.h"
 #include "../proof/rs_opener_shake.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-#define NODE_BITS_MAX NODE_HASH_BIT_VT_MAX_NODE_BITS
+#define NODE_BITS_MAX VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS
 
 static void
-add_witness_run(voleith_circuit_t *c, size_t n, wire_id *out)
+add_witness_run(voleith_circuit_t *c, size_t n, voleith_wire_id *out)
 {
     for (size_t i = 0; i < n; i++) {
-        wire_id w = voleith_circuit_add_witness(c);
+        voleith_wire_id w = voleith_circuit_add_witness(c);
         if (out != NULL)
             out[i] = w;
     }
@@ -43,10 +44,10 @@ add_witness_run(voleith_circuit_t *c, size_t n, wire_id *out)
  */
 static int
 leaf_prefixed(voleith_circuit_t *c, const voleith_node_hash_bit_vt *vt,
-              uint8_t domain, const wire_id *data, size_t n_data,
-              wire_id *out_node)
+              uint8_t domain, const voleith_wire_id *data, size_t n_data,
+              voleith_wire_id *out_node)
 {
-    wire_id *buf = malloc((8u + n_data) * sizeof(wire_id));
+    voleith_wire_id *buf = malloc((8u + n_data) * sizeof(voleith_wire_id));
     size_t i;
 
     if (buf == NULL)
@@ -80,30 +81,33 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     size_t epoch_sk_bytes = 0, salt_bytes = 0;
     size_t key_bytes;
     const size_t IDX = VOLEITH_RSV1_BIT_REV_INDEX_BYTES;
-    wire_id *sk_wires = NULL, *attr_wires = NULL, *idrand_wires = NULL;
-    wire_id *sibling_wires = NULL, *dir_wires = NULL;
-    wire_id *epoch_sk_wires = NULL, *epoch_sib_wires = NULL, *salt_wires = NULL,
-            *epoch_dir_inst = NULL;
-    wire_id *key_wires = NULL;
-    wire_id epoch_root[NODE_BITS_MAX];
-    wire_id *root_inst = NULL, *c_inst = NULL;
-    wire_id *scope_inst = NULL, *t_inst = NULL, *bounds_inst = NULL;
-    wire_id *rev_lv = NULL, *rev_ln = NULL, *rev_ni = NULL, *rev_sib = NULL,
-            *rev_dir = NULL, *rev_root_inst = NULL;
-    wire_id *spent_lv = NULL, *spent_ln = NULL, *spent_ni = NULL,
-            *spent_sib = NULL, *spent_dir = NULL, *spent_root_inst = NULL;
-    wire_id *support_wires = NULL, *opener_id_wires = NULL,
-            *opener_s_inst = NULL, *opener_ct_inst = NULL;
+    voleith_wire_id *sk_wires = NULL, *attr_wires = NULL, *idrand_wires = NULL;
+    voleith_wire_id *sibling_wires = NULL, *dir_wires = NULL;
+    voleith_wire_id *epoch_sk_wires = NULL, *epoch_sib_wires = NULL,
+                    *salt_wires = NULL, *epoch_dir_inst = NULL;
+    voleith_wire_id *key_wires = NULL;
+    voleith_wire_id epoch_root[NODE_BITS_MAX];
+    voleith_wire_id *root_inst = NULL, *c_inst = NULL;
+    voleith_wire_id *scope_inst = NULL, *t_inst = NULL, *bounds_inst = NULL;
+    voleith_wire_id *rev_lv = NULL, *rev_ln = NULL, *rev_ni = NULL,
+                    *rev_sib = NULL, *rev_dir = NULL, *rev_root_inst = NULL;
+    voleith_wire_id *spent_lv = NULL, *spent_ln = NULL, *spent_ni = NULL,
+                    *spent_sib = NULL, *spent_dir = NULL,
+                    *spent_root_inst = NULL;
+    /* The opener id: opener_id_wires, or the head of idrand_wires (V4 on). */
+    const voleith_wire_id *id_wires = NULL;
+    voleith_wire_id *support_wires = NULL, *opener_id_wires = NULL,
+                    *opener_s_inst = NULL, *opener_ct_inst = NULL;
     const voleith_rs_opener_argus_params_t *op = NULL;
     int opener_enabled = 0;
     size_t op_support_bits = 0, op_id_bytes = 0;
-    wire_id *head = NULL;
-    wire_id leaf_node[NODE_BITS_MAX];
-    wire_id computed_root[NODE_BITS_MAX];
-    wire_id c_computed[NODE_BITS_MAX];
-    wire_id t_computed[NODE_BITS_MAX];
-    wire_id rev_root_c[NODE_BITS_MAX];
-    wire_id spent_root_c[NODE_BITS_MAX];
+    voleith_wire_id *head = NULL;
+    voleith_wire_id leaf_node[NODE_BITS_MAX];
+    voleith_wire_id computed_root[NODE_BITS_MAX];
+    voleith_wire_id c_computed[NODE_BITS_MAX];
+    voleith_wire_id t_computed[NODE_BITS_MAX];
+    voleith_wire_id rev_root_c[NODE_BITS_MAX];
+    voleith_wire_id spent_root_c[NODE_BITS_MAX];
     int rc = -1;
     size_t i;
 
@@ -116,7 +120,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     tree_vt = mcfg->tree_hash;
     owf_vt = mcfg->owf_hash ? mcfg->owf_hash : mcfg->tree_hash;
     W = tree_vt->node_bytes;
-    if (W == 0 || W > NODE_HASH_BIT_VT_MAX_NODE_BYTES)
+    if (W == 0 || W > VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BYTES)
         return -1;
     Wb = W * 8u;
 
@@ -166,19 +170,19 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     /* ---- external witness: sk | attrs | idrand | siblings | dirs ---- *
      * sk_bytes is 0 under V6; floor the alloc so calloc(0, ...) can't trip
      * the NULL check. */
-    sk_wires =
-        calloc(mcfg->sk_bytes ? mcfg->sk_bytes * 8u : 1u, sizeof(wire_id));
-    sibling_wires = calloc(mcfg->depth_m * Wb, sizeof(wire_id));
-    dir_wires = calloc(mcfg->depth_m, sizeof(wire_id));
+    sk_wires = calloc(mcfg->sk_bytes ? mcfg->sk_bytes * 8u : 1u,
+                      sizeof(voleith_wire_id));
+    sibling_wires = calloc(mcfg->depth_m * Wb, sizeof(voleith_wire_id));
+    dir_wires = calloc(mcfg->depth_m, sizeof(voleith_wire_id));
     if (sk_wires == NULL || sibling_wires == NULL || dir_wires == NULL)
         goto out;
     if (attr_total > 0) {
-        attr_wires = calloc(attr_total * 8u, sizeof(wire_id));
+        attr_wires = calloc(attr_total * 8u, sizeof(voleith_wire_id));
         if (attr_wires == NULL)
             goto out;
     }
     if (commit_total > 0) {
-        idrand_wires = calloc(commit_total * 8u, sizeof(wire_id));
+        idrand_wires = calloc(commit_total * 8u, sizeof(voleith_wire_id));
         if (idrand_wires == NULL)
             goto out;
     }
@@ -201,20 +205,36 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
         add_witness_run(c, commit_total * 8u, idrand_wires);
     }
 
-    /* ---- V5 opener external witness: support bits (byte-padded) | id ---- */
+    /* ---- V5 opener external witness: support bits (byte-padded) | id ---- *
+     * With the commitment (V4) on, the id is the first key_bytes of the
+     * commitment's id | rand witness: one witness, not a second copy that
+     * nothing would tie to the first (validate() requires commit_id_bytes ==
+     * key_bytes).  The identity the opener recovers and the leaf holds is
+     * then the identity the commitment is to.  With V4 off, the id is a
+     * witness run of its own after the support. */
     if (opener_enabled) {
-        support_wires = calloc(op_support_bits, sizeof(wire_id));
-        opener_id_wires = calloc(op_id_bytes * 8u, sizeof(wire_id));
-        if (support_wires == NULL || opener_id_wires == NULL)
+        support_wires = calloc(op_support_bits, sizeof(voleith_wire_id));
+        if (support_wires == NULL)
             goto out;
         layout.opener_support_off = WOFF(c, base_wit);
         layout.opener_support_bits = op_support_bits;
         layout.opener_support_bytes = (op_support_bits + 7u) / 8u;
         add_witness_run(c, op_support_bits, support_wires);
         add_witness_run(c, (8u - (op_support_bits % 8u)) % 8u, NULL);
-        layout.opener_id_off = WOFF(c, base_wit);
+        if (commit_enabled) {
+            if (cfg->commit_id_bytes != op_id_bytes)
+                goto out;
+            layout.opener_id_off = layout.commit_id_off;
+            id_wires = idrand_wires;
+        } else {
+            opener_id_wires = calloc(op_id_bytes * 8u, sizeof(voleith_wire_id));
+            if (opener_id_wires == NULL)
+                goto out;
+            layout.opener_id_off = WOFF(c, base_wit);
+            add_witness_run(c, op_id_bytes * 8u, opener_id_wires);
+            id_wires = opener_id_wires;
+        }
         layout.opener_id_bytes = op_id_bytes;
-        add_witness_run(c, op_id_bytes * 8u, opener_id_wires);
         layout.opener_enabled = 1;
     }
 
@@ -230,12 +250,12 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
 
     /* ---- V6 epoch external witness: sk_t | epoch siblings | salt ---- */
     if (epoch_enabled) {
-        epoch_sk_wires = calloc(epoch_sk_bytes * 8u, sizeof(wire_id));
-        epoch_sib_wires = calloc(cfg->depth_e * Wb, sizeof(wire_id));
+        epoch_sk_wires = calloc(epoch_sk_bytes * 8u, sizeof(voleith_wire_id));
+        epoch_sib_wires = calloc(cfg->depth_e * Wb, sizeof(voleith_wire_id));
         if (epoch_sk_wires == NULL || epoch_sib_wires == NULL)
             goto out;
         if (salt_bytes > 0) {
-            salt_wires = calloc(salt_bytes * 8u, sizeof(wire_id));
+            salt_wires = calloc(salt_bytes * 8u, sizeof(voleith_wire_id));
             if (salt_wires == NULL)
                 goto out;
         }
@@ -256,11 +276,11 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
 
     /* ---- revocation external witness -------------------------------- */
     if (rev_enabled) {
-        rev_lv = calloc(Wb, sizeof(wire_id));
-        rev_ln = calloc(Wb, sizeof(wire_id));
-        rev_ni = calloc(IDX * 8u, sizeof(wire_id));
-        rev_sib = calloc(mcfg->depth_r * Wb, sizeof(wire_id));
-        rev_dir = calloc(mcfg->depth_r, sizeof(wire_id));
+        rev_lv = calloc(Wb, sizeof(voleith_wire_id));
+        rev_ln = calloc(Wb, sizeof(voleith_wire_id));
+        rev_ni = calloc(IDX * 8u, sizeof(voleith_wire_id));
+        rev_sib = calloc(mcfg->depth_r * Wb, sizeof(voleith_wire_id));
+        rev_dir = calloc(mcfg->depth_r, sizeof(voleith_wire_id));
         if (rev_lv == NULL || rev_ln == NULL || rev_ni == NULL ||
             rev_sib == NULL || rev_dir == NULL)
             goto out;
@@ -286,11 +306,11 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
 
     /* ---- spent-set external witness --------------------------------- */
     if (spent_enabled) {
-        spent_lv = calloc(Wb, sizeof(wire_id));
-        spent_ln = calloc(Wb, sizeof(wire_id));
-        spent_ni = calloc(IDX * 8u, sizeof(wire_id));
-        spent_sib = calloc(cfg->depth_s * Wb, sizeof(wire_id));
-        spent_dir = calloc(cfg->depth_s, sizeof(wire_id));
+        spent_lv = calloc(Wb, sizeof(voleith_wire_id));
+        spent_ln = calloc(Wb, sizeof(voleith_wire_id));
+        spent_ni = calloc(IDX * 8u, sizeof(voleith_wire_id));
+        spent_sib = calloc(cfg->depth_s * Wb, sizeof(voleith_wire_id));
+        spent_dir = calloc(cfg->depth_s, sizeof(voleith_wire_id));
         if (spent_lv == NULL || spent_ln == NULL || spent_ni == NULL ||
             spent_sib == NULL || spent_dir == NULL)
             goto out;
@@ -315,7 +335,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     }
 
     /* ---- instance wires --------------------------------------------- */
-    root_inst = calloc(Wb, sizeof(wire_id));
+    root_inst = calloc(Wb, sizeof(voleith_wire_id));
     if (root_inst == NULL)
         goto out;
     layout.membership.inst_root_off = 0;
@@ -324,7 +344,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
         root_inst[i] = voleith_circuit_add_instance(c);
 
     if (commit_enabled) {
-        c_inst = calloc(Wb, sizeof(wire_id));
+        c_inst = calloc(Wb, sizeof(voleith_wire_id));
         if (c_inst == NULL)
             goto out;
         layout.inst_commit_off = IOFF(c, base_inst);
@@ -334,8 +354,8 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     }
 
     if (null_enabled) {
-        scope_inst = calloc(cfg->scope_bytes * 8u, sizeof(wire_id));
-        t_inst = calloc(Wb, sizeof(wire_id));
+        scope_inst = calloc(cfg->scope_bytes * 8u, sizeof(voleith_wire_id));
+        t_inst = calloc(Wb, sizeof(voleith_wire_id));
         if (scope_inst == NULL || t_inst == NULL)
             goto out;
         layout.inst_scope_off = IOFF(c, base_inst);
@@ -349,7 +369,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     }
 
     if (bounds_total > 0) {
-        bounds_inst = calloc(bounds_total * 8u, sizeof(wire_id));
+        bounds_inst = calloc(bounds_total * 8u, sizeof(voleith_wire_id));
         if (bounds_inst == NULL)
             goto out;
         layout.inst_bounds_off = IOFF(c, base_inst);
@@ -359,7 +379,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     }
 
     if (rev_enabled) {
-        rev_root_inst = calloc(Wb, sizeof(wire_id));
+        rev_root_inst = calloc(Wb, sizeof(voleith_wire_id));
         if (rev_root_inst == NULL)
             goto out;
         layout.membership.inst_rev_root_off = IOFF(c, base_inst);
@@ -369,7 +389,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     }
 
     if (spent_enabled) {
-        spent_root_inst = calloc(Wb, sizeof(wire_id));
+        spent_root_inst = calloc(Wb, sizeof(voleith_wire_id));
         if (spent_root_inst == NULL)
             goto out;
         layout.inst_spent_root_off = IOFF(c, base_inst);
@@ -381,7 +401,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     /* ---- V6 epoch directions: depth_e public instance bits (= bits of
      *      the public epoch index t), byte-padded. ---------------------- */
     if (epoch_enabled) {
-        epoch_dir_inst = calloc(cfg->depth_e, sizeof(wire_id));
+        epoch_dir_inst = calloc(cfg->depth_e, sizeof(voleith_wire_id));
         if (epoch_dir_inst == NULL)
             goto out;
         layout.inst_epoch_dirs_off = IOFF(c, base_inst);
@@ -395,8 +415,8 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
 
     /* ---- V5 opener instance: syndrome s bits (byte-padded) | ct -------- */
     if (opener_enabled) {
-        opener_s_inst = calloc(op->p, sizeof(wire_id));
-        opener_ct_inst = calloc(op_id_bytes * 8u, sizeof(wire_id));
+        opener_s_inst = calloc(op->p, sizeof(voleith_wire_id));
+        opener_ct_inst = calloc(op_id_bytes * 8u, sizeof(voleith_wire_id));
         if (opener_s_inst == NULL || opener_ct_inst == NULL)
             goto out;
         layout.inst_opener_s_off = IOFF(c, base_inst);
@@ -422,7 +442,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
         layout.epoch_path_invin_per_level = epoch_vt->inode_invin_bytes();
         layout.epoch_path_invin_bytes =
             cfg->depth_e * layout.epoch_path_invin_per_level;
-        if (merkle_bit_vt_path_circuit_secret_dir(
+        if (voleith_merkle_bit_vt_path_circuit_secret_dir(
                 c, epoch_vt, NULL, epoch_sk_wires, epoch_sk_bytes * 8u,
                 epoch_sib_wires, epoch_dir_inst, cfg->depth_e, epoch_root) != 0)
             goto out;
@@ -439,7 +459,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
         layout.membership.owf_invin_off = WOFF(c, base_wit);
         layout.membership.owf_invin_bytes =
             owf_vt->leaf_invin_bytes(leaf_total);
-        head = calloc(pre_bits, sizeof(wire_id));
+        head = calloc(pre_bits, sizeof(voleith_wire_id));
         if (head == NULL)
             goto out;
         /* leading field: epoch_root (V6) or sk (V1). */
@@ -450,7 +470,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
         /* V5: the opener id joins the leaf preimage so the ciphertext binds
          * to the ring member. */
         for (i = 0; opener_enabled && i < op_id_bytes * 8u; i++)
-            head[pos++] = opener_id_wires[i];
+            head[pos++] = id_wires[i];
         for (i = 0; i < salt_bytes * 8u; i++)
             head[pos++] = salt_wires[i];
         owf_vt->leaf_circuit(c, head, pre_bits, leaf_node);
@@ -461,7 +481,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
     layout.membership.path_invin_per_level = tree_vt->inode_invin_bytes();
     layout.membership.path_invin_bytes =
         mcfg->depth_m * layout.membership.path_invin_per_level;
-    if (merkle_bit_vt_path_from_leaf_node_secret_dir(
+    if (voleith_merkle_bit_vt_path_from_leaf_node_secret_dir(
             c, tree_vt, leaf_node, sibling_wires, dir_wires, mcfg->depth_m,
             computed_root) != 0)
         goto out;
@@ -489,8 +509,8 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
 
     /* ---- D. [V2] nullifier T = leaf_hash(0x02 || sk || scope) ------- */
     if (null_enabled) {
-        wire_id *np =
-            malloc((key_bytes + cfg->scope_bytes) * 8u * sizeof(wire_id));
+        voleith_wire_id *np = malloc((key_bytes + cfg->scope_bytes) * 8u *
+                                     sizeof(voleith_wire_id));
         if (np == NULL)
             goto out;
         for (i = 0; i < key_bytes * 8u; i++)
@@ -519,7 +539,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
 
         for (i = 0; i < schema->n_fields; i++) {
             size_t wbits = schema->fields[i].width_bytes * 8u;
-            const wire_id *field = attr_wires + attr_cursor;
+            const voleith_wire_id *field = attr_wires + attr_cursor;
 
             switch (schema->fields[i].pred) {
             case VOLEITH_RS_BIT_ATTR_PRED_EQ:
@@ -554,7 +574,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
             tree_vt->inode_invin_bytes();
         layout.membership.rev_path_invin_bytes =
             mcfg->depth_r * layout.membership.rev_path_invin_per_level;
-        if (indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
+        if (voleith_indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
                 c, tree_vt, NULL, leaf_node, Wb, rev_lv, rev_ln, rev_ni,
                 IDX * 8u, rev_sib, rev_dir, mcfg->depth_r, rev_root_c) != 0)
             goto out;
@@ -571,7 +591,7 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
         layout.spent_path_invin_per_level = tree_vt->inode_invin_bytes();
         layout.spent_path_invin_bytes =
             cfg->depth_s * layout.spent_path_invin_per_level;
-        if (indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
+        if (voleith_indexed_merkle_bit_vt_nonmember_circuit_secret_dir(
                 c, tree_vt, NULL, t_inst, Wb, spent_lv, spent_ln, spent_ni,
                 IDX * 8u, spent_sib, spent_dir, cfg->depth_s,
                 spent_root_c) != 0)
@@ -593,12 +613,41 @@ voleith_rs_bit_build_circuit(voleith_circuit_t *c,
         voleith_assert_syndrome_bit(c, support_wires, opener_s_inst, op->t,
                                     op->idx_bits, op->p, op->n0,
                                     cfg->opener_pk);
+        /*
+         * Uniform weight-t well-formedness, as in the GF(2^8) circuit
+         * (voleith_rs_opener_syndrome_gf8): the committed indices are
+         * strictly ascending, so distinct and in one order, and the last one
+         * is below n = n0 * p, so all are in range.  The syndrome does not
+         * depend on the order of the indices and ignores an index >= n, but
+         * the DEM keystream below hashes the packed support as committed.
+         * Without these constraints a signer could commit the support in
+         * another order, or with fewer than t columns, and publish a
+         * ciphertext the opener, who packs the decoded support ascending,
+         * decrypts to another identity.  Zero-slot constraints of degree
+         * idx_bits + 1 (voleith_assert_lt_highdeg_bit).
+         */
+        if (op->idx_bits >= 32u || (op->n >> op->idx_bits) != 0u)
+            goto out; /* n must fit the index width */
+        for (uint32_t k = 0; k + 1u < op->t; k++)
+            voleith_assert_lt_highdeg_bit(
+                c, support_wires + (size_t)k * op->idx_bits,
+                support_wires + (size_t)(k + 1u) * op->idx_bits, op->idx_bits);
+        {
+            voleith_wire_id n_wires[32]; /* n, most significant bit first */
+
+            for (uint32_t b = 0; b < op->idx_bits; b++)
+                n_wires[b] = voleith_circuit_add_const(
+                    c, (uint8_t)((op->n >> (op->idx_bits - 1u - b)) & 1u));
+            voleith_assert_lt_highdeg_bit(
+                c, support_wires + (size_t)(op->t - 1u) * op->idx_bits, n_wires,
+                op->idx_bits);
+        }
         /* DEM: ct == id XOR SHAKE(ds_iv || pack(support)); the support wires
          * are SHARED with the syndrome (the binding). */
         layout.opener_dem_invin_off = WOFF(c, base_wit);
         voleith_rs_opener_dem_shake_bit(
             c, fn, dem_ds_iv, VOLEITH_RS_OPENER_ARGUS_DS_IV_BYTES,
-            support_wires, op->t, op->idx_bits, op->msg_bytes, opener_id_wires,
+            support_wires, op->t, op->idx_bits, op->msg_bytes, id_wires,
             opener_ct_inst, op_id_bytes);
         layout.opener_dem_invin_bytes =
             WOFF(c, base_wit) - layout.opener_dem_invin_off;

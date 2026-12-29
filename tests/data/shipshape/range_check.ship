@@ -1,0 +1,22 @@
+# Range check on a hashed value, for the v2 parameter sets.  The prover
+# knows a 4-byte value (byte 0 least significant) and a 12-byte salt whose
+# aes_dm_norm leaf hash is the public digest, and shows that
+# low <= value <= high for two public 4-byte bounds.
+#
+# ASSERT_IN_RANGE is built from gates (two comparisons, 48 multiplications
+# per byte of the value), so the circuit stays at opening degree 2.  The
+# digest is compared with one vector ASSERT_EQUAL.
+.shipshape 2
+field GF(2^8) irreducible 0x11B
+stdlib crypto-v1
+
+WITNESS -> %value : byte[4]
+WITNESS -> %salt : byte[12]
+INSTANCE -> %digest : byte[16]
+INSTANCE -> %low : byte[4]
+INSTANCE -> %high : byte[4]
+
+stdlib/crypto/node_hash/leaf[aes_dm_norm](%value ++ %salt) -> %d
+ASSERT_EQUAL %d %digest
+
+ASSERT_IN_RANGE %value %low %high

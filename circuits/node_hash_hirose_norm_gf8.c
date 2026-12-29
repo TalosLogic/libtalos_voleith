@@ -5,14 +5,14 @@
  * node_hash_hirose_norm_gf8.c - Hirose double-block node-hash vts with
  * the FAEST paired-round norm S-box.  See node_hash_hirose_norm_gf8.h.
  *
- * The Hirose construction bodies are shared with the frozen vts through
+ * The Hirose construction bodies are shared with the d7 vts through
  * node_hash_hirose_gf8_internal.h; this file is the norm instantiation,
- * driving the shared skeletons with norm = 1.  Same node output as the
- * frozen vts, smaller witness (per-iteration 388 vs 500).  The AES-256
- * key schedule stays frozen; round count (14) and the c constants are
- * untouched, so the dense-c / full-round quantum-collision posture is
- * preserved.  The software helpers (leaf_hash / inode_hash) are reused
- * unchanged: the node output is identical, so they carry no norm flag.
+ * driving the shared skeletons with norm = 1 (per-iteration witness
+ * 388).  Round count (14) and the c constants do not depend on the data
+ * path, so the dense-c / full-round quantum-collision posture is
+ * preserved.  The software helpers (leaf_hash / inode_hash) are shared
+ * too: the node output does not depend on the data path, so they carry
+ * no norm flag.
  */
 
 #include "node_hash_hirose_norm_gf8.h"
@@ -23,24 +23,25 @@
  * ================================================================ */
 
 size_t
-hirose_norm_gf8_iteration_witness_bytes(void)
+voleith_hirose_norm_gf8_iteration_witness_bytes(void)
 {
     return HIROSE_NORM_GF8_ITERATION_WITNESS_BYTES;
 }
 
 void
-hirose_norm_gf8_iteration_circuit(voleith_gf8_circuit_t *c,
-                                  const gf8_wire_id G[16],
-                                  const gf8_wire_id H[16],
-                                  const gf8_wire_id M[16],
-                                  const uint8_t c_const[16],
-                                  gf8_wire_id G_out[16], gf8_wire_id H_out[16])
+voleith_hirose_norm_gf8_iteration_circuit(voleith_gf8_circuit_t *c,
+                                          const voleith_gf8_wire_id G[16],
+                                          const voleith_gf8_wire_id H[16],
+                                          const voleith_gf8_wire_id M[16],
+                                          const uint8_t c_const[16],
+                                          voleith_gf8_wire_id G_out[16],
+                                          voleith_gf8_wire_id H_out[16])
 {
     nh_hirose_iteration_circuit(c, G, H, M, c_const, G_out, H_out, 1);
 }
 
 void
-hirose_norm_gf8_iteration_build_witness(
+voleith_hirose_norm_gf8_iteration_build_witness(
     const uint8_t G[16], const uint8_t H[16], const uint8_t M[16],
     const uint8_t c_const[16],
     uint8_t inv_out[HIROSE_NORM_GF8_ITERATION_WITNESS_BYTES], uint8_t G_out[16],
@@ -120,31 +121,36 @@ hirose_norm_inode_build_witness(const uint8_t *left, const uint8_t *right,
 
 static void
 hirose_norm_fixed32_leaf_circuit(voleith_gf8_circuit_t *c,
-                                 const gf8_wire_id *leaf_data,
-                                 size_t leaf_data_bytes, gf8_wire_id *out_node)
+                                 const voleith_gf8_wire_id *leaf_data,
+                                 size_t leaf_data_bytes,
+                                 voleith_gf8_wire_id *out_node)
 {
     nh_hirose_fixed32_leaf_circuit(c, leaf_data, leaf_data_bytes, out_node, 1);
 }
 
 static void
 hirose_norm_fixed96_leaf_circuit(voleith_gf8_circuit_t *c,
-                                 const gf8_wire_id *leaf_data,
-                                 size_t leaf_data_bytes, gf8_wire_id *out_node)
+                                 const voleith_gf8_wire_id *leaf_data,
+                                 size_t leaf_data_bytes,
+                                 voleith_gf8_wire_id *out_node)
 {
     nh_hirose_fixed96_leaf_circuit(c, leaf_data, leaf_data_bytes, out_node, 1);
 }
 
 static void
 hirose_norm_variable_leaf_circuit(voleith_gf8_circuit_t *c,
-                                  const gf8_wire_id *leaf_data,
-                                  size_t leaf_data_bytes, gf8_wire_id *out_node)
+                                  const voleith_gf8_wire_id *leaf_data,
+                                  size_t leaf_data_bytes,
+                                  voleith_gf8_wire_id *out_node)
 {
     nh_hirose_variable_leaf_circuit(c, leaf_data, leaf_data_bytes, out_node, 1);
 }
 
 static void
-hirose_norm_inode_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *left,
-                          const gf8_wire_id *right, gf8_wire_id *out_node)
+hirose_norm_inode_circuit(voleith_gf8_circuit_t *c,
+                          const voleith_gf8_wire_id *left,
+                          const voleith_gf8_wire_id *right,
+                          voleith_gf8_wire_id *out_node)
 {
     nh_hirose_inode_circuit(c, left, right, out_node, 1);
 }
@@ -152,13 +158,14 @@ hirose_norm_inode_circuit(voleith_gf8_circuit_t *c, const gf8_wire_id *left,
 /* ================================================================
  * vt instances
  *
- * node_bytes / cr_bits / fixed_leaf_bytes / leaf_block_bytes match the
- * frozen twins exactly (identical node output).  The software hash
- * slots reuse the shared helpers directly (no norm-specific path).
+ * node_bytes / cr_bits / fixed_leaf_bytes / leaf_block_bytes are those
+ * of the 1.x vts of the same names without the suffix (identical node
+ * output).  The software hash slots reuse the shared helpers directly
+ * (no norm-specific path).
  * ================================================================ */
 
-_Static_assert(32 <= MERKLE_VT_MAX_NODE_BYTES,
-               "hirose node_bytes exceeds MERKLE_VT_MAX_NODE_BYTES");
+_Static_assert(32 <= VOLEITH_MERKLE_VT_MAX_NODE_BYTES,
+               "hirose node_bytes exceeds VOLEITH_MERKLE_VT_MAX_NODE_BYTES");
 
 const voleith_node_hash_vt voleith_node_hash_hirose_fixed32_norm = {
     .name = "hirose-aes-256-fixed32-norm",

@@ -6,12 +6,12 @@
  *
  * Tests:
  *   1: S-box circuit evaluated on all 256 inputs matches AES SBOX table
- *   2: S-box AND gate count == 36 per invocation
+ *   2: S-box AND gate count == 32 per invocation
  *   3: AES-128 circuit evaluates NIST test vector correctly
- *   4: AES-128 AND gate count == 7200 (200 S-boxes × 36 ANDs)
+ *   4: AES-128 AND gate count == 6400 (200 S-boxes × 32 ANDs)
  *   5: AES-128 correct constraint check (valid witness passes, wrong key fails)
  *   6: AES-256 circuit evaluates NIST test vector correctly
- *   7: AES-256 AND gate count == 9936 (276 S-boxes × 36 ANDs)
+ *   7: AES-256 AND gate count == 8832 (276 S-boxes × 32 ANDs)
  */
 
 #include "aes_circuit.h"
@@ -95,7 +95,7 @@ sbox_ref(uint8_t x)
 /* Evaluate circuit on packed witness/instance, return the value of 8 output wires. */
 static uint8_t
 eval_byte_wires(voleith_circuit_t *c, const uint8_t *witness,
-                const uint8_t *instance, const wire_id out[8])
+                const uint8_t *instance, const voleith_wire_id out[8])
 {
     size_t n_wires = voleith_circuit_wire_count(c);
     uint8_t *vals = calloc((n_wires + 7) / 8, 1);
@@ -112,7 +112,7 @@ eval_byte_wires(voleith_circuit_t *c, const uint8_t *witness,
 /* Evaluate circuit and return values of 128 output wires as 16 bytes. */
 static void
 eval_block_wires(voleith_circuit_t *c, const uint8_t *witness,
-                 const uint8_t *instance, const wire_id out[128],
+                 const uint8_t *instance, const voleith_wire_id out[128],
                  uint8_t block[16])
 {
     size_t n_wires = voleith_circuit_wire_count(c);
@@ -125,7 +125,7 @@ eval_block_wires(voleith_circuit_t *c, const uint8_t *witness,
     for (int i = 0; i < 16; i++) {
         block[i] = 0;
         for (int b = 0; b < 8; b++) {
-            wire_id w = out[i * 8 + b];
+            voleith_wire_id w = out[i * 8 + b];
             block[i] |= (uint8_t)(((vals[w / 8] >> (w % 8)) & 1) << b);
         }
     }
@@ -149,11 +149,11 @@ test_sbox_all_inputs(void)
 
     for (int x = 0; x < 256 && ok; x++) {
         voleith_circuit_t *c = voleith_circuit_new();
-        wire_id in[8], out[8];
+        voleith_wire_id in[8], out[8];
         for (int b = 0; b < 8; b++)
             in[b] = voleith_circuit_add_witness(c);
 
-        aes_sbox_circuit(c, in, out);
+        voleith_aes_sbox_circuit(c, in, out);
 
         /* Build witness: byte value x */
         uint8_t witness[1] = {(uint8_t)x};
@@ -178,15 +178,15 @@ static void
 test_sbox_and_count(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id in[8], out[8];
+    voleith_wire_id in[8], out[8];
     for (int b = 0; b < 8; b++)
         in[b] = voleith_circuit_add_witness(c);
 
     size_t and_before = voleith_circuit_and_gate_count(c);
-    aes_sbox_circuit(c, in, out);
+    voleith_aes_sbox_circuit(c, in, out);
     size_t and_after = voleith_circuit_and_gate_count(c);
 
-    check("S-box uses 36 AND gates", (and_after - and_before) == 36);
+    check("S-box uses 32 AND gates", (and_after - and_before) == 32);
     voleith_circuit_free(c);
 }
 
@@ -215,17 +215,17 @@ test_aes128_nist_vector(void)
     voleith_circuit_t *c = voleith_circuit_new();
 
     /* Key as witness wires (128 bits). */
-    wire_id key_wires[128];
+    voleith_wire_id key_wires[128];
     for (int i = 0; i < 128; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
 
     /* Plaintext as instance wires (128 bits). */
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
 
-    wire_id ct_wires[128];
-    aes128_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_wire_id ct_wires[128];
+    voleith_aes128_circuit(c, key_wires, pt_wires, ct_wires);
 
     /* Build witness and instance from known values. */
     uint8_t witness[16], instance[16];
@@ -265,20 +265,20 @@ test_aes128_and_count(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[128];
+    voleith_wire_id key_wires[128];
     for (int i = 0; i < 128; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
+    voleith_wire_id ct_wires[128];
 
     size_t and_before = voleith_circuit_and_gate_count(c);
-    aes128_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_aes128_circuit(c, key_wires, pt_wires, ct_wires);
     size_t and_count = voleith_circuit_and_gate_count(c) - and_before;
 
-    /* 200 S-box calls (160 encryption + 40 key schedule) × 36 ANDs = 7200. */
-    check("AES-128 uses 7200 AND gates (200 S-boxes × 36)", and_count == 7200);
+    /* 200 S-box calls (160 encryption + 40 key schedule) × 32 ANDs = 6400. */
+    check("AES-128 uses 6400 AND gates (200 S-boxes × 32)", and_count == 6400);
     printf("    AES-128 AND gate count: %zu\n", and_count);
 
     voleith_circuit_free(c);
@@ -302,18 +302,18 @@ test_aes128_constraint_check(void)
 
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[128];
+    voleith_wire_id key_wires[128];
     for (int i = 0; i < 128; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
-    aes128_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_wire_id ct_wires[128];
+    voleith_aes128_circuit(c, key_wires, pt_wires, ct_wires);
 
     /* Add instance wires for expected ciphertext and assert equality. */
     for (int i = 0; i < 128; i++) {
-        wire_id expected = voleith_circuit_add_instance(c);
+        voleith_wire_id expected = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, ct_wires[i], expected);
     }
 
@@ -365,14 +365,14 @@ test_aes256_nist_vector(void)
 
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[256];
+    voleith_wire_id key_wires[256];
     for (int i = 0; i < 256; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
-    aes256_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_wire_id ct_wires[128];
+    voleith_aes256_circuit(c, key_wires, pt_wires, ct_wires);
 
     uint8_t witness[32], instance[16];
     memcpy(witness, key, 32);
@@ -418,14 +418,14 @@ test_aes128_faest_vector(void)
 
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[128];
+    voleith_wire_id key_wires[128];
     for (int i = 0; i < 128; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
-    aes128_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_wire_id ct_wires[128];
+    voleith_aes128_circuit(c, key_wires, pt_wires, ct_wires);
 
     uint8_t witness[16], instance[16];
     pack_bits_128(key, witness);
@@ -463,14 +463,14 @@ test_aes256_faest_vector(void)
 
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[256];
+    voleith_wire_id key_wires[256];
     for (int i = 0; i < 256; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
-    aes256_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_wire_id ct_wires[128];
+    voleith_aes256_circuit(c, key_wires, pt_wires, ct_wires);
 
     uint8_t witness[32], instance[16];
     memcpy(witness, key, 32);
@@ -502,14 +502,14 @@ test_aes128_cavp_zeros(void)
 
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[128];
+    voleith_wire_id key_wires[128];
     for (int i = 0; i < 128; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
-    aes128_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_wire_id ct_wires[128];
+    voleith_aes128_circuit(c, key_wires, pt_wires, ct_wires);
 
     uint8_t witness[16], instance[16];
     memcpy(witness, key, 16);
@@ -540,14 +540,14 @@ test_aes256_cavp_zeros(void)
 
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[256];
+    voleith_wire_id key_wires[256];
     for (int i = 0; i < 256; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
-    aes256_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_wire_id ct_wires[128];
+    voleith_aes256_circuit(c, key_wires, pt_wires, ct_wires);
 
     uint8_t witness[32], instance[16];
     memcpy(witness, key, 32);
@@ -570,20 +570,20 @@ test_aes256_and_count(void)
 {
     voleith_circuit_t *c = voleith_circuit_new();
 
-    wire_id key_wires[256];
+    voleith_wire_id key_wires[256];
     for (int i = 0; i < 256; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
-    wire_id ct_wires[128];
+    voleith_wire_id ct_wires[128];
 
     size_t and_before = voleith_circuit_and_gate_count(c);
-    aes256_circuit(c, key_wires, pt_wires, ct_wires);
+    voleith_aes256_circuit(c, key_wires, pt_wires, ct_wires);
     size_t and_count = voleith_circuit_and_gate_count(c) - and_before;
 
-    /* 276 S-box calls (224 encryption + 52 key schedule) × 36 ANDs = 9936. */
-    check("AES-256 uses 9936 AND gates (276 S-boxes × 36)", and_count == 9936);
+    /* 276 S-box calls (224 encryption + 52 key schedule) × 32 ANDs = 8832. */
+    check("AES-256 uses 8832 AND gates (276 S-boxes × 32)", and_count == 8832);
     printf("    AES-256 AND gate count: %zu\n", and_count);
 
     voleith_circuit_free(c);

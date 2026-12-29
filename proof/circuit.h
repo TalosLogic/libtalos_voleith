@@ -21,10 +21,10 @@
  *
  * Usage pattern:
  *   voleith_circuit_t *c = voleith_circuit_new();
- *   wire_id k = voleith_circuit_add_witness(c);   // key bit
- *   wire_id p = voleith_circuit_add_instance(c);  // plaintext bit
- *   wire_id a = voleith_circuit_add_and(c, k, p);
- *   wire_id x = voleith_circuit_add_xor(c, a, k);
+ *   voleith_wire_id k = voleith_circuit_add_witness(c);   // key bit
+ *   voleith_wire_id p = voleith_circuit_add_instance(c);  // plaintext bit
+ *   voleith_wire_id a = voleith_circuit_add_and(c, k, p);
+ *   voleith_wire_id x = voleith_circuit_add_xor(c, a, k);
  *   voleith_circuit_assert_zero(c, x);             // constrain output
  *   // ... prove/verify with this circuit ...
  *   voleith_circuit_free(c);
@@ -37,15 +37,15 @@
 #include <stddef.h>
 
 /* Wire identifier - index into the circuit's wire table */
-typedef uint32_t wire_id;
+typedef uint32_t voleith_wire_id;
 
 /* Sentinel for "no wire" / invalid wire */
-#define WIRE_ID_INVALID UINT32_MAX
+#define VOLEITH_WIRE_ID_INVALID UINT32_MAX
 
 /*
  * Maximum stack allocation for circuit-related buffers (VLAs and stack/heap
  * hybrids).  One place to change if the threshold ever needs adjusting.
- * Expressed in bytes; wire-count limits derive from this via sizeof(wire_id).
+ * Expressed in bytes; wire-count limits derive from this via sizeof(voleith_wire_id).
  */
 #define VOLEITH_STACK_BUF_MAX 4096u
 
@@ -57,44 +57,45 @@ typedef uint32_t wire_id;
  * XOR, AND, NOT wires are gate outputs computed from input wires.
  */
 typedef enum {
-    WIRE_KIND_WITNESS,  /* private input: bit from the witness vector */
-    WIRE_KIND_INSTANCE, /* public input: bit from the instance vector */
-    WIRE_KIND_CONST,    /* constant bit (0 or 1) */
-    WIRE_KIND_XOR,      /* output = a XOR b  (free in QuickSilver) */
-    WIRE_KIND_AND,      /* output = a AND b  (costs one mult check) */
-    WIRE_KIND_NOT,      /* output = NOT a    (= a XOR 1, free) */
-} wire_kind_t;
+    VOLEITH_WIRE_KIND_WITNESS,  /* private input: bit from the witness vector */
+    VOLEITH_WIRE_KIND_INSTANCE, /* public input: bit from the instance vector */
+    VOLEITH_WIRE_KIND_CONST,    /* constant bit (0 or 1) */
+    VOLEITH_WIRE_KIND_XOR,      /* output = a XOR b  (free in QuickSilver) */
+    VOLEITH_WIRE_KIND_AND,      /* output = a AND b  (costs one mult check) */
+    VOLEITH_WIRE_KIND_NOT,      /* output = NOT a    (= a XOR 1, free) */
+} voleith_wire_kind_t;
 
 /*
  * A single wire entry. For primary inputs (WITNESS/INSTANCE/CONST), the
  * input fields are unused. For gates, `a` and `b` hold the input wire IDs
- * (b is WIRE_ID_INVALID for unary gates like NOT).
+ * (b is VOLEITH_WIRE_ID_INVALID for unary gates like NOT).
  */
 typedef struct {
-    wire_kind_t kind;
-    wire_id a;         /* first input wire, or WIRE_ID_INVALID */
-    wire_id b;         /* second input wire, or WIRE_ID_INVALID */
-    uint8_t const_bit; /* for WIRE_KIND_CONST: the fixed value (0 or 1) */
-} wire_entry_t;
+    voleith_wire_kind_t kind;
+    voleith_wire_id a; /* first input wire, or VOLEITH_WIRE_ID_INVALID */
+    voleith_wire_id b; /* second input wire, or VOLEITH_WIRE_ID_INVALID */
+    uint8_t
+        const_bit; /* for VOLEITH_WIRE_KIND_CONST: the fixed value (0 or 1) */
+} voleith_wire_entry_t;
 
 /*
  * Constraint types - assertions that the verifier checks.
  */
 typedef enum {
-    CONSTRAINT_ZERO,  /* assert wire a == 0 */
-    CONSTRAINT_EQUAL, /* assert wire a == wire b */
-} constraint_kind_t;
+    VOLEITH_CONSTRAINT_ZERO,  /* assert wire a == 0 */
+    VOLEITH_CONSTRAINT_EQUAL, /* assert wire a == wire b */
+} voleith_constraint_kind_t;
 
 /*
  * A single constraint entry.
- * For CONSTRAINT_ZERO, only `a` is used (b = WIRE_ID_INVALID).
- * For CONSTRAINT_EQUAL, both `a` and `b` are used.
+ * For VOLEITH_CONSTRAINT_ZERO, only `a` is used (b = VOLEITH_WIRE_ID_INVALID).
+ * For VOLEITH_CONSTRAINT_EQUAL, both `a` and `b` are used.
  */
 typedef struct {
-    constraint_kind_t kind;
-    wire_id a;
-    wire_id b;
-} constraint_entry_t;
+    voleith_constraint_kind_t kind;
+    voleith_wire_id a;
+    voleith_wire_id b;
+} voleith_constraint_entry_t;
 
 /*
  * The circuit - opaque type, constructed via the builder API below.
@@ -119,7 +120,7 @@ void voleith_circuit_free(voleith_circuit_t *c);
 /* ================================================================
  * Builder API - add wires and gates
  *
- * All functions return WIRE_ID_INVALID on allocation failure.
+ * All functions return VOLEITH_WIRE_ID_INVALID on allocation failure.
  * Allocation failures are also recorded in an internal flag readable
  * via voleith_circuit_ok(); callers may defer error handling until
  * the circuit is complete rather than checking every call.
@@ -130,34 +131,37 @@ void voleith_circuit_free(voleith_circuit_t *c);
  * Witness wires are assigned bit indices 0, 1, 2, ... in order of
  * declaration. The prover supplies their values; the verifier does not.
  */
-wire_id voleith_circuit_add_witness(voleith_circuit_t *c);
+voleith_wire_id voleith_circuit_add_witness(voleith_circuit_t *c);
 
 /*
  * Declare an instance (public input) wire.
  * Instance wires are assigned bit indices 0, 1, 2, ... in order of
  * declaration. Both prover and verifier know these values.
  */
-wire_id voleith_circuit_add_instance(voleith_circuit_t *c);
+voleith_wire_id voleith_circuit_add_instance(voleith_circuit_t *c);
 
 /*
  * Add a constant wire carrying the fixed bit value `bit` (0 or 1).
  */
-wire_id voleith_circuit_add_const(voleith_circuit_t *c, uint8_t bit);
+voleith_wire_id voleith_circuit_add_const(voleith_circuit_t *c, uint8_t bit);
 
 /*
  * Add an XOR gate: output = a XOR b. Free in QuickSilver.
  */
-wire_id voleith_circuit_add_xor(voleith_circuit_t *c, wire_id a, wire_id b);
+voleith_wire_id voleith_circuit_add_xor(voleith_circuit_t *c, voleith_wire_id a,
+                                        voleith_wire_id b);
 
 /*
  * Add an AND gate: output = a AND b. Costs one QuickSilver mult check.
  */
-wire_id voleith_circuit_add_and(voleith_circuit_t *c, wire_id a, wire_id b);
+voleith_wire_id voleith_circuit_add_and(voleith_circuit_t *c, voleith_wire_id a,
+                                        voleith_wire_id b);
 
 /*
  * Add a NOT gate: output = NOT a (= a XOR 1). Free in QuickSilver.
  */
-wire_id voleith_circuit_add_not(voleith_circuit_t *c, wire_id a);
+voleith_wire_id voleith_circuit_add_not(voleith_circuit_t *c,
+                                        voleith_wire_id a);
 
 /* ================================================================
  * Constraints - assertions on output wires
@@ -172,14 +176,15 @@ wire_id voleith_circuit_add_not(voleith_circuit_t *c, wire_id a);
  * internal alloc_ok flag is cleared. Callers must check
  * voleith_circuit_ok() before passing the circuit to prove / verify.
  */
-void voleith_circuit_assert_zero(voleith_circuit_t *c, wire_id w);
+void voleith_circuit_assert_zero(voleith_circuit_t *c, voleith_wire_id w);
 
 /*
  * Assert that wire a equals wire b.
  * Implemented as assert_zero(a XOR b). See assert_zero for the
  * OOM contract.
  */
-void voleith_circuit_assert_equal(voleith_circuit_t *c, wire_id a, wire_id b);
+void voleith_circuit_assert_equal(voleith_circuit_t *c, voleith_wire_id a,
+                                  voleith_wire_id b);
 
 /* ================================================================
  * Introspection
@@ -212,6 +217,10 @@ void voleith_circuit_set_max_qs_degree(voleith_circuit_t *c, uint32_t d);
  * registered via voleith_circuit_set_max_qs_degree; the accessor exists so the
  * serialization, transcript, and QS layers are parameterized by d rather than
  * hardcoding 2.  d is derived per-circuit and is NOT transmitted on the wire.
+ *
+ * A v2 parameter set proves d == 2 only (VOLEITH_QS_D_V2, qs_degree.h): prove
+ * and verify return an error for a circuit with d > 2 on a v2 set.  High-degree
+ * and syndrome constraints (Keccak, SHA-3, SHAKE) therefore need a v3 set.
  */
 unsigned int voleith_circuit_qs_degree(const voleith_circuit_t *c);
 
@@ -234,7 +243,7 @@ int voleith_circuit_ok(const voleith_circuit_t *c);
  * are strictly less than i - the topological-order property the
  * evaluator relies on.  For each constraint, requires referenced wire
  * ids to be less than n_wires.  Primary input wires (WITNESS,
- * INSTANCE, CONST) have unused a/b fields (WIRE_ID_INVALID) and are
+ * INSTANCE, CONST) have unused a/b fields (VOLEITH_WIRE_ID_INVALID) and are
  * skipped.
  *
  * Returns 0 on success, -1 if any reference is out of range or c is
@@ -251,13 +260,13 @@ int voleith_circuit_validate(const voleith_circuit_t *c);
  * Returns pointer to the internal array of n_wires entries.
  * Valid until the next modification of the circuit.
  */
-const wire_entry_t *voleith_circuit_wires(const voleith_circuit_t *c);
+const voleith_wire_entry_t *voleith_circuit_wires(const voleith_circuit_t *c);
 
 /*
  * Read-only access to the constraint table.
  * Returns pointer to the internal array of n_constraints entries.
  */
-const constraint_entry_t *
+const voleith_constraint_entry_t *
 voleith_circuit_constraints(const voleith_circuit_t *c);
 
 /* ================================================================
@@ -274,7 +283,15 @@ voleith_circuit_constraints(const voleith_circuit_t *c);
  *             ceil(wire_count / 8) bytes). wire_vals[i] gives bit i.
  *
  * Returns 1 if all constraints are satisfied, 0 otherwise.
- * Returns -1 on error (NULL circuit or NULL output buffer).
+ * Returns -1 on error: a NULL circuit or output buffer, or a failed
+ * allocation (the check of a syndrome entry allocates).
+ *
+ * Every relation the prover checks is evaluated: the assertions, the
+ * syndrome entries and the three high-degree relations (less-than, the
+ * Keccak round match, the monomial).  A circuit with a high-degree entry
+ * of another relation, or of a shape the validator refuses (the wire count
+ * and degree of each relation, the base round of a round match), evaluates
+ * to 0 whatever the witness is.
  */
 int voleith_circuit_eval(const voleith_circuit_t *c, const uint8_t *witness,
                          const uint8_t *instance, uint8_t *wire_vals);
@@ -283,9 +300,18 @@ int voleith_circuit_eval(const voleith_circuit_t *c, const uint8_t *witness,
  * Check whether all constraints are satisfied given a wire_vals buffer
  * produced by voleith_circuit_eval().
  *
- * Returns 1 if all constraints pass, 0 if any fail.
+ * Returns 1 if all constraints pass, 0 if any fail, -1 if an allocation
+ * failed (the check of a syndrome entry allocates).  A result other than 1
+ * does not say the witness is wrong when it is -1.
  */
 int voleith_circuit_check_constraints(const voleith_circuit_t *c,
                                       const uint8_t *wire_vals);
+
+/*
+ * ell = witness_count + and_gate_count: the number of committed bits (VOLE
+ * slots) a proof of the circuit uses.  The counterparts for the other
+ * circuit types are voleith_gf8_qs_ell and voleith_gf16_qs_ell.
+ */
+size_t voleith_qs_ell(const voleith_circuit_t *circuit);
 
 #endif /* VOLEITH_CIRCUIT_H */

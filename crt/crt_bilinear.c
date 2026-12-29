@@ -17,7 +17,7 @@
  *
  * Still to come (needed by a few places, built later in T1.2): the
  * CRT-over-small-places construction (mu(7), mu(9)) and the F4 tower for
- * degree-6 and degree-8 residues.  vcrt_bilin_full returns -1 for widths
+ * degree-6 and degree-8 residues.  voleith_vcrt_bilin_full returns -1 for widths
  * that would need them.
  */
 
@@ -821,7 +821,7 @@ build_f4(uint32_t q, unsigned int d, vcrt_bilin_t *out)
 }
 
 int
-vcrt_bilin_full(unsigned int n, vcrt_bilin_t *out)
+voleith_vcrt_bilin_full(unsigned int n, vcrt_bilin_t *out)
 {
     if (out == NULL)
         return -1;
@@ -829,7 +829,7 @@ vcrt_bilin_full(unsigned int n, vcrt_bilin_t *out)
 }
 
 int
-vcrt_bilin_short(unsigned int n, vcrt_bilin_t *out)
+voleith_vcrt_bilin_short(unsigned int n, vcrt_bilin_t *out)
 {
     if (out == NULL)
         return -1;
@@ -837,7 +837,7 @@ vcrt_bilin_short(unsigned int n, vcrt_bilin_t *out)
 }
 
 int
-vcrt_bilin_residue_f4(uint32_t q, unsigned int d, vcrt_bilin_t *out)
+voleith_vcrt_bilin_residue_f4(uint32_t q, unsigned int d, vcrt_bilin_t *out)
 {
     if (out == NULL)
         return -1;

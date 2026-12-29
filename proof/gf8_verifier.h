@@ -78,12 +78,16 @@ int voleith_gf8_qs_verify_ex(const voleith_gf8_circuit_t *circuit,
  * prepended (spec Figs 7.18/7.19).  Q carries only the ell*8 witness+mul
  * bit-columns (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.  Serial.
  */
+/* ell_pfx: S8 (SEC-6) derived-prefix elements prepended to the committed
+ * vector (lambda/8 = nb on the v3 proof path, 0 for a prefix-free committed
+ * vector); Q (8*ell bit-rows) and d are sized for ell_pfx + the circuit's
+ * committed elements.  The verifier never needs the prefix value. */
 int voleith_gf8_qs_verify_crt(const voleith_gf8_circuit_t *circuit,
                               const uint8_t *instance, unsigned int lambda,
                               const uint8_t **Q, const uint8_t *d,
                               const uint8_t *qbar, const uint8_t *delta,
                               const uint8_t *chall_2,
-                              const uint8_t *const *a_in,
-                              uint8_t *a0_tilde_out);
+                              const uint8_t *const *a_in, uint8_t *a0_tilde_out,
+                              size_t ell_pfx);
 
 #endif /* VOLEITH_GF8_VERIFIER_H */

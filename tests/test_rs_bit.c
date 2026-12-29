@@ -97,11 +97,51 @@ test_membership(void)
 
     check("v1 sign",
           voleith_rs_bit_sign(&sig, &cfg, P, sks + 16u, NULL, &paths[1], NULL,
-                              NULL, &pub, msg, sizeof(msg)) == 0);
-    check("v1 verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                              NULL, &pub, msg, sizeof(msg), NULL, NULL) == 0);
+    check("v1 verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                             sizeof(msg), NULL) == 0);
     check("v1 wrong msg", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
-                                                sizeof(msg) - 1) != 0);
+                                                sizeof(msg) - 1, NULL) != 0);
+
+    /* A caller seed changes the signature and is reproducible; the worker
+     * count changes neither the bytes nor the verdict. */
+    {
+        uint8_t seed[32];
+        voleith_threading_opts_t two = {2, NULL};
+        voleith_rs_bit_sig_t s1 = {0}, s1b = {0}, s1t = {0};
+        int ok;
+
+        for (i = 0; i < sizeof(seed); i++)
+            seed[i] = (uint8_t)(0xa5u ^ (i * 7u));
+        ok =
+            voleith_rs_bit_sign(&s1, &cfg, P, sks + 16u, NULL, &paths[1], NULL,
+                                NULL, &pub, msg, sizeof(msg), NULL,
+                                seed) == 0 &&
+            voleith_rs_bit_sign(&s1b, &cfg, P, sks + 16u, NULL, &paths[1], NULL,
+                                NULL, &pub, msg, sizeof(msg), NULL,
+                                seed) == 0 &&
+            voleith_rs_bit_sign(&s1t, &cfg, P, sks + 16u, NULL, &paths[1], NULL,
+                                NULL, &pub, msg, sizeof(msg), &two, seed) == 0;
+        check("v1 sign with a seed", ok);
+        check("v1 seeded signature verifies, one worker and two",
+              ok &&
+                  voleith_rs_bit_verify(&s1, &cfg, P, &pub, msg, sizeof(msg),
+                                        NULL) == 0 &&
+                  voleith_rs_bit_verify(&s1, &cfg, P, &pub, msg, sizeof(msg),
+                                        &two) == 0);
+        check("v1 seed changes the signature",
+              ok && s1.len == sig.len &&
+                  memcmp(s1.data, sig.data, sig.len) != 0);
+        check("v1 same seed, same signature",
+              ok && s1.len == s1b.len &&
+                  memcmp(s1.data, s1b.data, s1.len) == 0);
+        check("v1 worker count does not change the signature",
+              ok && s1.len == s1t.len &&
+                  memcmp(s1.data, s1t.data, s1.len) == 0);
+        voleith_rs_bit_sig_free(&s1);
+        voleith_rs_bit_sig_free(&s1b);
+        voleith_rs_bit_sig_free(&s1t);
+    }
     voleith_rs_bit_sig_free(&sig);
 }
 
@@ -147,9 +187,9 @@ test_attributes(void)
 
     check("v3 sign",
           voleith_rs_bit_sign(&sig, &cfg, P, sks, attrs, &paths[0], NULL, NULL,
-                              &pub, msg, sizeof(msg)) == 0);
-    check("v3 verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                              &pub, msg, sizeof(msg), NULL, NULL) == 0);
+    check("v3 verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                             sizeof(msg), NULL) == 0);
 
     /* Wrong EQ target -> fs_seed + instance differ -> reject. */
     {
@@ -159,8 +199,8 @@ test_attributes(void)
         u32le(bad, 0x55555555u);
         pub2.bounds = bad;
         check("v3 wrong bound rejects",
-              voleith_rs_bit_verify(&sig, &cfg, P, &pub2, msg, sizeof(msg)) !=
-                  0);
+              voleith_rs_bit_verify(&sig, &cfg, P, &pub2, msg, sizeof(msg),
+                                    NULL) != 0);
     }
     voleith_rs_bit_sig_free(&sig);
 
@@ -181,7 +221,8 @@ test_attributes(void)
         pub2.bounds = bounds;
         check("v3 out-of-range sign fails",
               voleith_rs_bit_sign(&s2, &cfg, P, sks, bad_attrs, &p2[0], NULL,
-                                  NULL, &pub2, msg, sizeof(msg)) != 0);
+                                  NULL, &pub2, msg, sizeof(msg), NULL,
+                                  NULL) != 0);
         voleith_rs_bit_sig_free(&s2);
     }
 }
@@ -221,17 +262,17 @@ test_commitment(void)
 
     check("v4 sign",
           voleith_rs_bit_sign(&sig, &cfg, P, sks, NULL, &paths[0], id, rand,
-                              &pub, msg, sizeof(msg)) == 0);
-    check("v4 verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                              &pub, msg, sizeof(msg), NULL, NULL) == 0);
+    check("v4 verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                             sizeof(msg), NULL) == 0);
     memcpy(Cbad, C, W);
     Cbad[0] ^= 1u;
     {
         voleith_rs_bit_public_t pub2 = pub;
         pub2.commitment = Cbad;
         check("v4 wrong C rejects",
-              voleith_rs_bit_verify(&sig, &cfg, P, &pub2, msg, sizeof(msg)) !=
-                  0);
+              voleith_rs_bit_verify(&sig, &cfg, P, &pub2, msg, sizeof(msg),
+                                    NULL) != 0);
     }
     voleith_rs_bit_sig_free(&sig);
 }
@@ -275,15 +316,15 @@ test_nullifier(void)
 
     check("v2 sign",
           voleith_rs_bit_sign(&sig, &cfg, P, sks, NULL, &paths[0], NULL, NULL,
-                              &pub, msg, sizeof(msg)) == 0);
-    check("v2 verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                              &pub, msg, sizeof(msg), NULL, NULL) == 0);
+    check("v2 verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                             sizeof(msg), NULL) == 0);
     {
         voleith_rs_bit_public_t pub2 = pub;
         pub2.nullifier = TB; /* wrong T for this scope */
         check("v2 wrong T rejects",
-              voleith_rs_bit_verify(&sig, &cfg, P, &pub2, msg, sizeof(msg)) !=
-                  0);
+              voleith_rs_bit_verify(&sig, &cfg, P, &pub2, msg, sizeof(msg),
+                                    NULL) != 0);
     }
     voleith_rs_bit_sig_free(&sig);
 }
@@ -348,9 +389,9 @@ test_combined_rev_spent(void)
 
     check("combined sign",
           voleith_rs_bit_sign(&sig, &cfg, P, sks, NULL, &paths[0], NULL, NULL,
-                              &pub, msg, sizeof(msg)) == 0);
-    check("combined verify",
-          voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg, sizeof(msg)) == 0);
+                              &pub, msg, sizeof(msg), NULL, NULL) == 0);
+    check("combined verify", voleith_rs_bit_verify(&sig, &cfg, P, &pub, msg,
+                                                   sizeof(msg), NULL) == 0);
     voleith_rs_bit_sig_free(&sig);
 }
 

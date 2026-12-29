@@ -6,7 +6,7 @@
  * (internal).
  *
  * NOT part of the public circuit API (circuit.h).  This is the base-GF(2)
- * analogue of the GF(2^8) gf8_syndrome_entry_t / voleith_gf8_assert_syndrome
+ * analogue of the GF(2^8) voleith_gf8_syndrome_entry_t / voleith_gf8_assert_syndrome
  * machinery: a dedicated side-table (kept separate from the generic high-degree
  * sink in circuit_highdeg.h, whose uint32_t aux has no room for the public
  * matrix M or the QC-MDPC params) that asserts the designated-opener syndrome
@@ -58,15 +58,17 @@ typedef struct {
 /*
  * Register a syndrome constraint over the committed bit wires: idx_bit_wires are
  * the t*idx_bits support bits (MSB-first per index), s_bit_wires are the p
- * syndrome bits.  t, idx_bits, p, n0 are the QC-MDPC params; M is the public
+ * syndrome bits, each of which MUST be public (an instance wire, a constant,
+ * or XOR / NOT gates over public wires; voleith_circuit_validate refuses a
+ * committed one).  t, idx_bits, p, n0 are the QC-MDPC params; M is the public
  * circulant matrix ((n0-1)*ceil(p/8) bytes; NULL only when n0 == 1).  Copies M,
  * grows the side-table and bit pool, and raises qs_degree to idx_bits.  On any
  * allocation failure or invalid argument the circuit's alloc_ok flag is cleared
  * (callers check voleith_circuit_ok()).
  */
 void voleith_assert_syndrome_bit(voleith_circuit_t *c,
-                                 const wire_id *idx_bit_wires,
-                                 const wire_id *s_bit_wires, uint32_t t,
+                                 const voleith_wire_id *idx_bit_wires,
+                                 const voleith_wire_id *s_bit_wires, uint32_t t,
                                  uint32_t idx_bits, uint32_t p, uint32_t n0,
                                  const uint8_t *M);
 
@@ -78,7 +80,8 @@ const voleith_syndrome_entry_bit_t *
 voleith_circuit_syndrome_bit_constraints(const voleith_circuit_t *c);
 
 /* The shared bit-wire pool each entry's idx_off / s_off indexes into. */
-const wire_id *voleith_circuit_syndrome_bit_wires(const voleith_circuit_t *c);
+const voleith_wire_id *
+voleith_circuit_syndrome_bit_wires(const voleith_circuit_t *c);
 
 /*
  * Test-only mode flag (defined in prover.c, shared with verifier.c).  0 = the

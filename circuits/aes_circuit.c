@@ -4,27 +4,32 @@
  *
  * aes_circuit.c - AES S-box and AES-128/256 as Boolean circuits
  *
- * S-box inversion uses the Canright (2005) tower field decomposition:
- *   GF(2^2) = GF(2)[xi]  / (xi^2  + xi  + 1)
- *   GF(2^4) = GF(2^2)[eta]  / (eta^2 + eta + xi)
- *   GF(2^8) = GF(2^4)[theta] / (theta^2 + theta + phi)  where phi = xi*eta
+ * The S-box is the Boyar-Peralta circuit with 32 AND gates:
  *
- * The change-of-basis matrices between AES GF(2^8) (polynomial basis for
- * x^8+x^4+x^3+x+1) and this tower field were computed by finding the roots
- * of the defining polynomials inside AES GF(2^8):
- *   xi=0xbc, eta=0x5c, phi=0xb0, theta=0xf2  (AES polynomial representation)
+ *   Joan Boyar and Rene Peralta, "A new combinational logic minimization
+ *   technique with applications to cryptology", IACR Cryptology ePrint
+ *   Archive, Report 2009/191, https://eprint.iacr.org/2009/191.
+ *   Appendix C, Figures 2, 3 and 4.
  *
- * B     (AES poly → tower): rows {0x73,0x38,0x42,0xc8,0x70,0x0c,0xde,0xa0}
- * B_inv (tower → AES poly): rows {0xe1,0xf0,0xc6,0xe6,0x7e,0x9a,0xf4,0x1a}
+ * The circuit is the S-box circuit of that appendix: 115 gates, of which
+ * 32 are AND and 83 are XOR / XNOR (79 XOR, 4 XNOR).  It has three parts:
+ * the top linear transformation (Figure 2, 23 XOR), the middle non-linear
+ * section (Figure 3, 32 AND and 30 XOR) and the bottom linear
+ * transformation (Figure 4, 26 XOR and 4 XNOR).  The gates below are
+ * written one per line, in the order of the figures read row by row and
+ * with the paper's names (x, y, t, z, s).  The listing was compared with
+ * the figures gate by gate (2026-12-16) and is identical.
  *
- * All of B, B_inv, and the AES affine transform are linear over GF(2),
- * so they contribute only XOR/NOT gates (zero AND gates).
+ * Section 5 of the paper says the middle section has 32 XOR gates; its
+ * Figure 3 has 30, which is also what the paper's total of 115 gates gives.
+ *
+ * Only the AND gates cost anything in the proof (one multiplication check
+ * each).  XOR and NOT gates are free.  An XNOR is built as XOR then NOT.
  *
  * AND gate accounting:
- *   GF(2^2) multiplication: 3 AND gates (Karatsuba)
- *   GF(2^4) multiplication: 9 AND gates (3 × GF(2^2) mults via Karatsuba)
- *   GF(2^8) inversion:     36 AND gates (4 × GF(2^4) operations at 9 each)
- *   AES S-box:             36 AND gates total
+ *   AES S-box:   32 AND gates
+ *   AES-128:    200 S-box calls (160 SubBytes + 40 key schedule) =  6 400
+ *   AES-256:    276 S-box calls (224 SubBytes + 52 key schedule) =  8 832
  */
 
 #include "aes_circuit.h"
@@ -33,317 +38,165 @@
 #include <stdint.h>
 
 /* ================================================================
- * Tower field helpers - all operate on wire IDs in a circuit
- * ================================================================ */
-
-/* GF(2^2) element: coefficient of xi (h) and constant term (l). */
-typedef struct {
-    wire_id h, l;
-} gf2_wires;
-
-/* GF(2^4) element: high GF(2^2) (coefficient of eta) and low GF(2^2). */
-typedef struct {
-    gf2_wires H, L;
-} gf4_wires;
-
-/* GF(2^8) element: high GF(2^4) (coefficient of theta) and low GF(2^4). */
-typedef struct {
-    gf4_wires H, L;
-} gf8_wires;
-
-/* ------ GF(2^2) operations ------ */
-
-/* Addition: component-wise XOR - free. */
-static gf2_wires
-gf2_add(voleith_circuit_t *c, gf2_wires a, gf2_wires b)
-{
-    return (gf2_wires){
-        voleith_circuit_add_xor(c, a.h, b.h),
-        voleith_circuit_add_xor(c, a.l, b.l),
-    };
-}
-
-/* Squaring in GF(2^2): sq(h,l) = (h, h XOR l) - free (one XOR). */
-static gf2_wires
-gf2_sq(voleith_circuit_t *c, gf2_wires a)
-{
-    return (gf2_wires){a.h, voleith_circuit_add_xor(c, a.h, a.l)};
-}
-
-/* Inversion in GF(2^2): inv = sq (since x^{-1} = x^2 for x in GF(2^2)*) - free. */
-static gf2_wires
-gf2_inv(voleith_circuit_t *c, gf2_wires a)
-{
-    return gf2_sq(c, a);
-}
-
-/* Multiplication by xi in GF(2^2): xi*(h,l) = (h XOR l, h) - free. */
-static gf2_wires
-gf2_mul_xi(voleith_circuit_t *c, gf2_wires a)
-{
-    return (gf2_wires){
-        voleith_circuit_add_xor(c, a.h, a.l),
-        a.h,
-    };
-}
-
-/* Multiplication by xi+1 in GF(2^2): (xi+1)*(h,l) = (l, h XOR l) - free. */
-static gf2_wires
-gf2_mul_xi1(voleith_circuit_t *c, gf2_wires a)
-{
-    return (gf2_wires){
-        a.l,
-        voleith_circuit_add_xor(c, a.h, a.l),
-    };
-}
-
-/*
- * GF(2^2) multiplication - 3 AND gates.
- *
- * (a.h*xi + a.l) * (b.h*xi + b.l):
- *   p1 = a.h & b.h,  p2 = a.l & b.l,  p3 = (a.h^a.l) & (b.h^b.l)
- *   result.h = p3 ^ p2
- *   result.l = p1 ^ p2
- */
-static gf2_wires
-gf2_mul(voleith_circuit_t *c, gf2_wires a, gf2_wires b)
-{
-    wire_id ah_xl = voleith_circuit_add_xor(c, a.h, a.l);
-    wire_id bh_xl = voleith_circuit_add_xor(c, b.h, b.l);
-    wire_id p1 = voleith_circuit_add_and(c, a.h, b.h);
-    wire_id p2 = voleith_circuit_add_and(c, a.l, b.l);
-    wire_id p3 = voleith_circuit_add_and(c, ah_xl, bh_xl);
-    return (gf2_wires){
-        voleith_circuit_add_xor(c, p3, p2),
-        voleith_circuit_add_xor(c, p1, p2),
-    };
-}
-
-/* ------ GF(2^4) = GF(2^2)[eta]/(eta^2+eta+xi) operations ------ */
-
-/* Addition - component-wise, free. */
-static gf4_wires
-gf4_add(voleith_circuit_t *c, gf4_wires a, gf4_wires b)
-{
-    return (gf4_wires){gf2_add(c, a.H, b.H), gf2_add(c, a.L, b.L)};
-}
-
-/*
- * Squaring in GF(2^4) - free.
- *
- * (A.H*eta + A.L)^2 = A.H^2 * (eta+xi) + A.L^2
- *   result.H = sq2(A.H)
- *   result.L = xi * sq2(A.H)  XOR  sq2(A.L)
- */
-static gf4_wires
-gf4_sq(voleith_circuit_t *c, gf4_wires a)
-{
-    gf2_wires sq_H = gf2_sq(c, a.H);
-    gf2_wires sq_L = gf2_sq(c, a.L);
-    return (gf4_wires){sq_H, gf2_add(c, gf2_mul_xi(c, sq_H), sq_L)};
-}
-
-/*
- * Multiplication by phi = xi*eta in GF(2^4) - free.
- *
- * phi = xi*eta, so (phi.H = xi, phi.L = 0).
- * (A.H*eta + A.L) * xi*eta:
- *   result.H = (A.H XOR A.L) * xi
- *   result.L = A.H * (xi+1)
- */
-static gf4_wires
-gf4_mul_phi(voleith_circuit_t *c, gf4_wires a)
-{
-    gf2_wires sum = gf2_add(c, a.H, a.L);
-    return (gf4_wires){gf2_mul_xi(c, sum), gf2_mul_xi1(c, a.H)};
-}
-
-/*
- * GF(2^4) multiplication - 9 AND gates (Karatsuba via 3 GF(2^2) mults).
- *
- * (A.H*eta + A.L) * (B.H*eta + B.L):
- *   P1 = A.H * B.H,  P2 = A.L * B.L,  P3 = (A.H^A.L) * (B.H^B.L)
- *   result.H = P3 ^ P2
- *   result.L = xi*P1 ^ P2
- */
-static gf4_wires
-gf4_mul(voleith_circuit_t *c, gf4_wires a, gf4_wires b)
-{
-    gf2_wires P1 = gf2_mul(c, a.H, b.H);
-    gf2_wires P2 = gf2_mul(c, a.L, b.L);
-    gf2_wires aHL = gf2_add(c, a.H, a.L);
-    gf2_wires bHL = gf2_add(c, b.H, b.L);
-    gf2_wires P3 = gf2_mul(c, aHL, bHL);
-    return (gf4_wires){
-        gf2_add(c, P3, P2),
-        gf2_add(c, gf2_mul_xi(c, P1), P2),
-    };
-}
-
-/*
- * GF(2^4) inversion - 9 AND gates.
- *
- * For b = (B.H, B.L):
- *   N4 = xi * B.H^2  XOR  B.H*B.L  XOR  B.L^2   (in GF(2^2))
- *   N4^{-1} = sq2(N4)                             (free)
- *   result.H = B.H * N4^{-1}                      (3 ANDs)
- *   result.L = (B.L XOR B.H) * N4^{-1}            (3 ANDs)
- */
-static gf4_wires
-gf4_inv(voleith_circuit_t *c, gf4_wires a)
-{
-    gf2_wires sq_H = gf2_sq(c, a.H);
-    gf2_wires sq_L = gf2_sq(c, a.L);
-    gf2_wires prod = gf2_mul(c, a.H, a.L);
-    gf2_wires N4 = gf2_add(c, gf2_mul_xi(c, sq_H), gf2_add(c, prod, sq_L));
-    gf2_wires N4_inv = gf2_inv(c, N4);
-    gf2_wires sumHL = gf2_add(c, a.L, a.H);
-    return (gf4_wires){
-        gf2_mul(c, a.H, N4_inv),
-        gf2_mul(c, sumHL, N4_inv),
-    };
-}
-
-/*
- * GF(2^8) inversion - 36 AND gates.
- *
- * For a = (a.H, a.L) in GF(2^4) × GF(2^4):
- *   N    = phi * a.H^2  XOR  a.H*a.L  XOR  a.L^2   (in GF(2^4), 9 ANDs)
- *   N^{-1}: GF(2^4) inversion                       (9 ANDs)
- *   result.H = a.H * N^{-1}                          (9 ANDs)
- *   result.L = (a.H XOR a.L) * N^{-1}               (9 ANDs)
- */
-static gf8_wires
-gf8_inv(voleith_circuit_t *c, gf8_wires a)
-{
-    gf4_wires sq_H = gf4_sq(c, a.H);
-    gf4_wires sq_L = gf4_sq(c, a.L);
-    gf4_wires prod = gf4_mul(c, a.H, a.L);
-    gf4_wires N = gf4_add(c, gf4_mul_phi(c, sq_H), gf4_add(c, prod, sq_L));
-    gf4_wires N_inv = gf4_inv(c, N);
-    gf4_wires sumHL = gf4_add(c, a.H, a.L);
-    return (gf8_wires){
-        gf4_mul(c, a.H, N_inv),
-        gf4_mul(c, sumHL, N_inv),
-    };
-}
-
-/* ================================================================
- * Change-of-basis matrices (computed for xi=0xbc, eta=0x5c,
- * phi=0xb0, theta=0xf2 in AES GF(2^8)).
- *
- * B[i] is the i-th row of the AES→tower matrix.
- * Output bit i = XOR of input bits j where bit j of B[i] is set.
- *
- * B_INV[i] is the i-th row of the tower→AES matrix.
- * ================================================================ */
-
-static const uint8_t B[8] = {0x73, 0x38, 0x42, 0xc8, 0x70, 0x0c, 0xde, 0xa0};
-static const uint8_t B_INV[8] = {0xe1, 0xf0, 0xc6, 0xe6,
-                                 0x7e, 0x9a, 0xf4, 0x1a};
-
-/*
- * apply_linear8 - apply an 8×8 GF(2) matrix to 8 wire IDs.
- *
- * M[i] is the i-th row (as a byte bitmask over the 8 input wires).
- * out[i] = XOR of in[j] for each j where bit j of M[i] is set.
- * Produces at most 7 XOR gates per output bit.
- */
-static void
-apply_linear8(voleith_circuit_t *c, const uint8_t M[8], const wire_id in[8],
-              wire_id out[8])
-{
-    for (int i = 0; i < 8; i++) {
-        uint8_t row = M[i];
-        wire_id acc = WIRE_ID_INVALID;
-        for (int j = 0; j < 8; j++) {
-            if (!((row >> j) & 1))
-                continue;
-            if (acc == WIRE_ID_INVALID)
-                acc = in[j];
-            else
-                acc = voleith_circuit_add_xor(c, acc, in[j]);
-        }
-        /* If row is all-zero, output is the zero constant wire. */
-        if (acc == WIRE_ID_INVALID)
-            acc = voleith_circuit_add_const(c, 0);
-        out[i] = acc;
-    }
-}
-
-/*
- * aes_affine - AES S-box affine transform (applied after inversion).
- *
- * out[i] = in[i] XOR in[(i+4)%8] XOR in[(i+5)%8] XOR in[(i+6)%8]
- *                XOR in[(i+7)%8] XOR const[i]
- * where const = 0x63 (bits 0,1,5,6 set).
- *
- * This is an affine map over GF(2): entirely XOR + optional NOT, zero ANDs.
- */
-static void
-aes_affine(voleith_circuit_t *c, const wire_id in[8], wire_id out[8])
-{
-    static const uint8_t C = 0x63; /* affine constant */
-    for (int i = 0; i < 8; i++) {
-        wire_id acc = in[i];
-        acc = voleith_circuit_add_xor(c, acc, in[(i + 4) % 8]);
-        acc = voleith_circuit_add_xor(c, acc, in[(i + 5) % 8]);
-        acc = voleith_circuit_add_xor(c, acc, in[(i + 6) % 8]);
-        acc = voleith_circuit_add_xor(c, acc, in[(i + 7) % 8]);
-        if ((C >> i) & 1)
-            acc = voleith_circuit_add_xor(c, acc,
-                                          voleith_circuit_add_const(c, 1));
-        out[i] = acc;
-    }
-}
-
-/* ================================================================
  * Public API: AES S-box circuit
  * ================================================================ */
 
+#define BP_XOR(a, b) voleith_circuit_add_xor(c, (a), (b))
+#define BP_AND(a, b) voleith_circuit_add_and(c, (a), (b))
+#define BP_XNOR(a, b) voleith_circuit_add_not(c, BP_XOR((a), (b)))
+
+/*
+ * voleith_aes_sbox_circuit - the Boyar-Peralta forward S-box, 32 AND gates.
+ *
+ * Bit order.  The paper does not say which end of the byte x0 and s0 are.
+ * The circuit of its figures is the AES S-box when x[0] is the most
+ * significant input bit (the coefficient of x^7) and s[0] the most
+ * significant output bit; the four XNOR outputs s1, s2, s6, s7 are then the
+ * set bits of the affine constant 0x63.  tests/test_aes_circuit.c checks
+ * all 256 inputs.  This library puts the least significant bit first
+ * (in[0], out[0]), so x[i] = in[7 - i] and out[7 - i] = s[i].
+ *
+ * y[0] and t[0], t[1] follow the paper's names: t[0] and t[1] belong to the
+ * top linear transformation, and there is no y[0].
+ */
 void
-aes_sbox_circuit(voleith_circuit_t *c, const wire_id in[8], wire_id out[8])
+voleith_aes_sbox_circuit(voleith_circuit_t *c, const voleith_wire_id in[8],
+                         voleith_wire_id out[8])
 {
-    /* Step 1: Change basis AES poly → tower. */
-    wire_id tower_in[8];
-    apply_linear8(c, B, in, tower_in);
+    voleith_wire_id t[68], y[22], z[18], s[8], x[8];
+    int i;
 
-    /* Step 2: Pack into gf8_wires tower representation.
-     * Bit layout after the basis change:
-     *   bits 0,1: a_L.L = (t[1], t[0])   (h, l of GF(2^2) constant part of a_L)
-     *   bits 2,3: a_L.H = (t[3], t[2])   (h, l of GF(2^2) leading part of a_L)
-     *   bits 4,5: a_H.L = (t[5], t[4])
-     *   bits 6,7: a_H.H = (t[7], t[6])
-     */
-    gf8_wires a = {
-        .H =
-            {
-                .H = {tower_in[7], tower_in[6]}, /* a_H.H: h=t[7], l=t[6] */
-                .L = {tower_in[5], tower_in[4]}, /* a_H.L: h=t[5], l=t[4] */
-            },
-        .L =
-            {
-                .H = {tower_in[3], tower_in[2]}, /* a_L.H: h=t[3], l=t[2] */
-                .L = {tower_in[1], tower_in[0]}, /* a_L.L: h=t[1], l=t[0] */
-            },
-    };
+    for (i = 0; i < 8; i++)
+        x[i] = in[7 - i];
 
-    /* Step 3: Invert in GF(2^8) via tower field - 36 AND gates. */
-    gf8_wires inv = gf8_inv(c, a);
+    /* Top linear transformation: 23 XOR. */
+    y[14] = BP_XOR(x[3], x[5]);
+    y[13] = BP_XOR(x[0], x[6]);
+    y[9] = BP_XOR(x[0], x[3]);
+    y[8] = BP_XOR(x[0], x[5]);
+    t[0] = BP_XOR(x[1], x[2]);
+    y[1] = BP_XOR(t[0], x[7]);
+    y[4] = BP_XOR(y[1], x[3]);
+    y[12] = BP_XOR(y[13], y[14]);
+    y[2] = BP_XOR(y[1], x[0]);
+    y[5] = BP_XOR(y[1], x[6]);
+    y[3] = BP_XOR(y[5], y[8]);
+    t[1] = BP_XOR(x[4], y[12]);
+    y[15] = BP_XOR(t[1], x[5]);
+    y[20] = BP_XOR(t[1], x[1]);
+    y[6] = BP_XOR(y[15], x[7]);
+    y[10] = BP_XOR(y[15], t[0]);
+    y[11] = BP_XOR(y[20], y[9]);
+    y[7] = BP_XOR(x[7], y[11]);
+    y[17] = BP_XOR(y[10], y[11]);
+    y[19] = BP_XOR(y[10], y[8]);
+    y[16] = BP_XOR(t[0], y[11]);
+    y[21] = BP_XOR(y[13], y[16]);
+    y[18] = BP_XOR(x[0], y[16]);
 
-    /* Step 4: Unpack inversion result back to flat bit array. */
-    wire_id tower_out[8] = {
-        inv.L.L.l, inv.L.L.h, inv.L.H.l, inv.L.H.h,
-        inv.H.L.l, inv.H.L.h, inv.H.H.l, inv.H.H.h,
-    };
+    /* Middle non-linear section: 32 AND, 30 XOR. */
+    t[2] = BP_AND(y[12], y[15]);
+    t[3] = BP_AND(y[3], y[6]);
+    t[4] = BP_XOR(t[3], t[2]);
+    t[5] = BP_AND(y[4], x[7]);
+    t[6] = BP_XOR(t[5], t[2]);
+    t[7] = BP_AND(y[13], y[16]);
+    t[8] = BP_AND(y[5], y[1]);
+    t[9] = BP_XOR(t[8], t[7]);
+    t[10] = BP_AND(y[2], y[7]);
+    t[11] = BP_XOR(t[10], t[7]);
+    t[12] = BP_AND(y[9], y[11]);
+    t[13] = BP_AND(y[14], y[17]);
+    t[14] = BP_XOR(t[13], t[12]);
+    t[15] = BP_AND(y[8], y[10]);
+    t[16] = BP_XOR(t[15], t[12]);
+    t[17] = BP_XOR(t[4], t[14]);
+    t[18] = BP_XOR(t[6], t[16]);
+    t[19] = BP_XOR(t[9], t[14]);
+    t[20] = BP_XOR(t[11], t[16]);
+    t[21] = BP_XOR(t[17], y[20]);
+    t[22] = BP_XOR(t[18], y[19]);
+    t[23] = BP_XOR(t[19], y[21]);
+    t[24] = BP_XOR(t[20], y[18]);
+    t[25] = BP_XOR(t[21], t[22]);
+    t[26] = BP_AND(t[21], t[23]);
+    t[27] = BP_XOR(t[24], t[26]);
+    t[28] = BP_AND(t[25], t[27]);
+    t[29] = BP_XOR(t[28], t[22]);
+    t[30] = BP_XOR(t[23], t[24]);
+    t[31] = BP_XOR(t[22], t[26]);
+    t[32] = BP_AND(t[31], t[30]);
+    t[33] = BP_XOR(t[32], t[24]);
+    t[34] = BP_XOR(t[23], t[33]);
+    t[35] = BP_XOR(t[27], t[33]);
+    t[36] = BP_AND(t[24], t[35]);
+    t[37] = BP_XOR(t[36], t[34]);
+    t[38] = BP_XOR(t[27], t[36]);
+    t[39] = BP_AND(t[29], t[38]);
+    t[40] = BP_XOR(t[25], t[39]);
+    t[41] = BP_XOR(t[40], t[37]);
+    t[42] = BP_XOR(t[29], t[33]);
+    t[43] = BP_XOR(t[29], t[40]);
+    t[44] = BP_XOR(t[33], t[37]);
+    t[45] = BP_XOR(t[42], t[41]);
+    z[0] = BP_AND(t[44], y[15]);
+    z[1] = BP_AND(t[37], y[6]);
+    z[2] = BP_AND(t[33], x[7]);
+    z[3] = BP_AND(t[43], y[16]);
+    z[4] = BP_AND(t[40], y[1]);
+    z[5] = BP_AND(t[29], y[7]);
+    z[6] = BP_AND(t[42], y[11]);
+    z[7] = BP_AND(t[45], y[17]);
+    z[8] = BP_AND(t[41], y[10]);
+    z[9] = BP_AND(t[44], y[12]);
+    z[10] = BP_AND(t[37], y[3]);
+    z[11] = BP_AND(t[33], y[4]);
+    z[12] = BP_AND(t[43], y[13]);
+    z[13] = BP_AND(t[40], y[5]);
+    z[14] = BP_AND(t[29], y[2]);
+    z[15] = BP_AND(t[42], y[9]);
+    z[16] = BP_AND(t[45], y[14]);
+    z[17] = BP_AND(t[41], y[8]);
 
-    /* Step 5: Change basis tower → AES poly. */
-    wire_id aes_inv[8];
-    apply_linear8(c, B_INV, tower_out, aes_inv);
+    /* Bottom linear transformation: 26 XOR, 4 XNOR. */
+    t[46] = BP_XOR(z[15], z[16]);
+    t[47] = BP_XOR(z[10], z[11]);
+    t[48] = BP_XOR(z[5], z[13]);
+    t[49] = BP_XOR(z[9], z[10]);
+    t[50] = BP_XOR(z[2], z[12]);
+    t[51] = BP_XOR(z[2], z[5]);
+    t[52] = BP_XOR(z[7], z[8]);
+    t[53] = BP_XOR(z[0], z[3]);
+    t[54] = BP_XOR(z[6], z[7]);
+    t[55] = BP_XOR(z[16], z[17]);
+    t[56] = BP_XOR(z[12], t[48]);
+    t[57] = BP_XOR(t[50], t[53]);
+    t[58] = BP_XOR(z[4], t[46]);
+    t[59] = BP_XOR(z[3], t[54]);
+    t[60] = BP_XOR(t[46], t[57]);
+    t[61] = BP_XOR(z[14], t[57]);
+    t[62] = BP_XOR(t[52], t[58]);
+    t[63] = BP_XOR(t[49], t[58]);
+    t[64] = BP_XOR(z[4], t[59]);
+    t[65] = BP_XOR(t[61], t[62]);
+    t[66] = BP_XOR(z[1], t[63]);
+    s[0] = BP_XOR(t[59], t[63]);
+    s[6] = BP_XNOR(t[56], t[62]);
+    s[7] = BP_XNOR(t[48], t[60]);
+    t[67] = BP_XOR(t[64], t[65]);
+    s[3] = BP_XOR(t[53], t[66]);
+    s[4] = BP_XOR(t[51], t[66]);
+    s[5] = BP_XOR(t[47], t[65]);
+    s[1] = BP_XNOR(t[64], s[3]);
+    s[2] = BP_XNOR(t[55], t[67]);
 
-    /* Step 6: AES affine transform. */
-    aes_affine(c, aes_inv, out);
+    for (i = 0; i < 8; i++)
+        out[7 - i] = s[i];
 }
+
+#undef BP_XOR
+#undef BP_AND
+#undef BP_XNOR
 
 /* ================================================================
  * AES building blocks: xtime, MixColumns, ShiftRows, SubBytes,
@@ -363,7 +216,8 @@ aes_sbox_circuit(voleith_circuit_t *c, const wire_id in[8], wire_id out[8])
  * xtime(b)[7] = b[6]
  */
 static void
-xtime_byte(voleith_circuit_t *c, const wire_id b[8], wire_id out[8])
+xtime_byte(voleith_circuit_t *c, const voleith_wire_id b[8],
+           voleith_wire_id out[8])
 {
     out[0] = b[7];
     out[1] = voleith_circuit_add_xor(c, b[0], b[7]);
@@ -379,8 +233,8 @@ xtime_byte(voleith_circuit_t *c, const wire_id b[8], wire_id out[8])
  * xor_bytes - XOR two 8-wire bytes - free.
  */
 static void
-xor_bytes(voleith_circuit_t *c, const wire_id a[8], const wire_id b[8],
-          wire_id out[8])
+xor_bytes(voleith_circuit_t *c, const voleith_wire_id a[8],
+          const voleith_wire_id b[8], voleith_wire_id out[8])
 {
     for (int i = 0; i < 8; i++)
         out[i] = voleith_circuit_add_xor(c, a[i], b[i]);
@@ -389,37 +243,37 @@ xor_bytes(voleith_circuit_t *c, const wire_id a[8], const wire_id b[8],
 /* AES state: 16 bytes × 8 bits = 128 wire IDs.
  * State layout: state[b] = bit b%8 of byte b/8, byte k = state[k%4][k/4].
  * The flat array maps directly to plaintext/ciphertext bit arrays. */
-typedef wire_id aes_state[128];
+typedef voleith_wire_id aes_state[128];
 
 /* Pointer into state for byte (row, col), bit b. */
 #define STATE_BIT(row, col, b) ((4 * (col) + (row)) * 8 + (b))
 
 /* Access byte (row, col) of state as a pointer to 8 wire IDs. */
 static void
-state_get_byte(const aes_state s, int row, int col, wire_id out[8])
+state_get_byte(const aes_state s, int row, int col, voleith_wire_id out[8])
 {
-    const wire_id *p = &s[STATE_BIT(row, col, 0)];
+    const voleith_wire_id *p = &s[STATE_BIT(row, col, 0)];
     for (int b = 0; b < 8; b++)
         out[b] = p[b];
 }
 
 static void
-state_set_byte(aes_state s, int row, int col, const wire_id in[8])
+state_set_byte(aes_state s, int row, int col, const voleith_wire_id in[8])
 {
-    wire_id *p = &s[STATE_BIT(row, col, 0)];
+    voleith_wire_id *p = &s[STATE_BIT(row, col, 0)];
     for (int b = 0; b < 8; b++)
         p[b] = in[b];
 }
 
-/* SubBytes: apply S-box to each byte of the state - 16 × 36 = 576 AND gates. */
+/* SubBytes: apply S-box to each byte of the state - 16 × 32 = 512 AND gates. */
 static void
 sub_bytes(voleith_circuit_t *c, aes_state s)
 {
     for (int row = 0; row < 4; row++) {
         for (int col = 0; col < 4; col++) {
-            wire_id in[8], out[8];
+            voleith_wire_id in[8], out[8];
             state_get_byte(s, row, col, in);
-            aes_sbox_circuit(c, in, out);
+            voleith_aes_sbox_circuit(c, in, out);
             state_set_byte(s, row, col, out);
         }
     }
@@ -432,10 +286,10 @@ shift_rows(aes_state s)
     aes_state tmp;
     for (int row = 0; row < 4; row++) {
         for (int col = 0; col < 4; col++) {
-            wire_id src[8];
+            voleith_wire_id src[8];
             state_get_byte(s, row, (col + row) % 4, src);
             /* Compute destination after shift into tmp. */
-            wire_id *dst = &tmp[STATE_BIT(row, col, 0)];
+            voleith_wire_id *dst = &tmp[STATE_BIT(row, col, 0)];
             for (int b = 0; b < 8; b++)
                 dst[b] = src[b];
         }
@@ -454,25 +308,26 @@ shift_rows(aes_state s)
  * 2*a = xtime(a), 3*a = xtime(a) XOR a.
  */
 static void
-mix_column(voleith_circuit_t *c, const wire_id a0[8], const wire_id a1[8],
-           const wire_id a2[8], const wire_id a3[8], wire_id b0[8],
-           wire_id b1[8], wire_id b2[8], wire_id b3[8])
+mix_column(voleith_circuit_t *c, const voleith_wire_id a0[8],
+           const voleith_wire_id a1[8], const voleith_wire_id a2[8],
+           const voleith_wire_id a3[8], voleith_wire_id b0[8],
+           voleith_wire_id b1[8], voleith_wire_id b2[8], voleith_wire_id b3[8])
 {
-    wire_id x0[8], x1[8], x2[8], x3[8]; /* xtime of each input */
+    voleith_wire_id x0[8], x1[8], x2[8], x3[8]; /* xtime of each input */
     xtime_byte(c, a0, x0);
     xtime_byte(c, a1, x1);
     xtime_byte(c, a2, x2);
     xtime_byte(c, a3, x3);
 
     /* t[k] = xtime(a[k]) XOR a[k] = 3*a[k] */
-    wire_id t0[8], t1[8], t2[8], t3[8];
+    voleith_wire_id t0[8], t1[8], t2[8], t3[8];
     xor_bytes(c, x0, a0, t0);
     xor_bytes(c, x1, a1, t1);
     xor_bytes(c, x2, a2, t2);
     xor_bytes(c, x3, a3, t3);
 
     /* b0 = 2*a0 XOR 3*a1 XOR a2 XOR a3 */
-    wire_id tmp[8];
+    voleith_wire_id tmp[8];
     xor_bytes(c, x0, t1, tmp);
     xor_bytes(c, tmp, a2, tmp);
     xor_bytes(c, tmp, a3, b0);
@@ -498,8 +353,8 @@ static void
 mix_columns(voleith_circuit_t *c, aes_state s)
 {
     for (int col = 0; col < 4; col++) {
-        wire_id a0[8], a1[8], a2[8], a3[8];
-        wire_id b0[8], b1[8], b2[8], b3[8];
+        voleith_wire_id a0[8], a1[8], a2[8], a3[8];
+        voleith_wire_id b0[8], b1[8], b2[8], b3[8];
         state_get_byte(s, 0, col, a0);
         state_get_byte(s, 1, col, a1);
         state_get_byte(s, 2, col, a2);
@@ -514,7 +369,7 @@ mix_columns(voleith_circuit_t *c, aes_state s)
 
 /* AddRoundKey: XOR state with a 128-bit round key - free. */
 static void
-add_round_key(voleith_circuit_t *c, aes_state s, const wire_id rk[128])
+add_round_key(voleith_circuit_t *c, aes_state s, const voleith_wire_id rk[128])
 {
     for (int i = 0; i < 128; i++)
         s[i] = voleith_circuit_add_xor(c, s[i], rk[i]);
@@ -526,13 +381,14 @@ add_round_key(voleith_circuit_t *c, aes_state s, const wire_id rk[128])
  * out[0..31]: S-box applied to each byte.
  */
 static void
-sub_word(voleith_circuit_t *c, const wire_id in[32], wire_id out[32])
+sub_word(voleith_circuit_t *c, const voleith_wire_id in[32],
+         voleith_wire_id out[32])
 {
     for (int byte = 0; byte < 4; byte++) {
-        wire_id bin[8], bout[8];
+        voleith_wire_id bin[8], bout[8];
         for (int b = 0; b < 8; b++)
             bin[b] = in[byte * 8 + b];
-        aes_sbox_circuit(c, bin, bout);
+        voleith_aes_sbox_circuit(c, bin, bout);
         for (int b = 0; b < 8; b++)
             out[byte * 8 + b] = bout[b];
     }
@@ -543,7 +399,7 @@ sub_word(voleith_circuit_t *c, const wire_id in[32], wire_id out[32])
  * Byte 0 → byte 1, byte 1 → byte 2, byte 2 → byte 3, byte 3 → byte 0.
  */
 static void
-rot_word(const wire_id in[32], wire_id out[32])
+rot_word(const voleith_wire_id in[32], voleith_wire_id out[32])
 {
     /* out byte 0 = in byte 1, ..., out byte 3 = in byte 0 */
     for (int b = 0; b < 8; b++) {
@@ -558,8 +414,8 @@ rot_word(const wire_id in[32], wire_id out[32])
  * xor_word - XOR two 32-bit words - free.
  */
 static void
-xor_word(voleith_circuit_t *c, const wire_id a[32], const wire_id b[32],
-         wire_id out[32])
+xor_word(voleith_circuit_t *c, const voleith_wire_id a[32],
+         const voleith_wire_id b[32], voleith_wire_id out[32])
 {
     for (int i = 0; i < 32; i++)
         out[i] = voleith_circuit_add_xor(c, a[i], b[i]);
@@ -579,29 +435,29 @@ static const uint8_t RCON128[10] = {0x01, 0x02, 0x04, 0x08, 0x10,
  * key[0..127]: wire IDs for key bytes 0..15 (bit b of byte k = key[8*k+b]).
  * rk[round][0..127]: wire IDs for round key `round` (round 0 = original key).
  *
- * Each of 10 key-expansion steps calls SubWord (4 S-box calls = 144 ANDs total).
+ * Each of 10 key-expansion steps calls SubWord (4 S-box calls = 128 ANDs total).
  */
 static void
-aes128_key_schedule(voleith_circuit_t *c, const wire_id key[128],
-                    wire_id rk[11][128])
+aes128_key_schedule(voleith_circuit_t *c, const voleith_wire_id key[128],
+                    voleith_wire_id rk[11][128])
 {
     /* Round 0: copy key verbatim. */
     for (int i = 0; i < 128; i++)
         rk[0][i] = key[i];
 
     /* Words of current round key as 4×32-bit arrays. */
-    wire_id w[4][32];
+    voleith_wire_id w[4][32];
     for (int word = 0; word < 4; word++)
         for (int b = 0; b < 32; b++)
             w[word][b] = key[word * 32 + b];
 
     for (int round = 1; round <= 10; round++) {
         /* temp = RotWord(w[3]) */
-        wire_id temp[32];
+        voleith_wire_id temp[32];
         rot_word(w[3], temp);
 
         /* temp = SubWord(temp) */
-        wire_id temp2[32];
+        voleith_wire_id temp2[32];
         sub_word(c, temp, temp2);
 
         /* temp = temp XOR Rcon[round-1] (XOR first word's byte 0 only) */
@@ -613,7 +469,7 @@ aes128_key_schedule(voleith_circuit_t *c, const wire_id key[128],
         }
 
         /* w[0] = w[0] XOR temp */
-        wire_id new_w[4][32];
+        voleith_wire_id new_w[4][32];
         xor_word(c, w[0], temp2, new_w[0]);
 
         /* w[1] = w[1] XOR new_w[0], etc. */
@@ -636,11 +492,12 @@ aes128_key_schedule(voleith_circuit_t *c, const wire_id key[128],
  * ================================================================ */
 
 void
-aes128_circuit(voleith_circuit_t *c, const wire_id key[128],
-               const wire_id plaintext[128], wire_id output[128])
+voleith_aes128_circuit(voleith_circuit_t *c, const voleith_wire_id key[128],
+                       const voleith_wire_id plaintext[128],
+                       voleith_wire_id output[128])
 {
     /* Expand key schedule: 11 round keys. */
-    wire_id rk[11][128];
+    voleith_wire_id rk[11][128];
     aes128_key_schedule(c, key, rk);
 
     /* Initialize state from plaintext. */
@@ -689,11 +546,11 @@ static const uint8_t RCON256[7] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40};
  * Round key n = w[4n..4n+3].
  */
 static void
-aes256_key_schedule(voleith_circuit_t *c, const wire_id key[256],
-                    wire_id rk[15][128])
+aes256_key_schedule(voleith_circuit_t *c, const voleith_wire_id key[256],
+                    voleith_wire_id rk[15][128])
 {
     /* Store all 60 key-schedule words: w[word][bit 0..31]. */
-    wire_id w[60][32];
+    voleith_wire_id w[60][32];
 
     /* w[0..7] come directly from the key. */
     for (int word = 0; word < 8; word++)
@@ -702,14 +559,14 @@ aes256_key_schedule(voleith_circuit_t *c, const wire_id key[256],
 
     /* Generate w[8..59]. */
     for (int i = 8; i < 60; i++) {
-        wire_id temp[32];
+        voleith_wire_id temp[32];
         for (int b = 0; b < 32; b++)
             temp[b] = w[i - 1][b];
 
         if (i % 8 == 0) {
-            wire_id rot[32];
+            voleith_wire_id rot[32];
             rot_word(temp, rot);
-            wire_id sw[32];
+            voleith_wire_id sw[32];
             sub_word(c, rot, sw);
             /* XOR Rcon into byte 0 (bits 0..7) of sw. */
             uint8_t rcon = RCON256[i / 8 - 1];
@@ -721,7 +578,7 @@ aes256_key_schedule(voleith_circuit_t *c, const wire_id key[256],
             for (int b = 0; b < 32; b++)
                 temp[b] = sw[b];
         } else if (i % 8 == 4) {
-            wire_id sw[32];
+            voleith_wire_id sw[32];
             sub_word(c, temp, sw);
             for (int b = 0; b < 32; b++)
                 temp[b] = sw[b];
@@ -738,10 +595,11 @@ aes256_key_schedule(voleith_circuit_t *c, const wire_id key[256],
 }
 
 void
-aes256_circuit(voleith_circuit_t *c, const wire_id key[256],
-               const wire_id plaintext[128], wire_id output[128])
+voleith_aes256_circuit(voleith_circuit_t *c, const voleith_wire_id key[256],
+                       const voleith_wire_id plaintext[128],
+                       voleith_wire_id output[128])
 {
-    wire_id rk[15][128];
+    voleith_wire_id rk[15][128];
     aes256_key_schedule(c, key, rk);
 
     aes_state state;

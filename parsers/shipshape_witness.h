@@ -26,6 +26,7 @@
 #include <stdint.h>
 
 #include "shipshape.h"
+#include "util.h" /* voleith_secure_zero, for the witness buffer returned */
 
 /* ================================================================
  * Error codes (negative; mirror voleith_shipshape_error_t conventions)

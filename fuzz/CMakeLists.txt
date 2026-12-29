@@ -32,6 +32,7 @@ voleith_add_fuzzer(fuzz_bristol fuzz_bristol.c)
 # fuzz_rs_common.h.
 voleith_add_fuzzer(fuzz_rs_unpack fuzz_rs_unpack.c)
 voleith_add_fuzzer(fuzz_rs_verify fuzz_rs_verify.c)
+voleith_add_fuzzer(fuzz_verify fuzz_verify.c)
 
 # Seed generator: a plain executable (no libFuzzer runtime) that signs once
 # and writes binary seeds for the two RS harnesses into corpus-work/.  RS
@@ -42,4 +43,13 @@ target_link_libraries(fuzz_rs_seedgen PRIVATE voleith_core)
 target_include_directories(fuzz_rs_seedgen PRIVATE ${VOLEITH_CORE_INCLUDES})
 target_link_options(fuzz_rs_seedgen PRIVATE -fsanitize=address,undefined)
 set_target_properties(fuzz_rs_seedgen PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fuzz)
+
+# Seed generator for fuzz_verify: one valid proof per case (three fields, a
+# v2 and a v3 set), each preceded by its selector byte.  Not a fuzzer.
+add_executable(fuzz_verify_seedgen fuzz_verify_seedgen.c)
+target_link_libraries(fuzz_verify_seedgen PRIVATE voleith_core)
+target_include_directories(fuzz_verify_seedgen PRIVATE ${VOLEITH_CORE_INCLUDES})
+target_link_options(fuzz_verify_seedgen PRIVATE -fsanitize=address,undefined)
+set_target_properties(fuzz_verify_seedgen PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fuzz)

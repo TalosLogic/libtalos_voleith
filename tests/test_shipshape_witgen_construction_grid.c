@@ -2,12 +2,12 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_shipshape_witgen_construction_grid.c - W8.6 per-(entry, node-hash type)
- * property test for the native crypto-v2 CONSTRUCTION witness backends
+ * test_shipshape_witgen_construction_grid.c - per-(entry, node-hash type)
+ * property test for the native CONSTRUCTION witness backends
  * (parsers/shipshape_witgen_construction.c).
  *
  * For each of the three secret-direction constructions (merkle/path_secret,
- * ring_sig/v1, indexed_merkle/nonmember_secret), for EACH of the frozen
+ * ring_sig/v1, indexed_merkle/nonmember_secret), for EACH of the sixteen
  * node-hash types (looped from voleith_shipshape_node_hash_types[]), and for a
  * representative set of depths, the full witness is generated twice over the
  * same external inputs:
@@ -58,16 +58,10 @@ check(const char *name, int cond)
     }
 }
 
-/* crypto-v2 / crypto-v3 headers.  The norm node-hash types require v3. */
-#define HDR_V2                                                                 \
-    ".shipshape 1\n"                                                           \
+#define HDR                                                                    \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v2\n"
-
-#define HDR_V3                                                                 \
-    ".shipshape 1\n"                                                           \
-    "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v3\n"
+    "stdlib crypto-v1\n"
 
 /* Upper bound on a generated .ship source.  The longest body has seven WITNESS
  * lines plus an INSTANCE line plus a bracketed call; each line is short. */
@@ -267,10 +261,11 @@ enum { KIND_MERKLE = 0, KIND_RING = 1, KIND_INDEXED = 2, N_KINDS = 3 };
 /*
  * Build the ext buffer for one (kind, W, D) point and run the case.  Node width
  * W varies per type.  The leaf-record width is W-independent but type-dependent:
- * a vt with fixed_leaf_bytes != 0 (hirose_fixed_32 = 32) requires its leaf
- * record to equal that value, so the merkle leaf, the ring sk, and the indexed
- * record (2*tb + ib) are sized to fixed_leaf for those types and to the default
- * widths otherwise.  Feeding a mismatching leaf is a parse error by design.
+ * for a vt with fixed_leaf_bytes != 0 (hirose_fixed_32_norm = 32) the merkle
+ * leaf, the ring sk, and the indexed record (2*tb + ib) are sized to
+ * fixed_leaf here, and to the default widths otherwise.  The ring sk must
+ * equal fixed_leaf (exact rule); the other two may be up to the leaf capacity
+ * (capacity rule), which test_leaf_capacity() below covers.
  * Returns 1 if the case fully passed, 0 otherwise.
  */
 static int
@@ -280,8 +275,9 @@ run_grid_point(int kind, const char *hdr, const char *type_name, size_t W,
     char src[SRC_CAP];
     char label[160];
     /* ext capacity: largest layout is 3*tb + ib + D*W + D.  Max across the grid
-     * is indexed_merkle with grostl_512_fixed (fixed 64-byte leaf record:
-     * tb=12, ib=40, so 3*tb+ib=76) at D=4, W=64: 76 + 256 + 4 = 336.  Round up. */
+     * is indexed_merkle with a grostl_512 fixed-leaf type (fixed 64-byte leaf
+     * record: tb=12, ib=40, so 3*tb+ib=76) at D=4, W=64: 76 + 256 + 4 = 336.
+     * Round up. */
     uint8_t ext[384];
     size_t ext_len;
     int n;
@@ -346,11 +342,7 @@ run_grid_point(int kind, const char *hdr, const char *type_name, size_t W,
 }
 
 /*
- * The full grid: 3 constructions x 16 node-hash types x 3 depths = 144 cases
- * (the 6 crypto-v3 norm types use a crypto-v3 header, the 10 crypto-v2 types a
- * crypto-v2 header).  Plus one extra merkle leaf-width point per variable-leaf
- * type to exercise the leaf-width axis explicitly (leaf = 32 at depth 2): + 10
- * cases (the 6 fixed-leaf types are skipped, their leaf width being pinned).
+ * The full grid: 3 constructions x 16 node-hash types x 3 depths = 144 cases.
  */
 static void
 test_grid(void)
@@ -367,53 +359,106 @@ test_grid(void)
             const char *type_name = voleith_shipshape_node_hash_types[ti].name;
             size_t W = vt->node_bytes;
             size_t fixed_leaf = vt->fixed_leaf_bytes;
-            const char *hdr =
-                voleith_shipshape_node_hash_types[ti].introduced_version >= 3
-                    ? HDR_V3
-                    : HDR_V2;
 
             for (di = 0; di < sizeof(depths) / sizeof(depths[0]); di++)
-                (void)run_grid_point(kind, hdr, type_name, W, depths[di],
+                (void)run_grid_point(kind, HDR, type_name, W, depths[di],
                                      fixed_leaf);
         }
     }
+}
 
-    /*
-     * Extra leaf-width axis point: merkle with a 32-byte leaf, depth 2.
-     * Only for variable-leaf types: a fixed-leaf type has a single legal leaf
-     * width (already covered by the main grid), and feeding it a mismatching
-     * 32-byte leaf would be a parse error (e.g. grostl_512_fixed needs 64).
-     */
+/* One merkle/path_secret case at depth 2 with a `leaf`-byte leaf. */
+static void
+merkle_leaf_case(const char *type_name, size_t W, size_t leaf)
+{
+    char src[SRC_CAP];
+    char label[160];
+    uint8_t ext[256 + 2 * 64 + 16];
+    size_t D = 2, ext_len = leaf + D * W + D;
+    int n;
+
+    snprintf(label, sizeof(label), "merkle/path_secret[%s] D=2 W=%zu leaf=%zu",
+             type_name, W, leaf);
+    if (ext_len > sizeof(ext)) {
+        printf("  FAIL: %s ext overflow\n", label);
+        test_count++;
+        return;
+    }
+    n = build_merkle_src(src, sizeof(src), HDR, type_name, leaf, W, D);
+    if (n < 0) {
+        printf("  FAIL: %s src overflow\n", label);
+        test_count++;
+        return;
+    }
+    fill_pattern(ext, leaf + D * W, 0x55);
+    fill_dirs(ext + leaf + D * W, D);
+    (void)run_case(label, src, ext, ext_len);
+}
+
+/* One indexed_merkle/nonmember_secret case at depth 2, record 2*tb + 8. */
+static void
+indexed_record_case(const char *type_name, size_t W, size_t record)
+{
+    char src[SRC_CAP];
+    char label[160];
+    uint8_t ext[3 * 124 + 8 + 2 * 64 + 16];
+    size_t D = 2, ib = 8, tb = (record - ib) / 2;
+    size_t ext_len = 3 * tb + ib + D * W + D;
+    int n;
+
+    snprintf(label, sizeof(label),
+             "indexed_merkle/nonmember_secret[%s] D=2 W=%zu rec=%zu", type_name,
+             W, 2 * tb + ib);
+    if (ext_len > sizeof(ext)) {
+        printf("  FAIL: %s ext overflow\n", label);
+        test_count++;
+        return;
+    }
+    n = build_indexed_src(src, sizeof(src), HDR, type_name, tb, ib, W, D);
+    if (n < 0) {
+        printf("  FAIL: %s src overflow\n", label);
+        test_count++;
+        return;
+    }
+    fill_pattern(ext, 3 * tb + ib + D * W, 0x66);
+    fill_dirs(ext + 3 * tb + ib + D * W, D);
+    (void)run_case(label, src, ext, ext_len);
+}
+
+/*
+ * The leaf-width axis.
+ *
+ * Variable-leaf types: merkle with a 32-byte leaf at depth 2 (the main grid
+ * uses 16).
+ *
+ * Fixed-leaf types whose leaf capacity (leaf_block_bytes) is above the fixed
+ * width (hirose_fixed_96 and the two-block Grostl types, norm and d7): the
+ * capacity rule accepts leaf data up to the capacity, so merkle and the
+ * indexed record are run with a leaf one byte above the fixed width (merkle
+ * only) and at the capacity.
+ */
+static void
+test_leaf_capacity(void)
+{
+    size_t n_types = voleith_shipshape_node_hash_types_count;
+    size_t ti;
+
     for (ti = 0; ti < n_types; ti++) {
         const voleith_node_hash_vt *vt =
             voleith_shipshape_node_hash_types[ti].vt;
         const char *type_name = voleith_shipshape_node_hash_types[ti].name;
-        const char *hdr =
-            voleith_shipshape_node_hash_types[ti].introduced_version >= 3
-                ? HDR_V3
-                : HDR_V2;
         size_t W = vt->node_bytes;
-        char src[SRC_CAP];
-        char label[160];
-        uint8_t ext[32 + 2 * 64 + 16];
-        size_t D = 2, leaf = 32, ext_len = leaf + D * W + D;
-        int n;
 
-        /* Variable-leaf types only (see note above). */
-        if (vt->fixed_leaf_bytes != 0)
-            continue;
-
-        n = build_merkle_src(src, sizeof(src), hdr, type_name, leaf, W, D);
-        snprintf(label, sizeof(label),
-                 "merkle/path_secret[%s] D=2 W=%zu leaf=32", type_name, W);
-        if (n < 0) {
-            printf("  FAIL: %s src overflow\n", label);
-            test_count++;
+        if (vt->fixed_leaf_bytes == 0) {
+            merkle_leaf_case(type_name, W, 32);
             continue;
         }
-        fill_pattern(ext, leaf + D * W, 0x55);
-        fill_dirs(ext + leaf + D * W, D);
-        (void)run_case(label, src, ext, ext_len);
+        if (vt->leaf_block_bytes <= vt->fixed_leaf_bytes)
+            continue; /* one legal width, covered by the main grid */
+
+        merkle_leaf_case(type_name, W, vt->fixed_leaf_bytes + 1);
+        merkle_leaf_case(type_name, W, vt->leaf_block_bytes);
+        indexed_record_case(type_name, W, vt->leaf_block_bytes);
     }
 }
 
@@ -423,6 +468,7 @@ main(void)
     printf("test_shipshape_witgen_construction_grid\n");
 
     test_grid();
+    test_leaf_capacity();
 
     printf("%d/%d tests passed\n", pass_count, test_count);
     return pass_count == test_count ? 0 : 1;

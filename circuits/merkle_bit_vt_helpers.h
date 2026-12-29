@@ -42,6 +42,10 @@ int voleith_merkle_bit_vt_build(const voleith_node_hash_bit_vt *vt,
  * depth = log2(n_leaves)).  Same preconditions as build; leaf_index
  * must be < n_leaves.
  *
+ * leaf_index is treated as a secret, as in voleith_merkle_vt_compute_path:
+ * every node of every level is hashed and read, and each sibling is selected
+ * under a mask.
+ *
  * Returns 0 on success, -1 on error.
  */
 int voleith_merkle_bit_vt_compute_path(const voleith_node_hash_bit_vt *vt,

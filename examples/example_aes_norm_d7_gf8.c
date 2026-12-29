@@ -2,29 +2,26 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * example_aes_norm_d7_gf8.c - frozen vs norm vs degree-7 AES S-box, side by
- * side, under both the v2 and v3 provers.
+ * example_aes_norm_d7_gf8.c - norm vs degree-7 AES S-box, side by side, each
+ * under its own prover.
  *
- * Proves "I know K such that AES(K, PT) = CT" with the GF(2^8) circuit, three
+ * Proves "I know K such that AES(K, PT) = CT" with the GF(2^8) circuit, two
  * ways, for AES-128 and AES-256:
- *   - frozen: the per-call 8-bit-inverse S-box (degree 2).
- *   - norm:   the FAEST paired-round norm S-box (degree 3); ~0.8 of the frozen
- *             witness (the key schedule stays frozen, so the data-path 0.75
- *             dilutes to ~0.8 overall).
- *   - d7:     the FAEST v3 degree-7 meet-in-the-middle S-box; the smallest
- *             witness of the three.
- * All three produce the identical ciphertext; only the proof-side
- * witness/circuit differ.
+ *   - norm:   the FAEST paired-round norm S-box (degree 3).
+ *   - d7:     the FAEST v3 degree-7 meet-in-the-middle S-box; the smaller
+ *             witness of the two.
+ * Both produce the identical ciphertext; only the proof-side witness/circuit
+ * differ.
  *
  * Each S-box is benched on the prover it is meant for:
- *   - frozen + norm: the v2-era constructions, benched under v2 (em_128f).
- *   - d7: the v3 recommended path, benched under v3 (em_128f_v3), where the
- *     cheap BAVC-committed masks (nmask = dzk + 3) make its degree-7 S-box
- *     affordable and its smaller witness becomes the smaller proof.
- * Pairing frozen/norm with v3 is not shown: it buys nothing (d7 is much
- * smaller), and v3 does not accept the norm S-box family at all (the norm
- * constraint family is value-form only; see proof/gf8_proof.c
- * gf8_v3_rejects_norm_family).
+ *   - norm: under v2 (em_128f).
+ *   - d7: under v3 (em_128f_v3), where the cheap BAVC-committed masks
+ *     (nmask = dzk + 3) make its degree-7 S-box affordable and its smaller
+ *     witness becomes the smaller proof.
+ * The other pairings do not exist: v3 does not accept the norm S-box family
+ * (the norm constraint family is value-form only; see proof/gf8_proof.c
+ * gf8_v3_rejects_norm_family), and a v2 set does not prove a degree-7
+ * circuit.
  *
  * Run it to see the witness-byte, proof-size, and prove/verify-time deltas on
  * your machine.  bench_util.h documents the timing methodology.
@@ -33,12 +30,8 @@
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC (via bench_util.h) */
 #define _POSIX_C_SOURCE 199309L
 
-#include "aes_gf8_circuit.h"
-#include "aes_norm_gf8_circuit.h"
-#include "aes_d7_gf8_circuit.h"
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "proof.h" /* v2 / v3 param globals */
+#include "voleith.h"
+#include "voleith_gf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,8 +43,7 @@
 #define BENCH_PROVE_ITERS 25
 #define BENCH_VERIFY_ITERS 100
 
-/* Data-path selector, matching the node-hash internal convention. */
-#define VARIANT_FROZEN 0
+/* Data-path selector. */
 #define VARIANT_NORM 1
 #define VARIANT_D7 2
 
@@ -84,20 +76,26 @@ bench_report(const char *label, const voleith_params_t *params,
 
     for (int w = 0; w < BENCH_WARMUP; w++) {
         voleith_proof_t p = {0};
-        if (voleith_gf8_prove(&p, params, c, witness, instance, label,
-                              strlen(label)) != 0) {
+        if (voleith_gf8_prove(&p, params, c, witness,
+                              voleith_gf8_circuit_witness_byte_len(c), instance,
+                              voleith_gf8_circuit_instance_byte_len(c), label,
+                              strlen(label), NULL, NULL) != 0) {
             fprintf(stderr, "prove failed (warmup) [%s]\n", label);
             return 1;
         }
-        voleith_gf8_verify(&p, params, c, instance, label, strlen(label));
+        voleith_gf8_verify(&p, params, c, instance,
+                           voleith_gf8_circuit_instance_byte_len(c), label,
+                           strlen(label), NULL);
         voleith_proof_free(&p);
     }
 
     for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
         voleith_proof_t p = {0};
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_prove(&p, params, c, witness, instance, label,
-                                   strlen(label));
+        int rc = voleith_gf8_prove(
+            &p, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
+            instance, voleith_gf8_circuit_instance_byte_len(c), label,
+            strlen(label), NULL, NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0) {
             fprintf(stderr, "prove failed [%s]\n", label);
@@ -111,8 +109,9 @@ bench_report(const char *label, const voleith_params_t *params,
     }
     for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_gf8_verify(&kept, params, c, instance, label,
-                                    strlen(label));
+        int rc = voleith_gf8_verify(&kept, params, c, instance,
+                                    voleith_gf8_circuit_instance_byte_len(c),
+                                    label, strlen(label), NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0)
             verify_ok = 0;
@@ -131,19 +130,18 @@ bench_report(const char *label, const voleith_params_t *params,
     return verify_ok ? 0 : 1;
 }
 
-/* key_bits is 128 or 256; variant is VARIANT_{FROZEN,NORM,D7}. */
+/* key_bits is 128 or 256; variant is VARIANT_NORM or VARIANT_D7. */
 static int
 run_aes(const char *label, const voleith_params_t *params, int key_bits,
         int variant)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     size_t key_bytes = (key_bits == 256) ? 32u : 16u;
-    gf8_wire_id key_wires[32];
-    gf8_wire_id pt_wires[16];
-    gf8_wire_id ct_computed[16];
-    uint8_t witness[AES256_NORM_GF8_WITNESS_BYTES > 512
-                        ? AES256_NORM_GF8_WITNESS_BYTES
-                        : 512];
+    voleith_gf8_wire_id key_wires[32];
+    voleith_gf8_wire_id pt_wires[16];
+    voleith_gf8_wire_id ct_computed[16];
+    /* The largest of the four witnesses: AES-256 norm. */
+    uint8_t witness[VOLEITH_AES256_NORM_GF8_WITNESS_BYTES];
     uint8_t ct_ref[16];
     uint8_t instance[32];
     int rc;
@@ -159,56 +157,46 @@ run_aes(const char *label, const voleith_params_t *params, int key_bits,
     if (key_bits == 256) {
         switch (variant) {
         case VARIANT_D7:
-            aes256_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
-            break;
-        case VARIANT_NORM:
-            aes256_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+            voleith_aes256_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
             break;
         default:
-            aes256_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+            voleith_aes256_norm_gf8_circuit(c, key_wires, pt_wires,
+                                            ct_computed);
             break;
         }
     } else {
         switch (variant) {
         case VARIANT_D7:
-            aes128_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
-            break;
-        case VARIANT_NORM:
-            aes128_norm_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+            voleith_aes128_d7_gf8_circuit(c, key_wires, pt_wires, ct_computed);
             break;
         default:
-            aes128_gf8_circuit(c, key_wires, pt_wires, ct_computed);
+            voleith_aes128_norm_gf8_circuit(c, key_wires, pt_wires,
+                                            ct_computed);
             break;
         }
     }
 
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id ct_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, ct_computed[i], ct_inst);
     }
 
     if (key_bits == 256) {
         switch (variant) {
         case VARIANT_D7:
-            aes256_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
-            break;
-        case VARIANT_NORM:
-            aes256_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
+            voleith_aes256_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
             break;
         default:
-            aes256_gf8_build_witness(KEY, PT, witness, ct_ref);
+            voleith_aes256_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
             break;
         }
     } else {
         switch (variant) {
         case VARIANT_D7:
-            aes128_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
-            break;
-        case VARIANT_NORM:
-            aes128_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
+            voleith_aes128_d7_gf8_build_witness(KEY, PT, witness, ct_ref);
             break;
         default:
-            aes128_gf8_build_witness(KEY, PT, witness, ct_ref);
+            voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct_ref);
             break;
         }
     }
@@ -222,21 +210,18 @@ run_aes(const char *label, const voleith_params_t *params, int key_bits,
 }
 
 /*
- * Run all three variants for one key size.  Each S-box is benched on the prover
- * it is meant for: frozen and norm are the v2-era constructions; d7 is the v3
- * recommended path.  (v3 does not accept the norm S-box family, and there is no
- * reason to put frozen/norm on v3 anyway: it buys nothing and d7 is much
- * smaller.)  Labels are caller-supplied literals (no snprintf: macOS gates it
- * behind a feature level the _POSIX_C_SOURCE define here suppresses).
+ * Run both variants for one key size, each on the prover it is meant for: norm
+ * under v2, d7 under v3.  Labels are caller-supplied literals (no snprintf:
+ * macOS gates it behind a feature level the _POSIX_C_SOURCE define here
+ * suppresses).
  */
 static int
 run_key_size(int key_bits, const voleith_params_t *v2,
-             const voleith_params_t *v3, const char *frozen_label,
-             const char *norm_label, const char *d7_label)
+             const voleith_params_t *v3, const char *norm_label,
+             const char *d7_label)
 {
     int rc = 0;
 
-    rc |= run_aes(frozen_label, v2, key_bits, VARIANT_FROZEN);
     rc |= run_aes(norm_label, v2, key_bits, VARIANT_NORM);
     rc |= run_aes(d7_label, v3, key_bits, VARIANT_D7);
     return rc;
@@ -247,25 +232,18 @@ main(void)
 {
     int rc = 0;
 
-    printf("=== AES frozen vs norm vs d7 S-box (GF(2^8) circuit) ===\n");
-    printf("Statement: knowledge of K s.t. AES(K, PT) = CT.  Same CT all three "
+    printf("=== AES norm vs d7 S-box (GF(2^8) circuit) ===\n");
+    printf("Statement: knowledge of K s.t. AES(K, PT) = CT.  Same CT both "
            "ways; only the witness/circuit differ.\n");
-    printf("Each S-box on the prover it is meant for: frozen + norm are the "
-           "v2-era constructions (em_128f); d7 is the v3 recommended path "
-           "(em_128f_v3).\n");
-    printf("Witness bytes are prover-independent (frozen > norm > d7); on its "
-           "v3 path d7's smaller witness also yields the smaller proof.\n");
-    printf("(v3 does not accept the norm S-box family, and pairing frozen/norm "
-           "with v3 buys nothing, so those combinations are not shown.)\n\n");
+    printf("Each S-box on the prover it is meant for: norm under v2 "
+           "(em_128f), d7 under v3 (em_128f_v3).\n\n");
 
     printf("AES-128:\n");
     rc |= run_key_size(128, &voleith_params_em_128f, &voleith_params_em_128f_v3,
-                       "aes128-frozen [v2]", "aes128-norm [v2]",
-                       "aes128-d7 [v3]");
+                       "aes128-norm [v2]", "aes128-d7 [v3]");
     printf("AES-256:\n");
     rc |= run_key_size(256, &voleith_params_em_128f, &voleith_params_em_128f_v3,
-                       "aes256-frozen [v2]", "aes256-norm [v2]",
-                       "aes256-d7 [v3]");
+                       "aes256-norm [v2]", "aes256-d7 [v3]");
 
     return rc ? 1 : 0;
 }

@@ -11,10 +11,12 @@
 
 #include "rs_opener_argus_gf8.h"
 
-#include "../core/aes.h"    /* voleith_aes_key_expand, voleith_aes_ctx_clear */
-#include "../core/aesdm.h"  /* voleith_aesdm_* (lambda128 KDF hash)          */
+#include "../core/aes.h"   /* voleith_aes_key_expand, voleith_aes_ctx_clear */
+#include "../core/aesdm.h" /* voleith_aesdm_* (lambda128 KDF hash)          */
+#include "../core/ct_mask.h"
 #include "../core/grostl.h" /* voleith_grostl256_* (lambda256 KDF hash)      */
-#include "../core/util.h"   /* voleith_const_memcmp, voleith_secure_zero     */
+#include "../core/stack_scrub.h"
+#include "../core/util.h" /* voleith_const_memcmp, voleith_secure_zero     */
 
 #include <ichor/aes.h>  /* ichor_aes_ctr (DEM CTR path, called directly)     */
 #include <ichor/gf2x.h> /* ichor_gf2x_* circulant ring (called directly)     */
@@ -124,6 +126,36 @@ voleith_rs_opener_argus_params(voleith_rs_opener_argus_set_t set)
     return p;
 }
 
+/*
+ * 1 when `params` is the library's own row for its set, which
+ * voleith_rs_opener_argus_params() is the only source of.  A struct built or
+ * copied by the caller is refused by every function below: its sizes and its
+ * domain-separation IV (the chaining value the KDF hash starts from) are not
+ * the caller's to choose.
+ */
+static int
+argus_params_named(const voleith_rs_opener_argus_params_t *params)
+{
+    return params != NULL &&
+           params == voleith_rs_opener_argus_params(params->set);
+}
+
+/*
+ * 1 when the t indices are strictly ascending.  The KDF hashes the support in
+ * the order given and the syndrome does not depend on the order, so an opening
+ * is checked against the one canonical order only.  No early exit: the support
+ * is secret until the opening is published.
+ */
+static int
+argus_support_ascending(const uint32_t *indices, uint32_t t)
+{
+    uint32_t bad = 0, i;
+
+    for (i = 1; i < t; i++)
+        bad |= (uint32_t)(indices[i - 1u] >= indices[i]);
+    return bad == 0u;
+}
+
 void
 voleith_rs_opener_argus_witness(voleith_rs_opener_witness_t *w,
                                 const uint32_t *indices)
@@ -138,7 +170,7 @@ size_t
 voleith_rs_opener_argus_tag_bytes(
     const voleith_rs_opener_argus_params_t *params, size_t id_len)
 {
-    if (params == NULL)
+    if (!argus_params_named(params))
         return 0;
     return (size_t)1 + params->block_bytes + id_len;
 }
@@ -152,10 +184,20 @@ voleith_rs_opener_argus_tag_parse(
     if (params == NULL || tag == NULL || hash_id_out == NULL || s_out == NULL ||
         ct_out == NULL)
         return VOLEITH_RS_OPENER_EARGS;
+    if (!argus_params_named(params))
+        return VOLEITH_RS_OPENER_EARGS;
     if (id_len == 0 || id_len > params->id_max)
         return VOLEITH_RS_OPENER_EARGS;
     if (tag_len != voleith_rs_opener_argus_tag_bytes(params, id_len))
         return VOLEITH_RS_OPENER_EARGS;
+    /*
+     * A set has one KDF primitive.  The proof binds s and ct and the
+     * configuration fingerprint binds the set, but nothing binds this byte
+     * of a serialized tag, so a tag that names another primitive is refused
+     * here and not only at the opening check (voleith_rs_opener_argus_kdf).
+     */
+    if (tag[0] != params->prim_default)
+        return VOLEITH_RS_OPENER_EUNSUPPORTED;
 
     *hash_id_out = tag[0];
     *s_out = tag + 1;
@@ -163,11 +205,12 @@ voleith_rs_opener_argus_tag_parse(
     return VOLEITH_RS_OPENER_OK;
 }
 
-int
-voleith_rs_opener_argus_syndrome(const voleith_rs_opener_argus_params_t *params,
-                                 uint8_t *s_out, const uint8_t *M,
-                                 const uint32_t *indices)
+VOLEITH_SECRET_BODY static int
+voleith_rs_opener_argus_syndrome_body(
+    const voleith_rs_opener_argus_params_t *params, uint8_t *s_out,
+    const uint8_t *M, const uint32_t *indices)
 {
+    voleith_builder_enter();
     ichor_gf2x_ring ring;
     uint64_t *work, *acc, *eb, *mb, *prod, *scratch;
     uint8_t *blk;
@@ -177,6 +220,8 @@ voleith_rs_opener_argus_syndrome(const voleith_rs_opener_argus_params_t *params,
 
     if (params == NULL || s_out == NULL || M == NULL || indices == NULL)
         return VOLEITH_RS_OPENER_EARGS;
+    if (!argus_params_named(params))
+        return VOLEITH_RS_OPENER_EARGS;
     p = params->p;
     n0 = params->n0;
     t = params->t;
@@ -185,10 +230,20 @@ voleith_rs_opener_argus_syndrome(const voleith_rs_opener_argus_params_t *params,
         return VOLEITH_RS_OPENER_EARGS;
     limbs = ring.limbs;
 
-    /* Every index must be a valid global position in [0, n). */
-    for (i = 0; i < t; i++)
-        if (indices[i] >= params->n)
+    /*
+     * Every index must be a valid global position in [0, n).  The support
+     * is the secret, so all t indexes are tested and the failures ORed:
+     * which index is out of range decides no branch and no loop count.
+     * (n - 1 - index wraps in 64 bits exactly when index >= n; n >= 1.)
+     */
+    {
+        uint64_t oob = 0;
+
+        for (i = 0; i < t; i++)
+            oob |= ((uint64_t)params->n - 1u) - (uint64_t)indices[i];
+        if ((oob >> 63) != 0u)
             return VOLEITH_RS_OPENER_EARGS;
+    }
 
     /*
      * One arena: acc, eb, mb, prod (limbs each) + mul scratch + one limb-buffer
@@ -228,14 +283,31 @@ voleith_rs_opener_argus_syndrome(const voleith_rs_opener_argus_params_t *params,
     return ret;
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 int
-voleith_rs_opener_argus_kdf(const voleith_rs_opener_argus_params_t *params,
-                            uint8_t *K_out, uint8_t hash_id,
-                            const uint32_t *indices)
+voleith_rs_opener_argus_syndrome(const voleith_rs_opener_argus_params_t *params,
+                                 uint8_t *s_out, const uint8_t *M,
+                                 const uint32_t *indices)
 {
+    int rc;
+
+    rc = voleith_rs_opener_argus_syndrome_body(params, s_out, M, indices);
+    voleith_builder_leave();
+    return rc;
+}
+
+VOLEITH_SECRET_BODY static int
+voleith_rs_opener_argus_kdf_body(const voleith_rs_opener_argus_params_t *params,
+                                 uint8_t *K_out, uint8_t hash_id,
+                                 const uint32_t *indices)
+{
+    voleith_builder_enter();
     uint8_t *msg;
 
     if (params == NULL || K_out == NULL || indices == NULL)
+        return VOLEITH_RS_OPENER_EARGS;
+    if (!argus_params_named(params))
         return VOLEITH_RS_OPENER_EARGS;
     /* 1.11.0 opens only this build's compiled per-lambda default (A5 staging). */
     if (hash_id != params->prim_default)
@@ -279,14 +351,31 @@ voleith_rs_opener_argus_kdf(const voleith_rs_opener_argus_params_t *params,
     return VOLEITH_RS_OPENER_OK;
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 int
-voleith_rs_opener_argus_dem_pad(const voleith_rs_opener_argus_params_t *params,
-                                uint8_t *pad_out, size_t pad_len,
-                                const uint8_t *K)
+voleith_rs_opener_argus_kdf(const voleith_rs_opener_argus_params_t *params,
+                            uint8_t *K_out, uint8_t hash_id,
+                            const uint32_t *indices)
 {
+    int rc;
+
+    rc = voleith_rs_opener_argus_kdf_body(params, K_out, hash_id, indices);
+    voleith_builder_leave();
+    return rc;
+}
+
+VOLEITH_SECRET_BODY static int
+voleith_rs_opener_argus_dem_pad_body(
+    const voleith_rs_opener_argus_params_t *params, uint8_t *pad_out,
+    size_t pad_len, const uint8_t *K)
+{
+    voleith_builder_enter();
     ichor_aes_ctx_t actx;
 
     if (params == NULL || pad_out == NULL || K == NULL)
+        return VOLEITH_RS_OPENER_EARGS;
+    if (!argus_params_named(params))
         return VOLEITH_RS_OPENER_EARGS;
     if (pad_len == 0 || pad_len > params->id_max)
         return VOLEITH_RS_OPENER_EARGS;
@@ -305,6 +394,20 @@ voleith_rs_opener_argus_dem_pad(const voleith_rs_opener_argus_params_t *params,
     return VOLEITH_RS_OPENER_OK;
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_opener_argus_dem_pad(const voleith_rs_opener_argus_params_t *params,
+                                uint8_t *pad_out, size_t pad_len,
+                                const uint8_t *K)
+{
+    int rc;
+
+    rc = voleith_rs_opener_argus_dem_pad_body(params, pad_out, pad_len, K);
+    voleith_builder_leave();
+    return rc;
+}
+
 int
 voleith_rs_opener_argus_verify(const voleith_rs_opener_argus_params_t *params,
                                const uint8_t *M, const uint8_t *s,
@@ -316,20 +419,36 @@ voleith_rs_opener_argus_verify(const voleith_rs_opener_argus_params_t *params,
     uint8_t kdf_root[ARGUS_MAX_KEY_BYTES];
     uint8_t pad[ARGUS_MAX_ID_BYTES];
     uint8_t recovered[ARGUS_MAX_ID_BYTES];
+    unsigned int syn_bad, id_bad;
     size_t i;
     int rc, ret;
 
     if (params == NULL || M == NULL || s == NULL || tag_ct == NULL ||
         indices == NULL || id == NULL)
         return VOLEITH_RS_OPENER_EARGS;
+    if (!argus_params_named(params))
+        return VOLEITH_RS_OPENER_EARGS;
     if (id_len == 0 || id_len > params->id_max)
         return VOLEITH_RS_OPENER_EARGS;
     if (params->key_bytes > sizeof(kdf_root) || params->id_max > sizeof(pad))
+        return VOLEITH_RS_OPENER_EARGS;
+    /* The canonical order only: another order of the same support gives the
+     * same syndrome and another key, and so another identity. */
+    if (!argus_support_ascending(indices, params->t))
         return VOLEITH_RS_OPENER_EARGS;
 
     sprime = calloc(params->block_bytes, 1);
     if (sprime == NULL)
         return VOLEITH_RS_OPENER_ENOMEM;
+
+    /*
+     * The three stages always run, and the status is chosen at the end: a
+     * syndrome that does not match does not end the call before the KDF and
+     * the DEM, so the time of the call does not say which of the two checks
+     * failed (rs_opener_gf8.h: the status is not an openability oracle).
+     * The exits that remain are on a callee's own refusal (an index out of
+     * range, an unsupported hash_id, an allocation).
+     */
 
     /* 1. syndrome relation: recompute s' = M*e^T and require s' == s. */
     rc = voleith_rs_opener_argus_syndrome(params, sprime, M, indices);
@@ -337,10 +456,8 @@ voleith_rs_opener_argus_verify(const voleith_rs_opener_argus_params_t *params,
         ret = rc;
         goto done;
     }
-    if (voleith_const_memcmp(sprime, s, params->block_bytes) != 0) {
-        ret = VOLEITH_RS_OPENER_ESYNDROME;
-        goto done;
-    }
+    syn_bad = voleith_ct_nonzero_int(
+        voleith_const_memcmp(sprime, s, params->block_bytes));
 
     /* 2. K = H(support(e)); rejects a non-default hash_id (EUNSUPPORTED). */
     rc = voleith_rs_opener_argus_kdf(params, kdf_root, hash_id, indices);
@@ -357,9 +474,12 @@ voleith_rs_opener_argus_verify(const voleith_rs_opener_argus_params_t *params,
     }
     for (i = 0; i < id_len; i++)
         recovered[i] = (uint8_t)(tag_ct[i] ^ pad[i]);
-    ret = (voleith_const_memcmp(recovered, id, id_len) == 0)
-              ? VOLEITH_RS_OPENER_OK
-              : VOLEITH_RS_OPENER_EIDENTITY;
+    id_bad =
+        voleith_ct_nonzero_int(voleith_const_memcmp(recovered, id, id_len));
+    ret = voleith_ct_select_int(
+        syn_bad, VOLEITH_RS_OPENER_ESYNDROME,
+        voleith_ct_select_int(id_bad, VOLEITH_RS_OPENER_EIDENTITY,
+                              VOLEITH_RS_OPENER_OK));
 
 done:
     voleith_secure_zero(sprime, params->block_bytes);

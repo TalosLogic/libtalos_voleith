@@ -16,7 +16,12 @@
  * byte).  Field arithmetic dispatches on the matrix's field selector.
  *
  * This is a plaintext data layer over public coding data; it is not on the
- * constant-time proving path.  See docs/ERASURE_CODES_DESIGN.md.
+ * constant-time proving path.  See docs/ERASURE_CODES_DESIGN.md.  Three
+ * functions also carry secret matrices, the key L of the confidential RLNC
+ * codec, its inverse and the coefficient matrix of an RLNC certificate:
+ * voleith_ec_matrix_invert_ct, voleith_ec_matrix_mul (loops over the public
+ * dimensions only) and voleith_ec_matrix_free_secure.  The notes at those
+ * functions apply; voleith_ec_matrix_invert must not be given a secret.
  */
 
 #ifndef VOLEITH_ERASURE_MATRIX_H

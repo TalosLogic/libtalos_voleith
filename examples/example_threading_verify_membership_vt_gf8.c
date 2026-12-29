@@ -8,7 +8,7 @@
  * membership proof across the leaf/node node-hash choices a deployment picks.
  *
  * A proof is produced once (single-threaded) per configuration, then the FULL
- * verify (voleith_gf8_verify_v2_ex) is timed at each worker-thread count.  End
+ * verify (voleith_gf8_verify) is timed at each worker-thread count.  End
  * to end this is: the circuit-fingerprint identity check (serial), VOLE
  * reconstruct (threaded, T3.4a: the tau leaf-commitment loop + per-vector
  * ConvertToVOLE), and the QuickSilver respond (threaded, T3.4b/c: the Q
@@ -31,14 +31,7 @@
  * macOS keeps __DARWIN_C_LEVEL above the guard that would otherwise hide
  * snprintf in <stdio.h>. */
 #define _POSIX_C_SOURCE 200112L
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "merkle_vt_gf8_helpers.h"
-#include "node_hash_vt.h"
-#include "ring_sig_v1_gf8.h"
-#include "rs_membership_gf8.h"
-#include "rs_membership_gf8_circuit.h"
+#include "voleith_gf8.h"
 
 #include <ichor/cpu.h>
 #include <ichor/pool.h>
@@ -61,7 +54,7 @@
 static const unsigned int THREAD_CONFIGS[] = {1, 2, 4, 8, 0};
 
 /*
- * Prove once (serial), then sweep the full verify (voleith_gf8_verify_v2_ex)
+ * Prove once (serial), then sweep the full verify (voleith_gf8_verify)
  * across THREAD_CONFIGS for one built circuit + witness/instance, printing a
  * worker-count / time / speedup table.  Each run is end to end (fingerprint
  * identity check + VOLE reconstruct + QuickSilver respond), so threading of
@@ -87,8 +80,8 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
     voleith_proof_t p = {0};
     voleith_threading_opts_t serial = {.nthreads = 1, .pool = NULL};
 
-    if (voleith_gf8_prove_v2_ex(&p, params, c, witness, wlen, instance, ilen,
-                                label, strlen(label), &serial) != 0) {
+    if (voleith_gf8_prove(&p, params, c, witness, wlen, instance, ilen, label,
+                          strlen(label), &serial, NULL) != 0) {
         fprintf(stderr, "%s: prove failed\n", label);
         goto done;
     }
@@ -96,7 +89,7 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
     printf("    [%s]  witness %zu B, mul gates %zu, proof %zu B\n", label,
            voleith_gf8_circuit_witness_count(c),
            voleith_gf8_circuit_mul_count(c),
-           voleith_gf8_proof_byte_size(params, ell));
+           voleith_gf8_proof_byte_size(params, c));
     printf("      %-10s %10s %10s %9s %7s\n", "workers", "min(ms)",
            "median(ms)", "speedup", "verify");
 
@@ -119,14 +112,14 @@ bench_sweep(const char *label, voleith_gf8_circuit_t *c, const uint8_t *witness,
                                          .pool = pool};
 
         for (int w = 0; w < BENCH_WARMUP; w++)
-            if (voleith_gf8_verify_v2_ex(&p, params, c, instance, ilen, label,
-                                         strlen(label), &opts) != 0)
+            if (voleith_gf8_verify(&p, params, c, instance, ilen, label,
+                                   strlen(label), &opts) != 0)
                 ok_all = 0;
 
         for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
             uint64_t t0 = bench_now_ns();
-            int r = voleith_gf8_verify_v2_ex(&p, params, c, instance, ilen,
-                                             label, strlen(label), &opts);
+            int r = voleith_gf8_verify(&p, params, c, instance, ilen, label,
+                                       strlen(label), &opts);
             uint64_t t1 = bench_now_ns();
             if (r != 0)
                 ok_all = 0;

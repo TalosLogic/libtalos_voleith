@@ -1,0 +1,18 @@
+.shipshape 2
+field GF(2^8) irreducible 0x11B
+stdlib crypto-v1
+WITNESS -> %a : byte[16]
+WITNESS -> %b : byte[16]
+WITNESS -> %c : byte[16]
+WITNESS -> %d : byte[16]
+INSTANCE -> %s : byte[4]
+NORM_EMBED %a[0] -> %e
+ASSERT_D7_SBOX %a %b
+ASSERT_AES_NORM_ROUNDPAIR 1 %a %b %c %d
+ASSERT_AES_D7_ROUNDPAIR %a %b %c
+ASSERT_GROSTL_NORM_ROUNDPAIR 0 1 [0 1 2 3 4 5 6 7] %a ++ %b ++ %c ++ %d %b ++ %c ++ %d ++ %a %c ++ %d ++ %a ++ %b
+ASSERT_GROSTL_D7_ROUNDPAIR 1 2 [1 3 5 7 0 2 4 6] %a ++ %b ++ %c ++ %d %b ++ %c ++ %d ++ %a
+BIT 2 %a[1] -> %b0
+BIT 1 %a[1] -> %b1
+BIT 0 %a[1] -> %b2
+ASSERT_SYNDROME 3 2 0x0B %b0 ++ %b1 ++ %b2 %s

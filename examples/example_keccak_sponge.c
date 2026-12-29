@@ -23,11 +23,7 @@
 
 /* POSIX.1-2001 for clock_gettime via bench_util.h. */
 #define _POSIX_C_SOURCE 200112L
-
-#include "circuit.h"
-#include "proof.h"
-#include "prover.h"
-#include "keccak_sponge_circuit.h"
+#include "voleith.h"
 #include "bench_util.h"
 
 #include <stdint.h>
@@ -68,8 +64,9 @@ run_case(const char *label, voleith_keccak_fn_t fn, const uint8_t *msg,
     voleith_circuit_t *c = voleith_circuit_new();
     size_t msg_bits = msg_len * 8u;
     size_t out_bits = digest_len * 8u;
-    wire_id *msg_w = (msg_bits ? malloc(msg_bits * sizeof(wire_id)) : NULL);
-    wire_id *out_w = malloc(out_bits * sizeof(wire_id));
+    voleith_wire_id *msg_w =
+        (msg_bits ? malloc(msg_bits * sizeof(voleith_wire_id)) : NULL);
+    voleith_wire_id *out_w = malloc(out_bits * sizeof(voleith_wire_id));
     size_t wbytes, perms, ell;
     uint8_t *witness = NULL;
     voleith_proof_t proof = {0};
@@ -87,7 +84,7 @@ run_case(const char *label, voleith_keccak_fn_t fn, const uint8_t *msg,
         msg_w[i] = voleith_circuit_add_witness(c);
     voleith_keccak_sponge_circuit(c, fn, msg_w, msg_bits, out_w, out_bits);
     for (size_t i = 0; i < out_bits; i++) {
-        wire_id d_inst = voleith_circuit_add_instance(c);
+        voleith_wire_id d_inst = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, out_w[i], d_inst);
     }
     if (!voleith_circuit_ok(c)) {
@@ -105,7 +102,11 @@ run_case(const char *label, voleith_keccak_fn_t fn, const uint8_t *msg,
         fprintf(stderr, "%s: witness alloc failed\n", label);
         goto out;
     }
-    voleith_keccak_sponge_build_witness(fn, msg, msg_bits, out_bits, witness);
+    if (voleith_keccak_sponge_build_witness(fn, msg, msg_bits, out_bits,
+                                            witness) != 0) {
+        fprintf(stderr, "%s: witness build refused its arguments\n", label);
+        goto out;
+    }
 
     printf("=== %s ===\n", label);
     printf(
@@ -114,11 +115,11 @@ run_case(const char *label, voleith_keccak_fn_t fn, const uint8_t *msg,
     printf("  QS degree:         %u  (degree-16 meet-in-the-middle)\n",
            voleith_circuit_qs_degree(c));
     printf("  Permutations:      %zu  (x %u committed states each)\n", perms,
-           (unsigned int)KECCAK_PERM_COMMITTED_STATES);
+           (unsigned int)VOLEITH_KECCAK_PERM_COMMITTED_STATES);
     printf("  Committed states:  %zu of a possible %zu  (every-6th-state"
            " commitment)\n",
-           perms * KECCAK_PERM_COMMITTED_STATES,
-           perms * (size_t)KECCAK_D16_NSNAP);
+           perms * VOLEITH_KECCAK_PERM_COMMITTED_STATES,
+           perms * (size_t)VOLEITH_KECCAK_D16_NSNAP);
     printf("  AND gates:         %zu  (sponge + permutation are pure XOR +"
            " the degree-16 sink)\n",
            voleith_circuit_and_gate_count(c));
@@ -132,8 +133,8 @@ run_case(const char *label, voleith_keccak_fn_t fn, const uint8_t *msg,
     /* ---- prove ---- */
     for (int w = 0; w < BENCH_WARMUP; w++) {
         voleith_proof_t p = {0};
-        if (voleith_prove_v2(&p, params, c, witness, wbytes, digest, digest_len,
-                             FS_SEED, sizeof(FS_SEED) - 1u) != 0) {
+        if (voleith_prove(&p, params, c, witness, wbytes, digest, digest_len,
+                          FS_SEED, sizeof(FS_SEED) - 1u, NULL, NULL) != 0) {
             fprintf(stderr, "%s: prove failed\n", label);
             goto out;
         }
@@ -142,8 +143,9 @@ run_case(const char *label, voleith_keccak_fn_t fn, const uint8_t *msg,
     for (int i = 0; i < BENCH_ITERS; i++) {
         voleith_proof_t p = {0};
         uint64_t t0 = bench_now_ns();
-        int r = voleith_prove_v2(&p, params, c, witness, wbytes, digest,
-                                 digest_len, FS_SEED, sizeof(FS_SEED) - 1u);
+        int r =
+            voleith_prove(&p, params, c, witness, wbytes, digest, digest_len,
+                          FS_SEED, sizeof(FS_SEED) - 1u, NULL, NULL);
         uint64_t t1 = bench_now_ns();
         if (r != 0) {
             voleith_proof_free(&p);
@@ -162,12 +164,12 @@ run_case(const char *label, voleith_keccak_fn_t fn, const uint8_t *msg,
 
     /* ---- verify ---- */
     for (int w = 0; w < BENCH_WARMUP; w++)
-        (void)voleith_verify_v2(&proof, params, c, digest, digest_len, FS_SEED,
-                                sizeof(FS_SEED) - 1u);
+        (void)voleith_verify(&proof, params, c, digest, digest_len, FS_SEED,
+                             sizeof(FS_SEED) - 1u, NULL);
     for (int i = 0; i < BENCH_ITERS; i++) {
         uint64_t t0 = bench_now_ns();
-        rc = voleith_verify_v2(&proof, params, c, digest, digest_len, FS_SEED,
-                               sizeof(FS_SEED) - 1u);
+        rc = voleith_verify(&proof, params, c, digest, digest_len, FS_SEED,
+                            sizeof(FS_SEED) - 1u, NULL);
         uint64_t t1 = bench_now_ns();
         vs[i] = (double)(t1 - t0) / 1e6;
         if (rc != 0)

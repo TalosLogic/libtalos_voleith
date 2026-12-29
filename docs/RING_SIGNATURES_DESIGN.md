@@ -67,7 +67,7 @@ The membership branch composes three circuit primitives in order:
 
 1. `owf_vt.leaf_circuit(sk_wires, sk_bytes, leaf_node_wires)` produces the signer's leaf node from the secret. `owf_vt` is whichever node-hash vt is named as the OWF in the config; the vt's leaf circuit is preimage-resistant on its input, so it serves directly as the one-way function. There is no separate "OWF primitive": the existing leaf-hash circuit is the OWF.
 
-2. `merkle_vt_gf8_path_from_leaf_node_secret_dir(c, tree_vt, leaf_node_wires, sibling_wires, dir_wires, depth_m, computed_root_wires)` walks `depth_m` inode levels starting from `leaf_node_wires`. At each level the (left, right) inputs to `tree_vt.inode_circuit` are selected by a per-byte mux on the level's direction wire. Direction-wire booleanity is enforced inside the path body via `assert_product(dir, dir, dir)` per level (one mul gate per level), which is free in the soundness sense (the mul slot exists regardless) and is the only thing that prevents a malicious prover from picking a non-{0, 1} dir value to fold an arbitrary chain value into the root.
+2. `voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir(c, tree_vt, leaf_node_wires, sibling_wires, dir_wires, depth_m, computed_root_wires)` walks `depth_m` inode levels starting from `leaf_node_wires`. At each level the (left, right) inputs to `tree_vt.inode_circuit` are selected by a per-byte mux on the level's direction wire. Direction-wire booleanity is enforced inside the path body via `assert_product(dir, dir, dir)` per level (one mul gate per level), which is free in the soundness sense (the mul slot exists regardless) and is the only thing that prevents a malicious prover from picking a non-{0, 1} dir value to fold an arbitrary chain value into the root.
 
 3. `assert_equal_byte(computed_root[i], R_instance[i])` for each of the `node_bytes` bytes of the computed root vs the public R instance wires.
 
@@ -114,7 +114,13 @@ typedef struct {
 - `depth_r <= VOLEITH_RS_MEMBERSHIP_MAX_DEPTH`.
 - `sk_bytes >= 1`.
 - When `owf_hash != NULL`: `owf_hash->node_bytes == tree_hash->node_bytes` (the OWF output is the Merkle leaf node), and `owf_hash->cr_bits >= tree_hash->cr_bits` (the OWF must not be the system's weak link).
-- For fixed-leaf vts (currently only `voleith_node_hash_hirose_fixed32`, which has `fixed_leaf_bytes = 32`): `sk_bytes == fixed_leaf_bytes`. Variable-leaf vts accept any `sk_bytes >= 1`.
+- For fixed-leaf vts (`fixed_leaf_bytes != 0`; for example `voleith_node_hash_hirose_fixed32_norm` has `fixed_leaf_bytes = 32`): `sk_bytes == fixed_leaf_bytes`. Variable-leaf vts accept any `sk_bytes >= 1`.
+
+What the validator does not check:
+
+- **The tree hash against the parameter set or the opener set.** A 16-byte AES-DM node (2^64 collision resistance) is accepted with any parameter set and with a 128-bit opener; choosing a node hash that matches the security level is the deployment's decision (see "Parameters and leaf capacity" under V5).
+- **Ring size.** A non-member forging membership needs a preimage of one of the `N` leaves or of an inner node on a path, any of them. A generic search over an `n`-bit node hash costs about `2^n / N` evaluations, so a large ring on a 16-byte node is below 128 bits for this statement by `log2(N)`.
+- **Which property needs which strength.** A member that holds two openings of its own leaf (two keys and so two nullifier tags, two attribute sets, two opener or commitment identities) has found a collision of the leaf hash, so those bindings hold to `cr_bits`; membership itself against a non-member holds to the preimage bound above.
 
 The "OWF cr_bits >= tree cr_bits" check is intentionally conservative. The OWF's relevant attack is preimage resistance (roughly twice CR for the wrapped vts) while the tree's is collision resistance (= CR), so configs with `owf.cr_bits < tree.cr_bits` are sometimes safe in absolute terms. The conservative rule never gives false security and is the cleanest invariant to explain.
 
@@ -123,7 +129,7 @@ The "OWF cr_bits >= tree cr_bits" check is intentionally conservative. The OWF's
 This is the V1-specific work that turns a membership proof into a signature. The signer chooses `m` and binds it into the proof's Fiat-Shamir transcript via the `fs_seed` argument to `voleith_gf8_prove`. The seed is constructed as:
 
 ```
-fs_seed = SHAKE256-16( FS_SEED_FMT_VERSION       (1 byte, = 0x01)
+fs_seed = SHAKE256-64( FS_SEED_FMT_VERSION       (1 byte, = 0x01)
                     || DOMAIN_TAG_RSV1           (16 bytes, "VOLEitH-RSv1\0\0\0\0")
                     || cfg_fingerprint            (16 bytes)
                     || membership_root R          (tree_hash.node_bytes bytes)
@@ -142,7 +148,7 @@ Field roles:
 
 Field ordering follows the convention "public / derivable bytes before caller-supplied bytes": version, domain tag, cfg fingerprint, and roots (all values the verifier reconstructs from cfg and policy) absorb first; the message length and message itself absorb last.
 
-The output is exactly 16 bytes and is what gets handed to `voleith_gf8_prove(..., fs_seed, 16)`. The existing proof machinery absorbs the metadata header, params fingerprint, circuit fingerprint, and the proof's own internal commitment blob on top of the seed; no changes to the GF(2^8) prover are needed.
+The output is exactly 64 bytes (16 bytes before 2.0.0) and is what gets handed to `voleith_gf8_prove(..., fs_seed, 64)`. `fs_seed` is the only place the message enters the proof, so its width sets the message-binding strength. The existing proof machinery absorbs the metadata header, params fingerprint, circuit fingerprint, and the proof's own internal commitment blob on top of the seed; no changes to the GF(2^8) prover are needed.
 
 Once a release tags this construction, the format is a compatibility boundary: breaking changes require bumping `FS_SEED_FMT_VERSION` rather than redefining `0x01`. A byte-exact known-answer test pins the construction against silent format drift.
 
@@ -168,7 +174,7 @@ The on-the-wire envelope wraps the raw GF(2^8) proof bytes with a versioned, sel
 offset  size  field
 ------  ----  -----
      0     4  magic = "VRS1"
-     4     1  format_version = 1
+     4     1  format_version = 2
      5    16  cfg_fingerprint        (binds the config to the proof)
     21    16  params_fingerprint     (binds the VOLEitH params)
     37     4  gf8_proof_len          (big-endian uint32)
@@ -237,7 +243,7 @@ Embeds `voleith_rs_membership_config_t` (tree_hash, owf_hash, sk_bytes, depth_m,
 - `leaf_block_bytes == 0, fixed_leaf_bytes != 0`: preimage `== fixed_leaf_bytes`.
 - both 0 (variable-leaf): no upper bound beyond the attribute cap.
 
-Spent-set requires a nullifier (`depth_s > 0` implies `scope_bytes > 0`). Commitment requires `commit_id_bytes >= 1` and `commit_rand_bytes >= 1` (and guards their sum against `size_t` overflow). `leaf_block_bytes` is a `voleith_node_hash_vt` field added this release; see the "Single-compression leaf capacity" discussion in [`docs/CIRCUIT_DESIGN.md`](CIRCUIT_DESIGN.md).
+Spent-set requires a nullifier (`depth_s > 0` implies `scope_bytes > 0`). Commitment requires `commit_id_bytes >= 1` and `commit_rand_bytes >= 1` (and guards their sum against `size_t` overflow). The same width rule applies to the three records hashed by the leaf function of `tree_hash`: the revocation record (`2·node_bytes + 8` bytes, `depth_r > 0`), the spent-set record (`2·|T| + 8`, `depth_s > 0`) and the commitment preimage (`commit_id_bytes + commit_rand_bytes`); a configuration where one does not fit is rejected. `leaf_block_bytes` is a `voleith_node_hash_vt` field added this release; see the "Single-compression leaf capacity" discussion in [`docs/CIRCUIT_DESIGN.md`](CIRCUIT_DESIGN.md).
 
 ### cfg-fingerprint
 
@@ -260,9 +266,11 @@ Emits wires/gates in canonical order:
 - instance: membership_root, [C], [scope, T], [predicate bounds], [rev_root], [spent_root].
 - gates (emission order A-H): leaf = OWF(sk||attrs); merkle path; assert computed root == membership_root; [D] C = tree_hash(id||rand), assert == C; [E] T = AES-CMAC(sk, scope), assert == T; [F] per-field predicates; [G] revocation non-membership; [H] spent-set non-membership on T.
 
-`voleith_rs_layout_t` (named tag `struct voleith_rs_layout`, forward-declared in `rs_gf8.h`) records byte offsets for the packer. A config with all modules off emits a V1-compatible layout (still a distinct protocol via the composed fingerprint).
+`voleith_rs_build_circuit` takes the parameter set the signature is proved with. It reads only `vole_kind`, to pick the S-box form of the nullifier PRF circuit: the norm twin (`voleith_aes_cmac_norm_gf8_circuit`, `voleith_kdf_ctr_cmac_norm_gf8_circuit`) on a v2 set and the degree-7 twin (`voleith_aes_cmac_d7_gf8_circuit`, `voleith_kdf_ctr_cmac_d7_gf8_circuit`) on a v3 set. `T` is the same value in both; the inv_in witness size and the proof bytes differ. `voleith_rs_sign` and `voleith_rs_verify` pass their own `params`.
 
-Predicates: `EQ` asserts byte-equality to a public target; `RANGE` calls `assert_in_range_gf8(attr, low, high)`. Bounds are per-signature public inputs, so one ring supports varying thresholds. Predicate gates add mul gates but no witnesses. The nullifier `T` is fixed 16 bytes (`VOLEITH_RS_NULLIFIER_BYTES`) and requires `sk_bytes in {16, 32}` (the AES-CMAC key width).
+`voleith_rs_layout_t` (named tag `struct voleith_rs_layout`, forward-declared in `rs_gf8.h`) records byte offsets for the packer and the `vole_kind` the circuit was built for. A config with all modules off emits a V1-compatible layout (still a distinct protocol via the composed fingerprint).
+
+Predicates: `EQ` asserts byte-equality to a public target; `RANGE` calls `voleith_assert_in_range_gf8(attr, low, high)`. Bounds are per-signature public inputs, so one ring supports varying thresholds. Predicate gates add mul gates but no witnesses. The nullifier `T` is fixed 16 bytes (`VOLEITH_RS_NULLIFIER_BYTES`) and requires `sk_bytes in {16, 32}` (the AES-CMAC key width).
 
 #### Nullifier width vs tree collision-resistance strength
 
@@ -299,8 +307,8 @@ revocation_root_or_zero is absorbed unconditionally (node_bytes zeros when disab
 ### sign / verify / serialize / helpers
 
 - `voleith_rs_ring_build` / `voleith_rs_pack_witness`: ring construction and the unified superset witness packer.
-- `voleith_rs_sign` / `voleith_rs_verify`: build circuit, fill instance from `voleith_rs_public_t`, compose fs_seed, call `voleith_gf8_{prove,verify}_v2`. Because prove_v2 runs `circuit_eval` first, a wrong sk / sibling / attribute / out-of-range predicate / wrong T fails at sign time.
-- `voleith_rs_sig_{pack,unpack}`: `"VRSC"` envelope, 41-byte header `magic(4) | version(1) | cfg_fp(16) | params_fp(16) | proof_len_be(4)`, then the gf8_proof bytes. Mirrors V1's `"VRS1"` but binds the composable cfg fingerprint, so a VRSC blob never unpacks under a V1 or mismatched config.
+- `voleith_rs_sign` / `voleith_rs_verify`: build circuit, fill instance from `voleith_rs_public_t`, compose fs_seed, call `voleith_gf8_prove` / `voleith_gf8_verify`. Because prove runs `circuit_eval` first, a wrong sk / sibling / attribute / out-of-range predicate / wrong T fails at sign time. Both end with a `voleith_threading_opts_t *` (`NULL` is single-threaded); `voleith_rs_sign` then takes an optional `seed` of `lambda / 8` bytes, passed to the prover as `rho`. With a `NULL` seed signing is deterministic in its inputs, so anyone who holds them can recompute the signature and compare; the library has no random source, so a seed comes from the caller.
+- `voleith_rs_sig_{pack,unpack}` and the streaming builder / reader: `"VRSC"` envelope, 37-byte header `magic(4) | version(1) = 3 | cfg_fp(16) | params_fp(16)`, then tagged sections `tag(1) | len_be(4) | payload`; the proof is the PROOF section. Mirrors V1's `"VRS1"` but binds the composable cfg fingerprint, so a VRSC blob never unpacks under a V1 or mismatched config. Versions 1 and 2 are the 1.x layouts and are rejected.
 - V2.LINK: `voleith_rs_nullifier_equal(t1, t2, t_bytes)` (constant-time) and `voleith_rs_nullifier(cfg, pub)` (extractor). Consensus rule: accept a signature iff verify passes AND its T has not been seen before in this scope. The library proves unlinkable-unless-same-scope; enforcing one-time use is the application's seen-set, keyed on T per scope.
 - V4.CLAIM: `voleith_rs_claim_produce(cfg, id, rand, claim_out)` and `voleith_rs_claim_verify(cfg, C, id, rand)`. A claim is meaningful only because C is bound into fs_seed (non-transferable across signatures); losing rand loses the ability to claim.
 
@@ -329,7 +337,7 @@ The thief does hold everything needed to sign for the current and future epochs,
 
 Each identity carries a tree of `2^depth_e` one-time epoch seeds, expanded from a single master seed with the AES-CTR PRG (a GGM tree, kept entirely out of the circuit). The per-epoch seed `sk_t` is hashed to a leaf, and the leaves are Merkle-hashed into an **epoch root**; that root is the value enrolled as the member's ring leaf. There is no separate static per-member key: with V3 off the ring leaf is the epoch root directly; with V3 on it is `OWF(epoch_root || attributes || salt)`.
 
-- **Keygen** (`voleith_rs_epoch_keygen`) builds the epoch tree, returns the epoch root, and initializes the forward-secure state at epoch 0. The signer keeps a compact cover (`O(depth_e)` seeds) plus the public epoch-node hashes.
+- **Keygen** (`voleith_rs_epoch_keygen`) builds the epoch tree, returns the epoch root, and initializes the forward-secure state at epoch 0. The signer keeps a compact cover (`O(depth_e)` seeds) plus the epoch-node hashes. Those hold no key material (the field is named `public_nodes` for that), but they determine the epoch root and with it which ring member signs: they stay with the state, a signature takes the sibling nodes as witness, and no verifier sees them.
 - **Signing at epoch t** (`voleith_rs_epoch_sign`) proves in-circuit that `sk_t` hashes into the enrolled epoch root **at position t**, where the epoch-path directions are the public bits of `t`, then continues into the ordinary secret-direction membership path that hides which member signed. Making the position public is what ties a signature's claimed epoch to the leaf actually used; if it were secret, a thief holding a current seed could sign while claiming any past epoch.
 - **Advancing** (`voleith_rs_epoch_state_advance`) recomputes the cover for `[target_t, T)` and zeroizes every seed that could reach an earlier epoch. After advancing past `t`, the signer API refuses to sign for `t` (the seed no longer exists).
 
@@ -340,11 +348,18 @@ Each identity carries a tree of `2^depth_e` one-time epoch seeds, expanded from 
 - **Erasure and backups.** Forward security holds only if expended seeds are actually gone. The library zeroizes on advance, but it cannot control operational copies: a restored backup, VM snapshot, or swap image of an old state silently reverts erasure and lets the holder sign for every epoch that was live when the copy was taken. Treat the serialized state like a private key and keep no stale copies.
 - **Per-epoch nullifier semantics (with V2).** The V2 nullifier is keyed with `sk_t`, so linkability is per (scope, epoch): two signatures link only within the same scope and the same epoch. This is deliberate, it is what keeps past tags uncomputable after erasure. Cross-epoch linkability is out of scope, because any key enabling it would survive compromise and let the thief link past signatures. Applications wanting per-epoch uniqueness put `t` in their scope.
 - **External same-hash reuse.** The in-circuit statement fixes the tree roles, but it cannot protect an application's own external constructions that hash related values (for example, epoch roots) with the same node hash. Domain-separating those is the application's responsibility, as with every variant.
-- **Public-state size.** The signer stores all `2T - 1` public epoch-node hashes, `(2T-1) * node_bytes`, which grows with `depth_e` (roughly 32 KB / 2 MB / 512 MB at `depth_e` 10 / 16 / 24 for 16-byte nodes). This is the current-version cost; XMSS/BDS-style `O(log T)` traversal storage is a planned future enhancement for constrained signers or routine deep-tree use.
+- **Node-store size.** The signer stores all `2T - 1` epoch-node hashes, `(2T-1) * node_bytes`, which grows with `depth_e` (roughly 32 KB / 2 MB / 512 MB at `depth_e` 10 / 16 / 24 for 16-byte nodes). This is the current-version cost; XMSS/BDS-style `O(log T)` traversal storage is a planned future enhancement for constrained signers or routine deep-tree use.
 
 ### Strength and cost
 
-The epoch tree is an honestly-built Merkle tree over one-time keys, so its forgery resistance reduces to preimage / second-preimage resistance of the node hash, not collision resistance. That lets deployments optionally use a cheaper epoch hash than the membership tree hash (`epoch_hash`, with the `epoch_hash_preimage_ok` opt-in relaxing the default strength rule). Signing adds one epoch leaf hash plus `depth_e` inode hashes over the membership circuit; verification stays linear in circuit size, as everywhere in this library.
+Which strength the epoch hash needs depends on the property:
+
+| Property | Adversary | Needs from the epoch hash |
+|---|---|---|
+| Forward unforgeability, forward anonymity | a thief of the state of a member who built its tree honestly | (second-)preimage resistance |
+| One nullifier tag per scope and epoch (with V2) | the member, who builds its own epoch tree | collision resistance: a second `sk_t` at one position is a collision the member may search for |
+
+The default rule is `epoch_hash->cr_bits >= tree_hash->cr_bits`. The `epoch_hash_preimage_ok` opt-in relaxes it to half and lets a deployment use a cheaper epoch hash; it is for configurations that rely on the first row only, and `voleith_rs_config_validate` refuses it together with the nullifier (`scope_bytes > 0`). With the library's own node hashes the opt-in changes nothing, because the epoch hash must have the tree hash's node width and every in-tree hash of one width has one strength; it matters for a caller-supplied node hash. The GF(2) validator (`voleith_rs_bit_config_validate`) applies the default rule and has no opt-in. Signing adds one epoch leaf hash plus `depth_e` inode hashes over the membership circuit; verification stays linear in circuit size, as everywhere in this library.
 
 ### Tests and examples
 
@@ -371,11 +386,16 @@ In circuit, the signature proves three things bind together: (1) the committed s
 
 To open, the opener runs its companion code-based KEM decapsulation on `s`, recovering the unique weight-`t` error `e`, recomputes `K = KDF(support(e))`, and unwraps `id = tag_ct XOR K`. Authentication is **re-encryption, not a MAC**: the opener accepts the recovered `id` only when `M * e'^T == s` and `weight(e') == t`, which unique bounded-distance decoding satisfies for exactly one `e'`. A decode failure returns "unopenable" rather than a wrong identity, and the OTP therefore needs no separate tag (its integrity is the enclosing VOLEitH proof plus this re-encryption check).
 
+The key is the hash of the support as an ordered list, and the syndrome does not depend on the order. The re-encryption check in this library (`voleith_rs_opener_argus_verify`, `voleith_rs_opener_shake_verify`, `voleith_rs_opener_verify`) therefore takes the support in strictly ascending order only and returns an argument error for any other order; otherwise each order of one support would pass with a different identity. The same functions take the library's parameter row for the set (`voleith_rs_opener_argus_params`) and no caller-built struct, so the sizes and the KDF's domain-separation IV of a set are fixed.
+
 ### Security separation: what the opener cannot do
 
 - **No framing.** Unique decoding forbids a second valid weight-`t` preimage of `s`, and constructing two colliding weight-`t` errors would be a low-weight codeword of the opener code, i.e. key recovery. So the identity a tag traces to is the one the signer committed, and the opener cannot make a signature open to a member who did not make it.
 - **No spillover.** Confidentiality of non-traced signatures and unforgeability of all signatures do not depend on the opener key at all; they hold even against an opener-key holder.
-- **Honest-error assumption.** A proof certifies `wt(e) = t` and `s = M * e^T`, but it cannot certify that a signer sampled `e` honestly. The only thing a malicious signer buys by choosing `e` adversarially is self-denial of tracing (deliberately picking a decode-failure syndrome so its own signature is unopenable); it cannot frame anyone or touch confidentiality. This residual is bounded by the code's decoding-failure rate (`<= 2^-lambda`) and by key-recovery hardness (the failure-inducing errors are functions of the secret opener key), so an opener-key-blind signer cannot construct one except at negligible rate. The library takes this honest-error posture deliberately rather than pay the extra gates to derive `e` from a bound seed in circuit.
+- **The error is the signer's choice.** A proof certifies `wt(e) = t` and `s = M * e^T`; it does not certify how `e` was drawn. `voleith_rs_opener_seal` draws it uniformly from caller randomness, but a signer need not use it. The library takes this posture deliberately rather than pay the gates to derive `e` in circuit from a bound seed. What follows from it:
+  - *No framing, no loss of confidentiality.* Whatever `e` is, the tag opens to the identity in the signer's own leaf or to nothing (the two points above).
+  - *A signature that does not open.* The decoding-failure rate of the opener's code is libtalos_syndrome's, and it is stated for errors drawn as the KEM draws them. No rate is claimed here for an `e` that a signer chooses, so a signer may be able to make a signature that verifies and does not open, and the library cannot tell such a signature from another.
+  - *Opening outcomes are sensitive.* Whether a tag opens is a function of `e` and of the opener's secret key. The KEM hides a decoding failure by implicit rejection, but the opener's result does not stay hidden when a reveal is published or a trace is refused. Outcomes on tags whose `e` signers chose are what a reaction attack on a QC-MDPC key works from. A deployment should keep "unopenable" results private, treat one as an incident, and bound the number of openings made under one opener key.
 
 ### Parameters and leaf capacity
 
@@ -396,11 +416,11 @@ The membership node hash must match the security level's collision resistance: H
 
 ### FAEST v3 and signing performance
 
-The opener's high opening degree makes it a natural fit for the v3 prover. The ring-signature API dispatches v2/v3 by the parameter set, so signing with `em_*_v3` produces a v3 proof with no API change; the opener set carries its own QC-MDPC security level, which should match the proof params' level (a 256-bit opener under `em_256f_v3`). Paired with the degree-7 `_d7` node hashes, the v3 opener proof is **~8% smaller at the 128-bit level and ~15% smaller at the 256-bit level** than the v2 / `norm` baseline (measured with the `_5` opener sets). The saving is the `_d7` membership tree's smaller witness amplified by τ; v3 is the enabler (the value-form `norm` family is v2-only and rejected under v3, while `_d7` is zero-form and proves under either version but only shrinks the proof under v3). See [`docs/DESIGN.md`](DESIGN.md) → "FAEST v3" for why the format itself is roughly size-neutral and the win comes from the witness-shrinking high-degree encoding.
+The opener requires a v3 parameter set (`em_*_v3`). Its syndrome and less-than constraints are of degree `idx_bits` or above and its key derivation uses the degree-7 S-box form; a v2 set proves neither. `voleith_rs_build_circuit` returns -1 for a config with `enable_opener` set on a v2 set, so `voleith_rs_sign` and `voleith_rs_verify` fail for that pair. The opener set carries its own QC-MDPC security level, which should match the proof params' level (a 256-bit opener under `em_256f_v3`). On a v3 set the membership tree uses the `_d7` node hashes (the `norm` family is rejected on v3).
 
-The opener **KDF / OTP hash** (support → OTP key) is degree-form selectable via `cfg.opener_otp_d7`. The default (0) is the frozen S-box (`aes128_gf8_circuit` at 128-bit, `grostl256_gf8_nodeN_circuit` at 256-bit), provable under v2 or v3 and byte-identical to pre-selector proofs. Setting it to 1 emits the `_d7` twin (`aes128_d7_gf8_circuit` / `grostl256_d7_gf8_nodeN_circuit`), a smaller OTP inv_in (AES-DM commits 120 bytes/block vs the frozen 200). Like the `_d7` node hash it is zero-form and proves under v2 or v3, but the smaller witness only shrinks the proof under v3, so set it for a v3 proof alongside the `_d7` membership vt; under v2 it is valid but gives no size benefit (keep the frozen default there). The selector joins the cfg-fingerprint only when set, so every `opener_otp_d7 == 0` fingerprint is unchanged. Measured with the `_5` sets under `em_*_v3`, the d7 OTP shrinks the whole opener proof a further ~16% at the 128-bit level (68144 → 57264 bytes) and ~20% at the 256-bit level (486831 → 391791 bytes) beyond the frozen-OTP v3 proof, so it extends the v3 saving well past the membership tree.
+The opener **KDF / OTP hash** (support → OTP key) has one form, degree 7: `voleith_aes128_d7_gf8_circuit` at the 128-bit level (120 inv_in bytes per block) and `voleith_grostl256_d7_gf8_nodeN_circuit` (an internal function since 2.0.0) at the 256-bit level. Releases before 2.0.0 also had a frozen-S-box form, selected by `cfg.opener_otp_d7`; 2.0.0 removes the field and that form. The opener section of the cfg-fingerprint is `opener_set || SHAKE256(M)[0:16] || hash_id`, with no form byte. Measured for set `128_5`, a depth-2 Hirose `_d7` tree and `em_128f_v3`: 57,536 signature bytes.
 
-Signing performance: `voleith_rs_sign_ex` threads the prove across a worker pool (output independent of thread count); `voleith_rs_sign` stays single-threaded. Threading is the primary lever for sub-second opener signing, since the opener circuit (sparse syndrome + support KDF + membership path) is heavy.
+Signing performance: `voleith_rs_sign` takes threading options and threads the prove across a worker pool (output independent of thread count); a `NULL` options pointer is single-threaded. Threading is the primary lever for sub-second opener signing, since the opener circuit (sparse syndrome + support KDF + membership path) is heavy.
 
 ### Base-GF(2) SHAKE-XOF opener
 
@@ -418,9 +438,9 @@ The opener tag is byte-exact and self-describing, but voleith is not its source 
 
 voleith reproduces that recipe in-circuit as a clean-room implementation sharing no source with the KEM. The shared Argus known-answer vectors are the cross-library ground truth both sides diff against; the small KDF / DEM-framing subset voleith cannot obtain from the shared ichor primitives is pinned by those vectors (see "Tests and examples" below). What is voleith-owned is the in-circuit reproduction and the degree-`d` opening it rides (see "Parameters and leaf capacity" above and [`docs/DESIGN.md`](DESIGN.md)); the wire bytes themselves belong to syndrome.
 
-### Serialization (VRSC v2) and the v1 downgrade
+### Serialization (VRSC) and leaving the opener out
 
-The opener tag rides in a tagged, length-prefixed section of the version-2 `"VRSC"` envelope. The v2 format is a superset: a signature with the opener module off packs a v2 envelope byte-identical in its other sections, and the one-shot `voleith_rs_sig_pack` still emits v1 byte-identical to 1.8.0. **Opting a signature down to the v1 format drops the opener section:** a v1 envelope of an opener-enabled signature is no longer traceable, because the tag it needs is gone. Pack v1 only for signatures whose opener module is off; keep opener-enabled signatures in v2.
+The opener tag rides in a tagged, length-prefixed OPENER section of the `"VRSC"` envelope (format version 3, the only layout in 2.x). A signature with the opener module off packs an envelope with a PROOF section and no OPENER section; the one-shot `voleith_rs_sig_pack` writes exactly that. **Packing an opener-enabled signature without its OPENER section makes it untraceable,** because the tag the opener needs is gone. Use the builder with `voleith_rs_sig_pack_opener` for opener-enabled signatures.
 
 ### Tests and examples
 

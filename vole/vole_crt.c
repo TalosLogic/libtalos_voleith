@@ -18,16 +18,18 @@
  * is consumed only by a data-oblivious op: an unconditional masked write
  * (put_bit), an XOR / parity against a public row, an ichor_ct_mask64 blend, or
  * H5 (SHAKE).  The two polynomial operations on secret operands deliberately do
- * NOT use the offline, non-CT crt/gf2x engine (whose header forbids secret
- * inputs): the reduction mod M_i is crt_reduce_tree_ct (a fixed-schedule masked
+ * NOT use the offline, non-CT arithmetic of crt/gf2x (whose header forbids
+ * secret inputs for it; this file does use its three data-independent
+ * routines, zero / load_bytes / store_bytes, on secret rows): the reduction
+ * mod M_i is crt_reduce_tree_ct (a fixed-schedule masked
  * reduction on <= 2*d_i bits), and Mtree * ToPoly(u_hi) shifts the PUBLIC Mtree
  * by public indices and blends each copy under a mask of the secret u_hi bit.
  * Per the verify-CT-at-the-asm rule this is confirmed by the dudect targets and
  * the disasm/ctgrind spot-check, not by source inspection alone.
  *
  * Reconstruct is the verifier side; its Q / Delta are not the prover's secret
- * key, so it is not the key-path CT concern, but it shares crt_residues /
- * crt_combine / crt_lift_row and so inherits the same constant-time form.
+ * key, so it is not the key-path CT concern, but it shares voleith_crt_residues /
+ * voleith_crt_combine / voleith_crt_lift_row and so inherits the same constant-time form.
  */
 
 #include "vole_crt.h"
@@ -37,6 +39,7 @@
 #include "hash.h"
 #include "prg.h"
 #include "util.h"
+#include "stack_scrub.h"
 
 #include <ichor/pool.h>
 
@@ -50,8 +53,8 @@
 #define VOLE_CRT_NDELTA_BYTES ((VCRT_NDELTA_MAX + 7) / 8)
 
 /*
- * crt_label and the mask-value helpers (crt_residues / crt_combine /
- * crt_lift_row) are internal statics, but the T3.2 dudect timing harness
+ * voleith_crt_label and the mask-value helpers (voleith_crt_residues / voleith_crt_combine /
+ * voleith_crt_lift_row) are internal statics, but the T3.2 dudect timing harness
  * measures them directly for the constant-time acceptance.  When
  * VOLEITH_CRT_PROBE is defined (the tools/dudect core build only, see
  * tools/dudect/CMakeLists.txt) they gain external linkage so
@@ -153,7 +156,7 @@ put_bit64(uint64_t *w, size_t pos, unsigned int v)
 
 /*
  * Constant-time reduction of a packed F2 polynomial modulo a tree modulus: the
- * key-path replacement for gf2x_mod on secret operands (crt/gf2x is offline and
+ * key-path replacement for voleith_gf2x_mod on secret operands (crt/gf2x is offline and
  * non-CT by contract and must not see secrets).  `value` is the polynomial to
  * reduce (degree < 2*degree; tree degrees d_i are <= 12, so it fits a uint32);
  * `modw` is the full degree-`degree` modulus (the low degree+1 bits of M_i, its
@@ -187,12 +190,12 @@ crt_reduce_tree_ct(uint32_t value, uint32_t modw, unsigned int degree)
  * ellhat bits); `lm` = ell + m*d0.
  */
 VCRT_PROBE_LINKAGE void
-crt_residues(const vcrt_paramvole_t *pv, uint8_t **cols, size_t lm,
-             gf2x_t *rtilde)
+voleith_crt_residues(const vcrt_paramvole_t *pv, uint8_t **cols, size_t lm,
+                     gf2x_t *rtilde)
 {
     unsigned int i;
 
-    gf2x_zero(rtilde);
+    voleith_gf2x_zero(rtilde);
     for (i = 0; i < pv->tables.tau; i++) {
         unsigned int di = pv->tables.di[i];
         unsigned int base = pv->tables.start[i];
@@ -227,8 +230,8 @@ crt_residues(const vcrt_paramvole_t *pv, uint8_t **cols, size_t lm,
  * share vector, VCRT_GATEMASK_WORDS words wide.
  */
 VCRT_PROBE_LINKAGE void
-crt_combine(const vcrt_paramvole_t *pv, const gf2x_t *rtilde,
-            const uint64_t *gatebits, unsigned int lambda, uint8_t *out)
+voleith_crt_combine(const vcrt_paramvole_t *pv, const gf2x_t *rtilde,
+                    const uint64_t *gatebits, unsigned int lambda, uint8_t *out)
 {
     size_t lb = lambda / 8u;
     unsigned int r;
@@ -248,15 +251,15 @@ crt_combine(const vcrt_paramvole_t *pv, const gf2x_t *rtilde,
  * first lambda bits of column j; L = XOR over j with G[e][j] = 1.)
  */
 VCRT_PROBE_LINKAGE void
-crt_label(uint8_t **cols, const gf2x_t *Grow, unsigned int n_delta,
-          size_t lambda_bytes, uint8_t *out)
+voleith_crt_label(uint8_t **cols, const gf2x_t *Grow, unsigned int n_delta,
+                  size_t lambda_bytes, uint8_t *out)
 {
     unsigned int j;
     size_t b;
 
     memset(out, 0, lambda_bytes);
     for (j = 0; j < n_delta; j++)
-        if (gf2x_getbit(Grow, j))
+        if (voleith_gf2x_getbit(Grow, j))
             for (b = 0; b < lambda_bytes; b++)
                 out[b] ^= cols[j][b];
 }
@@ -267,8 +270,8 @@ crt_label(uint8_t **cols, const gf2x_t *Grow, unsigned int n_delta,
  * lambda-bit field element in `out`.
  */
 VCRT_PROBE_LINKAGE void
-crt_lift_row(const vcrt_paramvole_t *pv, uint8_t **cols, size_t row,
-             size_t lambda_bytes, uint8_t *out)
+voleith_crt_lift_row(const vcrt_paramvole_t *pv, uint8_t **cols, size_t row,
+                     size_t lambda_bytes, uint8_t *out)
 {
     uint8_t dp[VOLE_CRT_NDELTA_BYTES];
     unsigned int n_delta = pv->tables.n_delta;
@@ -277,7 +280,9 @@ crt_lift_row(const vcrt_paramvole_t *pv, uint8_t **cols, size_t row,
     memset(dp, 0, (n_delta + 7u) / 8u);
     for (j = 0; j < n_delta; j++)
         put_bit(dp, j, bit_at(cols[j], row));
-    vcrt_apply_wcrt(&pv->tables, dp, out, lambda_bytes);
+    voleith_vcrt_apply_wcrt(&pv->tables, dp, out, lambda_bytes);
+    /* N7 (SEC-11): on the prover dp is one row of the secret V columns. */
+    voleith_secure_zero(dp, sizeof(dp));
 }
 
 /* Zero the bits >= nbits in the final byte of a (nbits)-bit buffer. */
@@ -308,8 +313,8 @@ struct vole_crt_commit_conv {
     int err;
 };
 
-static int
-vole_crt_commit_conv_job(size_t b, void *ud)
+VOLEITH_SECRET_BODY static int
+vole_crt_commit_conv_job_body(size_t b, void *ud)
 {
     struct vole_crt_commit_conv *sh = ud;
     uint8_t *sd = sh->sd_base + b * sh->sd_slot;
@@ -328,6 +333,18 @@ vole_crt_commit_conv_job(size_t b, void *ud)
             sh->err = 1;
     }
     return 0;
+}
+
+/* The pool job: the body in a frame of its own, then the wipe of the stack
+ * it used (core/stack_scrub.h). */
+static int
+vole_crt_commit_conv_job(size_t b, void *ud)
+{
+    int rc;
+
+    rc = vole_crt_commit_conv_job_body(b, ud);
+    voleith_stack_scrub();
+    return rc;
 }
 
 struct vole_crt_recon_conv {
@@ -424,7 +441,7 @@ voleith_vole_commit_crt_ex(const voleith_vc_params_t *vcp,
 
     /*
      * The free-XOR label reuses the first lambda witness VOLE rows (step 19:
-     * L1e = L0e XOR u[0..lambda), and crt_label reads the first lambda bits of
+     * L1e = L0e XOR u[0..lambda), and voleith_crt_label reads the first lambda bits of
      * each column), so the witness must be at least lambda bits.  Reject a
      * shorter ell rather than read past the ell-bit u or the ell_hat-row
      * columns.  Every FAEST / voleith circuit (AES, Keccak, Merkle, the opener)
@@ -524,30 +541,36 @@ voleith_vole_commit_crt_ex(const voleith_vc_params_t *vcp,
                 put_bit(ulow, base + cc,
                         bit_at(ui + (size_t)i * ellhat_bytes, lm + cc));
         }
-        vcrt_apply_wcrt(&pv->tables, ulow, ta, lambda_bytes);
+        voleith_vcrt_apply_wcrt(&pv->tables, ulow, ta, lambda_bytes);
 
         /*
          * tb = (Mtree * ToPoly(u_hi)) low lambda bits.  Mtree is public, so
          * shift it by the public bit index b and blend each shifted copy under
          * an ichor_ct_mask64 of the secret u_hi bit: the secret u_hi never
-         * enters the offline, non-CT gf2x multiply (gf2x_shl runs on the public
+         * enters the offline, non-CT gf2x multiply (voleith_gf2x_shl runs on the public
          * Mtree only).
          */
-        gf2x_zero(&prod);
+        voleith_gf2x_zero(&prod);
         for (b = 0; b < wgrind; b++) {
             gf2x_t sh;
             uint64_t mask =
                 ichor_ct_mask64(bit_at(uhi, (size_t)m * wgrind + b));
             unsigned int w;
 
-            gf2x_shl(&sh, &pv->tables.Mtree, b);
+            voleith_gf2x_shl(&sh, &pv->tables.Mtree, b);
             for (w = 0; w < GF2X_WORDS; w++)
                 prod.w[w] ^= sh.w[w] & mask;
         }
-        gf2x_store_bytes(&prod, tb, lambda_bytes);
+        voleith_gf2x_store_bytes(&prod, tb, lambda_bytes);
 
         for (b = 0; b < lambda_bytes; b++)
             ubar[(size_t)m * lambda_bytes + b] = ta[b] ^ tb[b];
+
+        /* N7 (SEC-11): the two halves of the secret mask u_bar_m. */
+        voleith_secure_zero(ulow, sizeof(ulow));
+        voleith_secure_zero(ta, sizeof(ta));
+        voleith_secure_zero(tb, sizeof(tb));
+        voleith_secure_zero(&prod, sizeof(prod));
     }
 
     /* Steps 18-27: free-XOR labels, H5, gate v-shares and cmult. */
@@ -557,7 +580,7 @@ voleith_vole_commit_crt_ex(const voleith_vc_params_t *vcp,
         gf2x_t um;
         size_t b;
 
-        crt_label(vptr, &pv->assembled.G[e], n_delta, lambda_bytes, l0);
+        voleith_crt_label(vptr, &pv->assembled.G[e], n_delta, lambda_bytes, l0);
         for (b = 0; b < lambda_bytes; b++)
             l1[b] = l0[b] ^ u[b]; /* L1e = L0e XOR u[0..lambda) */
         voleith_crt_h5(lambda, iv, e, l0, nmask, h0);
@@ -567,28 +590,42 @@ voleith_vole_commit_crt_ex(const voleith_vc_params_t *vcp,
             unsigned int v_me = bit_at(h0, m); /* v~_{m,e} = h0e[m] */
             unsigned int fe;
 
-            gf2x_load_bytes(&um, ubar + (size_t)m * lambda_bytes, lambda_bytes);
+            voleith_gf2x_load_bytes(&um, ubar + (size_t)m * lambda_bytes,
+                                    lambda_bytes);
             fe = and_parity(pv->assembled.F[e].w, um.w, GF2X_WORDS);
             put_bit64(vtilde + (size_t)m * VCRT_GATEMASK_WORDS, e, v_me);
             put_bit(cmult + (size_t)m * nmult_bytes, e,
                     (v_me ^ bit_at(h1, m) ^ fe) & 1u);
         }
+
+        /*
+         * N7 (SEC-11): the free-XOR labels (folds of the V columns), their
+         * H5 outputs (the gate v-shares) and the mask value u_bar_m.
+         */
+        voleith_secure_zero(l0, sizeof(l0));
+        voleith_secure_zero(l1, sizeof(l1));
+        voleith_secure_zero(h0, sizeof(h0));
+        voleith_secure_zero(h1, sizeof(h1));
+        voleith_secure_zero(&um, sizeof(um));
     }
 
     /* Steps 29-30: recombine v_bar_m. */
     for (m = 0; m < nmask; m++) {
         gf2x_t rtilde;
 
-        crt_residues(pv, vptr, ell + (size_t)m * d0, &rtilde);
-        crt_combine(pv, &rtilde, vtilde + (size_t)m * VCRT_GATEMASK_WORDS,
-                    lambda, vbar + (size_t)m * lambda_bytes);
+        voleith_crt_residues(pv, vptr, ell + (size_t)m * d0, &rtilde);
+        voleith_crt_combine(pv, &rtilde,
+                            vtilde + (size_t)m * VCRT_GATEMASK_WORDS, lambda,
+                            vbar + (size_t)m * lambda_bytes);
+        /* N7 (SEC-11): residues of the V columns. */
+        voleith_secure_zero(&rtilde, sizeof(rtilde));
     }
 
     /* Steps 31-32: CRT-lift the witness rows into V. */
     {
         size_t j;
         for (j = 0; j < ell; j++)
-            crt_lift_row(pv, vptr, j, lambda_bytes, V[j]);
+            voleith_crt_lift_row(pv, vptr, j, lambda_bytes, V[j]);
     }
 
     memcpy(com, bavc->com, 2u * lambda_bytes);
@@ -601,6 +638,17 @@ done:
         voleith_secure_zero(sd, (size_t)W * sd_slot);
     if (uhi)
         voleith_secure_zero(uhi, (uhi_bits + 7u) / 8u + 1u);
+    /*
+     * N7 (SEC-11): vcols holds the V columns and vtilde the gate v-shares;
+     * with a proof, V determines the witness.  rbuf needs no pass here:
+     * voleith_convert_to_vole scrubs the part it used before it returns
+     * (V-4 in vole/convert.c), and nothing else writes to it.
+     */
+    if (vcols)
+        voleith_secure_zero(vcols, (size_t)n_delta * ellhat_bytes);
+    if (vtilde)
+        voleith_secure_zero(vtilde, (size_t)nmask * VCRT_GATEMASK_WORDS *
+                                        sizeof(uint64_t));
     free(ui);
     free(vcols);
     free(vptr);
@@ -732,18 +780,18 @@ voleith_vole_reconstruct_crt_ex(const voleith_vc_params_t *vcp,
             if ((i_delta[i] >> t) & 1u)
                 set_bit(dp, base + t);
     }
-    vcrt_apply_wcrt(&pv->tables, dp, delta, lambda_bytes);
+    voleith_vcrt_apply_wcrt(&pv->tables, dp, delta, lambda_bytes);
 
     /* Steps 20-27: free-XOR labels, H5, gate q-shares. */
     for (e = 0; e < nmult; e++) {
         uint8_t le[32], he[16];
         unsigned int gamma;
 
-        crt_label(qptr, &pv->assembled.G[e], n_delta, lambda_bytes, le);
+        voleith_crt_label(qptr, &pv->assembled.G[e], n_delta, lambda_bytes, le);
         /* gamma_e = G[e] . Delta' */
         {
             gf2x_t dpx;
-            gf2x_load_bytes(&dpx, dp, (n_delta + 7u) / 8u);
+            voleith_gf2x_load_bytes(&dpx, dp, (n_delta + 7u) / 8u);
             gamma = and_parity(pv->assembled.G[e].w, dpx.w, GF2X_WORDS);
         }
         voleith_crt_h5(lambda, iv, e, le, nmask, he);
@@ -761,16 +809,17 @@ voleith_vole_reconstruct_crt_ex(const voleith_vc_params_t *vcp,
     for (m = 0; m < nmask; m++) {
         gf2x_t rtilde;
 
-        crt_residues(pv, qptr, ell + (size_t)m * d0, &rtilde);
-        crt_combine(pv, &rtilde, qtilde + (size_t)m * VCRT_GATEMASK_WORDS,
-                    lambda, qbar + (size_t)m * lambda_bytes);
+        voleith_crt_residues(pv, qptr, ell + (size_t)m * d0, &rtilde);
+        voleith_crt_combine(pv, &rtilde,
+                            qtilde + (size_t)m * VCRT_GATEMASK_WORDS, lambda,
+                            qbar + (size_t)m * lambda_bytes);
     }
 
     /* Steps 31-32: CRT-lift the witness rows into Q. */
     {
         size_t j;
         for (j = 0; j < ell; j++)
-            crt_lift_row(pv, qptr, j, lambda_bytes, Q[j]);
+            voleith_crt_lift_row(pv, qptr, j, lambda_bytes, Q[j]);
     }
 
     rc = 0;

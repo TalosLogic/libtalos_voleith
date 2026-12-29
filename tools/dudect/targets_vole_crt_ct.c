@@ -15,13 +15,13 @@
  * Measured here:
  *   - voleith_crt_h5 (lambda 128 / 256): H5 on the secret label (SHAKE128 /
  *     SHAKE256 branch on the PUBLIC lambda);
- *   - crt_label: the free-XOR label fold (branches on the public G row, XORs
+ *   - voleith_crt_label: the free-XOR label fold (branches on the public G row, XORs
  *     the secret columns);
- *   - crt_residues: per-instance residues mod M_i via the CT masked reduction;
- *   - crt_combine: Wtree . rtilde XOR Wgate . gatebits;
- *   - crt_lift_row: the row-wise CRT lift through Wcrt.
+ *   - voleith_crt_residues: per-instance residues mod M_i via the CT masked reduction;
+ *   - voleith_crt_combine: Wtree . rtilde XOR Wgate . gatebits;
+ *   - voleith_crt_lift_row: the row-wise CRT lift through Wcrt.
  *
- * crt_label and the mask-value helpers are internal statics; this build
+ * voleith_crt_label and the mask-value helpers are internal statics; this build
  * compiles vole_crt.c with -DVOLEITH_CRT_PROBE to give them external linkage
  * (see tools/dudect/CMakeLists.txt and vole/vole_crt_probe.h).
  *
@@ -30,9 +30,9 @@
  */
 #include "dudect_target.h"
 
-#include "crt_paramvole.h"  /* vcrt_paramvole_get, VCRT_* sizes */
-#include "vole_crt.h"       /* voleith_crt_h5 (public) */
-#include "vole_crt_probe.h" /* crt_label / crt_residues / crt_combine / lift */
+#include "crt_paramvole.h" /* vcrt_paramvole_get, VCRT_* sizes */
+#include "vole_crt.h"      /* voleith_crt_h5 (public) */
+#include "vole_crt_probe.h" /* voleith_crt_label / voleith_crt_residues / voleith_crt_combine / lift */
 
 #include <stdint.h>
 #include <string.h>
@@ -112,7 +112,7 @@ const dudect_target_t target_voleith_crt_h5_256 = {
     .reps_per_trial = 200,
 };
 
-/* ----- crt_label ------------------------------------------------------ */
+/* ----- voleith_crt_label ------------------------------------------------------ */
 
 typedef struct {
     gf2x_t grow; /* public G row, identical across classes */
@@ -145,7 +145,8 @@ label_run(const void *state)
 {
     const label_state_t *s = (const label_state_t *)state;
     uint8_t out[32];
-    crt_label((uint8_t **)s->cols, &s->grow, s->n_delta, s->lambda_bytes, out);
+    voleith_crt_label((uint8_t **)s->cols, &s->grow, s->n_delta,
+                      s->lambda_bytes, out);
     crt_ct_sink ^= out[0];
 }
 
@@ -157,7 +158,7 @@ const dudect_target_t target_voleith_crt_label = {
     .reps_per_trial = 500,
 };
 
-/* ----- crt_residues / crt_lift_row (shared column state) -------------- */
+/* ----- voleith_crt_residues / voleith_crt_lift_row (shared column state) -------------- */
 
 typedef struct {
     const vcrt_paramvole_t *pv;
@@ -189,7 +190,7 @@ residues_run(const void *state)
 {
     const cols_state_t *s = (const cols_state_t *)state;
     gf2x_t rtilde;
-    crt_residues(s->pv, (uint8_t **)s->cols, 0u, &rtilde);
+    voleith_crt_residues(s->pv, (uint8_t **)s->cols, 0u, &rtilde);
     crt_ct_sink ^= rtilde.w[0];
 }
 
@@ -198,7 +199,7 @@ lift_run(const void *state)
 {
     const cols_state_t *s = (const cols_state_t *)state;
     uint8_t out[32];
-    crt_lift_row(s->pv, (uint8_t **)s->cols, 0u, s->lambda_bytes, out);
+    voleith_crt_lift_row(s->pv, (uint8_t **)s->cols, 0u, s->lambda_bytes, out);
     crt_ct_sink ^= out[0];
 }
 
@@ -218,7 +219,7 @@ const dudect_target_t target_voleith_crt_lift_row = {
     .reps_per_trial = 500,
 };
 
-/* ----- crt_combine ---------------------------------------------------- */
+/* ----- voleith_crt_combine ---------------------------------------------------- */
 
 typedef struct {
     const vcrt_paramvole_t *pv;
@@ -243,7 +244,7 @@ combine_run(const void *state)
 {
     const combine_state_t *s = (const combine_state_t *)state;
     uint8_t out[32];
-    crt_combine(s->pv, &s->rtilde, s->gatebits, s->lambda, out);
+    voleith_crt_combine(s->pv, &s->rtilde, s->gatebits, s->lambda, out);
     crt_ct_sink ^= out[0];
 }
 

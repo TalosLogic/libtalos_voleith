@@ -89,16 +89,17 @@ test_membership(void)
 
     rc = voleith_rsv1_bit_sign(&sig, &cfg, PARAMS, sks + signer * cfg.sk_bytes,
                                root, &paths[signer], NULL, NULL, msg,
-                               sizeof(msg));
+                               sizeof(msg), NULL, NULL);
     check("sign", rc == 0 && sig.data != NULL);
 
-    check("verify valid", voleith_rsv1_bit_verify(&sig, &cfg, PARAMS, root,
-                                                  NULL, msg, sizeof(msg)) == 0);
+    check("verify valid",
+          voleith_rsv1_bit_verify(&sig, &cfg, PARAMS, root, NULL, msg,
+                                  sizeof(msg), NULL) == 0);
 
     /* Wrong message -> fs_seed differs -> reject. */
     check("verify rejects wrong message",
           voleith_rsv1_bit_verify(&sig, &cfg, PARAMS, root, NULL, msg,
-                                  sizeof(msg) - 1u) != 0);
+                                  sizeof(msg) - 1u, NULL) != 0);
 
     /* Wrong root -> reject (fs_seed binding + instance). */
     {
@@ -107,7 +108,7 @@ test_membership(void)
         bad_root[0] ^= 0x01u;
         check("verify rejects wrong root",
               voleith_rsv1_bit_verify(&sig, &cfg, PARAMS, bad_root, NULL, msg,
-                                      sizeof(msg)) != 0);
+                                      sizeof(msg), NULL) != 0);
     }
 
     /* Config mismatch (different depth_m) -> fs_seed differs -> reject.
@@ -118,7 +119,7 @@ test_membership(void)
         cfg2.depth_m = 3u;
         check("verify rejects config mismatch",
               voleith_rsv1_bit_verify(&sig, &cfg2, PARAMS, root, NULL, msg,
-                                      sizeof(msg)) != 0);
+                                      sizeof(msg), NULL) != 0);
     }
 
     /* Envelope round trip. */
@@ -139,7 +140,7 @@ test_membership(void)
                                      memcmp(sig2.data, sig.data, sig.len) == 0);
         check("unpacked verifies",
               voleith_rsv1_bit_verify(&sig2, &cfg, PARAMS, root, NULL, msg,
-                                      sizeof(msg)) == 0);
+                                      sizeof(msg), NULL) == 0);
         /* Unpack under a different param set rejects (params fingerprint). */
         {
             voleith_ring_sig_bit_t sig3 = {0};
@@ -147,6 +148,21 @@ test_membership(void)
                   voleith_ring_sig_bit_unpack(&sig3, buf, plen, &cfg,
                                               &voleith_params_em_256f_v3) != 0);
             voleith_ring_sig_bit_free(&sig3);
+        }
+        /* The 1.x envelope version (1) is rejected on the version byte. */
+        if (buf != NULL && plen > 4) {
+            voleith_ring_sig_bit_t sig3 = {0};
+            uint8_t ver = buf[4];
+
+            check("envelope version byte is 2",
+                  ver == 2u &&
+                      ver == (uint8_t)VOLEITH_RING_SIG_BIT_FORMAT_VERSION);
+            buf[4] = 1u;
+            check("envelope unpack rejects the 1.x version",
+                  voleith_ring_sig_bit_unpack(&sig3, buf, plen, &cfg, PARAMS) !=
+                      0);
+            voleith_ring_sig_bit_free(&sig3);
+            buf[4] = ver;
         }
         voleith_ring_sig_bit_free(&sig2);
         free(buf);
@@ -161,7 +177,7 @@ test_membership(void)
         check("non-member sign fails",
               voleith_rsv1_bit_sign(&bad, &cfg, PARAMS, outsider, root,
                                     &paths[signer], NULL, NULL, msg,
-                                    sizeof(msg)) != 0);
+                                    sizeof(msg), NULL, NULL) != 0);
         voleith_ring_sig_bit_free(&bad);
     }
 
@@ -219,13 +235,13 @@ test_revocation(void)
     check("rev sign",
           voleith_rsv1_bit_sign(&sig, &cfg, PARAMS, sks + signer * cfg.sk_bytes,
                                 root, &paths[signer], rev_root, &rev, msg,
-                                sizeof(msg)) == 0);
+                                sizeof(msg), NULL, NULL) == 0);
     check("rev verify valid",
           voleith_rsv1_bit_verify(&sig, &cfg, PARAMS, root, rev_root, msg,
-                                  sizeof(msg)) == 0);
+                                  sizeof(msg), NULL) == 0);
     check("rev verify rejects wrong rev root",
           voleith_rsv1_bit_verify(&sig, &cfg, PARAMS, root, leaf_node, msg,
-                                  sizeof(msg)) != 0);
+                                  sizeof(msg), NULL) != 0);
 
     voleith_ring_sig_bit_free(&sig);
 }

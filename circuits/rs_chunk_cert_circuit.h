@@ -18,6 +18,12 @@
  * compute, so a circuit built here verifies a root produced by
  * voleith_rs_tree_root.
  *
+ * Every builder takes the parameter set the circuit will be proved on.  With
+ * node_vt == NULL the node hash is emitted in the form that set proves (norm
+ * on a v2 set, d7 on a v3 set; see voleith_rs_chunk_node_vt).  The circuit,
+ * the witness and the verifier's rebuild must use the same params and
+ * node_vt.
+ *
  * Two index modes over one tree (design section 6.6):
  *
  *   PUBLIC-index (..._build_circuit): the chunk index is public, so the path
@@ -111,18 +117,19 @@ typedef struct {
  * wires, the constant index wires, composes the FWK-blinded leaf hash with the
  * public-dir Merkle path circuit, and binds the computed root to merkle_root.
  *
- * Returns 0 on success, -1 on a NULL argument, an unknown profile, n_chunks
- * out of range, index >= n_chunks, or a circuit-builder failure.
+ * Returns 0 on success, -1 on a NULL argument (node_vt may be NULL), an
+ * unknown profile, n_chunks out of range, index >= n_chunks, or a
+ * circuit-builder failure.
  */
 int voleith_rs_chunk_cert_build_circuit(
-    voleith_gf8_circuit_t *c, voleith_rs_cr_profile_t cr,
-    const voleith_node_hash_vt *node_vt, size_t n_chunks, size_t index,
-    voleith_rs_chunk_cert_layout_t *layout_out);
+    voleith_gf8_circuit_t *c, const voleith_params_t *params,
+    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
+    size_t n_chunks, size_t index, voleith_rs_chunk_cert_layout_t *layout_out);
 
 /*
  * voleith_rs_chunk_cert_build_witness - assemble the witness buffer matching a
- * circuit built by voleith_rs_chunk_cert_build_circuit with the same (cr,
- * n_chunks, index).
+ * circuit built by voleith_rs_chunk_cert_build_circuit with the same (params,
+ * cr, node_vt, n_chunks, index).
  *
  * Writes layout->witness_bytes bytes into witness_out:
  *   FWK | siblings | leaf inv_in | per-level inode inv_in
@@ -139,9 +146,9 @@ int voleith_rs_chunk_cert_build_circuit(
  * propagated vt-builder failure.
  */
 int voleith_rs_chunk_cert_build_witness(
-    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
-    size_t n_chunks, size_t index, const uint8_t *fwk,
-    const uint8_t *chunk_digest, const uint8_t *siblings,
+    const voleith_params_t *params, voleith_rs_cr_profile_t cr,
+    const voleith_node_hash_vt *node_vt, size_t n_chunks, size_t index,
+    const uint8_t *fwk, const uint8_t *chunk_digest, const uint8_t *siblings,
     const voleith_rs_chunk_cert_layout_t *layout, uint8_t *witness_out);
 
 /*
@@ -149,7 +156,8 @@ int voleith_rs_chunk_cert_build_witness(
  * certificate circuit for an n_chunks-chunk dataset under CR profile `cr` to
  * circuit `c`, writing the layout through layout_out.
  *
- * The circuit structure depends only on (cr, n_chunks): the index is a witness
+ * The circuit structure depends only on (params, cr, node_vt, n_chunks): the
+ * index is a witness
  * (per-level direction bits plus the committed index bytes), so a single built
  * circuit serves every chunk of the dataset.  Composes the FWK-blinded leaf
  * hash with the secret-dir Merkle path circuit (per-level mux + booleanity),
@@ -161,9 +169,9 @@ int voleith_rs_chunk_cert_build_witness(
  * out of range, or a circuit-builder failure.
  */
 int voleith_rs_chunk_cert_build_circuit_secret_dir(
-    voleith_gf8_circuit_t *c, voleith_rs_cr_profile_t cr,
-    const voleith_node_hash_vt *node_vt, size_t n_chunks,
-    voleith_rs_chunk_cert_layout_t *layout_out);
+    voleith_gf8_circuit_t *c, const voleith_params_t *params,
+    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
+    size_t n_chunks, voleith_rs_chunk_cert_layout_t *layout_out);
 
 /*
  * voleith_rs_chunk_cert_build_witness_secret_dir - assemble the witness for a
@@ -181,9 +189,9 @@ int voleith_rs_chunk_cert_build_circuit_secret_dir(
  * failure.
  */
 int voleith_rs_chunk_cert_build_witness_secret_dir(
-    voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *node_vt,
-    size_t n_chunks, size_t index, const uint8_t *fwk,
-    const uint8_t *chunk_digest, const uint8_t *siblings,
+    const voleith_params_t *params, voleith_rs_cr_profile_t cr,
+    const voleith_node_hash_vt *node_vt, size_t n_chunks, size_t index,
+    const uint8_t *fwk, const uint8_t *chunk_digest, const uint8_t *siblings,
     const voleith_rs_chunk_cert_layout_t *layout, uint8_t *witness_out);
 
 #endif /* VOLEITH_RS_CHUNK_CERT_CIRCUIT_H */

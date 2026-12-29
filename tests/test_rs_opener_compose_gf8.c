@@ -25,13 +25,15 @@
  *
  * The opener side is checked with voleith_rs_opener_verify (software opener; the
  * real libtalos_syndrome decode path is tests/test_rs_opener_oracle_gf8.c).
- * Set 128_5, aes-dm tree (V5+V4/V2/V6), lambda = 128; marked slow.
+ * Set 128_5, aes-dm tree (V5+V4/V2/V6), lambda = 128, em_128f_v3 (the opener
+ * circuit is above the baseline degree, which a v2 set does not prove);
+ * marked slow.
  *
  * Carry-forward (not here): the byte-exact KAT pins (cfg-fingerprint / fs_seed /
  * VRSC v2), batched into OP.REL per the DEFERRED KATs list.
  */
 
-#include "aes_cmac_gf8_circuit.h"
+#include "aes_cmac_norm_gf8_circuit.h"
 #include "merkle_vt_gf8_helpers.h"
 #include "node_hash_vt.h"
 #include "rs_epoch_gf8.h"
@@ -44,17 +46,11 @@
 #include <string.h>
 
 /*
- * This slow opener test threads every proof across an 8-worker pool: redirect
- * the serial voleith_rs_sign / voleith_rs_verify at their call sites to the
- * pooled _ex twins (proof bytes and verdict are independent of the worker
- * count).  The header is already included above, so the real declarations are
- * intact; these macros only rewrite the direct calls below.
+ * This slow opener test threads every proof across an 8-worker pool: each
+ * sign and verify call below passes &rs_pool as its threading options (proof
+ * bytes and verdict are independent of the worker count).
  */
 static const voleith_threading_opts_t rs_pool = {8u, NULL};
-#define voleith_rs_sign(a, b, c, d, e, f, g, h, i)                             \
-    voleith_rs_sign_ex((a), (b), (c), (d), (e), (f), (g), (h), (i), &rs_pool)
-#define voleith_rs_verify(a, b, c, d, e, f)                                    \
-    voleith_rs_verify_ex((a), (b), (c), (d), (e), (f), &rs_pool)
 
 static int test_count = 0;
 static int pass_count = 0;
@@ -159,7 +155,7 @@ ctx_init(struct ctx *c)
     for (i = 0; i < KB; i++)
         rnd[i] = (uint8_t)(0x5Au + i);
 
-    c->cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    c->cfg.membership.tree_hash = &voleith_node_hash_aes_dm_d7;
     c->cfg.membership.sk_bytes = KB;
     c->cfg.membership.depth_m = DEPTH_M;
     c->cfg.enable_opener = 1;
@@ -179,7 +175,7 @@ ctx_init(struct ctx *c)
 static void
 test_v5_v4_shared_id(void)
 {
-    voleith_params_t params = voleith_params_em_128f;
+    voleith_params_t params = voleith_params_em_128f_v3;
     struct ctx c;
     const uint8_t *id;
     uint8_t rand[KB];
@@ -233,9 +229,48 @@ test_v5_v4_shared_id(void)
 
     check("v5+v4: sign ok",
           voleith_rs_sign(&sig, &c.cfg, &params, c.sks + signer * KB, NULL,
-                          &path, &pub, m, m_len) == 0);
+                          &path, &pub, m, m_len, &rs_pool, NULL) == 0);
     check("v5+v4: verify accepts",
-          voleith_rs_verify(&sig, &c.cfg, &params, &pub, m, m_len) == 0);
+          voleith_rs_verify(&sig, &c.cfg, &params, &pub, m, m_len, &rs_pool) ==
+              0);
+
+    /*
+     * The bits of the public syndrome above p in its last byte are padding
+     * and must be zero.  Verify refused an s with one set; sign did not, and
+     * made a signature that no verifier accepts.  Both refuse.  The sign
+     * check is the one that tests the rule: the signature of the canonical
+     * s fails against another s in any case (s is in the Fiat-Shamir seed).
+     */
+    if ((c.op->p & 7u) != 0u) {
+        static uint8_t s_pad[sizeof(c.s)];
+        voleith_rs_public_t pub_pad = pub;
+        voleith_rs_sig_t sig_pad = {NULL, 0};
+
+        int v_ok = 1, s_ok = 1;
+
+        /* Every pad bit, one at a time: bits p mod 8 .. 7 of the last byte.
+         * (The test set bit 7 only; a rule that looked at the top bit alone
+         * would have passed.) */
+        pub_pad.opener_s = s_pad;
+        for (unsigned int b = c.op->p & 7u; b < 8u; b++) {
+            memcpy(s_pad, c.s, c.op->block_bytes);
+            s_pad[c.op->block_bytes - 1u] |= (uint8_t)(1u << b);
+            if (voleith_rs_verify(&sig, &c.cfg, &params, &pub_pad, m, m_len,
+                                  &rs_pool) == 0)
+                v_ok = 0;
+            if (voleith_rs_sign(&sig_pad, &c.cfg, &params, c.sks + signer * KB,
+                                NULL, &path, &pub_pad, m, m_len, &rs_pool,
+                                NULL) == 0)
+                s_ok = 0;
+            voleith_rs_sig_free(&sig_pad);
+            sig_pad.data = NULL;
+            sig_pad.len = 0;
+        }
+        check("v5+v4: verify refuses each pad bit set in s", v_ok);
+        check("v5+v4: sign refuses each pad bit set in s", s_ok);
+    } else {
+        check("v5+v4: the set has pad bits in s to test", 0);
+    }
 
     /* Same id opens BOTH facilities: the claim and the tracing tag. */
     check("v5+v4: claim opens with (id, rand)",
@@ -269,7 +304,7 @@ test_v5_v4_shared_id(void)
 static void
 test_v5_v2_nullifier(void)
 {
-    voleith_params_t params = voleith_params_em_128f;
+    voleith_params_t params = voleith_params_em_128f_v3;
     struct ctx c;
     const size_t scope_bytes = 12;
     uint8_t scope[12], T[16];
@@ -299,12 +334,13 @@ test_v5_v2_nullifier(void)
     }
 
     /* Nullifier T = AES-CMAC(sk, scope). */
-    cmac_tmp = malloc(aes_cmac_gf8_witness_bytes(KB, scope_bytes));
+    cmac_tmp = malloc(voleith_aes_cmac_norm_gf8_witness_bytes(KB, scope_bytes));
     if (cmac_tmp == NULL) {
         check("v5+v2: alloc", 0);
         return;
     }
-    aes_cmac_gf8_build_witness(sk, KB, scope, scope_bytes, cmac_tmp, T);
+    voleith_aes_cmac_norm_gf8_build_witness(sk, KB, scope, scope_bytes,
+                                            cmac_tmp, T);
     free(cmac_tmp);
 
     if (build_ring(&c) != 0) {
@@ -327,22 +363,26 @@ test_v5_v2_nullifier(void)
     /* Two signatures under the SAME scope: both verify, same nullifier T. */
     check("v5+v2: sign #1 ok",
           voleith_rs_sign(&sig1, &c.cfg, &params, sk, NULL, &path, &pub, m1,
-                          sizeof(m1) - 1) == 0);
+                          sizeof(m1) - 1, &rs_pool, NULL) == 0);
     check("v5+v2: sign #2 ok",
           voleith_rs_sign(&sig2, &c.cfg, &params, sk, NULL, &path, &pub, m2,
-                          sizeof(m2) - 1) == 0);
-    check("v5+v2: verify #1", voleith_rs_verify(&sig1, &c.cfg, &params, &pub,
-                                                m1, sizeof(m1) - 1) == 0);
-    check("v5+v2: verify #2", voleith_rs_verify(&sig2, &c.cfg, &params, &pub,
-                                                m2, sizeof(m2) - 1) == 0);
+                          sizeof(m2) - 1, &rs_pool, NULL) == 0);
+    check("v5+v2: verify #1",
+          voleith_rs_verify(&sig1, &c.cfg, &params, &pub, m1, sizeof(m1) - 1,
+                            &rs_pool) == 0);
+    check("v5+v2: verify #2",
+          voleith_rs_verify(&sig2, &c.cfg, &params, &pub, m2, sizeof(m2) - 1,
+                            &rs_pool) == 0);
     /* Linkability: the nullifier is the same public T for both (a spent-set
      * verifier would reject the second). */
     {
         uint8_t T2[16];
-        uint8_t *tmp2 = malloc(aes_cmac_gf8_witness_bytes(KB, scope_bytes));
+        uint8_t *tmp2 =
+            malloc(voleith_aes_cmac_norm_gf8_witness_bytes(KB, scope_bytes));
 
         if (tmp2 != NULL) {
-            aes_cmac_gf8_build_witness(sk, KB, scope, scope_bytes, tmp2, T2);
+            voleith_aes_cmac_norm_gf8_build_witness(sk, KB, scope, scope_bytes,
+                                                    tmp2, T2);
             free(tmp2);
             check("v5+v2: same scope -> same nullifier (linkable)",
                   memcmp(T, T2, 16) == 0);
@@ -371,8 +411,8 @@ test_v5_v2_nullifier(void)
 static void
 test_v5_v6_epoch(void)
 {
-    voleith_params_t params = voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    voleith_params_t params = voleith_params_em_128f_v3;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_d7;
     const voleith_rs_opener_argus_params_t *op =
         voleith_rs_opener_argus_params(VOLEITH_RS_OPENER_ARGUS_SET_128_5);
     const voleith_rs_opener_scheme_t *scheme =
@@ -388,8 +428,8 @@ test_v5_v6_epoch(void)
     uint8_t M[4096];
     uint8_t ids[N_MEMBERS * KB];
     uint8_t *leaves = NULL, *msibs = NULL;
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES] = {0};
-    uint8_t epoch_root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES] = {0};
+    uint8_t epoch_root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
     /* two fresh seals (epoch 0 and epoch 5) wrapping the same enrolled id */
     uint32_t sup0[512], sup5[512];
     uint8_t s0[3916], s5[3916], t0[KB], t5[KB];
@@ -401,7 +441,7 @@ test_v5_v6_epoch(void)
     int have_state = 0;
 
     memset(&signer_state, 0, sizeof(signer_state));
-    if (op == NULL || scheme == NULL || W > MERKLE_VT_MAX_NODE_BYTES) {
+    if (op == NULL || scheme == NULL || W > VOLEITH_MERKLE_VT_MAX_NODE_BYTES) {
         check("v5+v6: params", 0);
         return;
     }
@@ -460,8 +500,8 @@ test_v5_v6_epoch(void)
         }
         if (i == signer)
             have_state = 1;
-        if (rs_leaf_gf8_hash(vt, epoch_root, W, ids + i * KB, KB,
-                             leaves + i * W) != 0) {
+        if (voleith_rs_leaf_gf8_hash(vt, epoch_root, W, ids + i * KB, KB,
+                                     leaves + i * W) != 0) {
             if (i != signer)
                 voleith_rs_epoch_state_clear(&tmp);
             check("v5+v6: leaf hash", 0);
@@ -510,9 +550,9 @@ test_v5_v6_epoch(void)
     pub.epoch = 0;
     check("v5+v6: epoch_sign @0 ok",
           voleith_rs_epoch_sign(&sig0, &signer_state, &cfg, &params, NULL,
-                                &path, &pub, m, m_len) == 0);
-    check("v5+v6: verify @0",
-          voleith_rs_verify(&sig0, &cfg, &params, &pub, m, m_len) == 0);
+                                &path, &pub, m, m_len, &rs_pool, NULL) == 0);
+    check("v5+v6: verify @0", voleith_rs_verify(&sig0, &cfg, &params, &pub, m,
+                                                m_len, &rs_pool) == 0);
 
     /* Sign at epoch 5 from the same (unadvanced) state. */
     path.opener_support = sup5;
@@ -521,9 +561,9 @@ test_v5_v6_epoch(void)
     pub.epoch = 5;
     check("v5+v6: epoch_sign @5 ok",
           voleith_rs_epoch_sign(&sig5, &signer_state, &cfg, &params, NULL,
-                                &path, &pub, m, m_len) == 0);
-    check("v5+v6: verify @5",
-          voleith_rs_verify(&sig5, &cfg, &params, &pub, m, m_len) == 0);
+                                &path, &pub, m, m_len, &rs_pool, NULL) == 0);
+    check("v5+v6: verify @5", voleith_rs_verify(&sig5, &cfg, &params, &pub, m,
+                                                m_len, &rs_pool) == 0);
 
     /* The opener recovers the SAME enrolled id from both epochs' tags. */
     voleith_rs_opener_argus_witness(&w0, sup0);
@@ -585,18 +625,18 @@ test_v5_v3_capacity(void)
     cfg.opener_pk_bytes = Mlen;
 
     /* hirose_fixed32 (cap 32): 16 + 16 + 16 = 48 > 32 -> rejected. */
-    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32;
+    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32_d7;
     check("v5+v3: opener preimage overflows hirose_fixed32 (reject)",
           voleith_rs_config_validate(&cfg) != 0);
 
     /* grostl256_fixed (multi-block OP.VT vt, cap 128): 48 <= 128 -> accepted. */
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_d7;
     check("v5+v3: capacity vt accepts the opener preimage",
           voleith_rs_config_validate(&cfg) == 0);
 
     /* Same attrs without the opener: preimage 32 == cap -> accepted, so the
      * opener id is exactly what tipped it over. */
-    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32;
+    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32_d7;
     cfg.enable_opener = 0;
     cfg.opener_pk = NULL;
     cfg.opener_pk_bytes = 0;

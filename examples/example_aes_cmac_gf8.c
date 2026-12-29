@@ -5,18 +5,19 @@
  * example_aes_cmac_gf8.c - ZK proof of AES-CMAC key knowledge (GF(2^8) circuit)
  *
  * Same statement as example_aes_cmac.c but using a 40-byte message to
- * demonstrate the multi-block case.
+ * demonstrate the multi-block case.  This is the norm form, for the v2
+ * parameter sets; voleith_aes_cmac_d7_gf8_circuit is the form for the v3 sets.
  *
  * Statement: "I know K such that AES-128-CMAC(K, M) = T"
  *
  * Public (instance): M (40 bytes) || T (16 bytes)
- * Private (witness): K (16 bytes) + inv_in for 4 AES calls = 816 bytes total
+ * Private (witness): K (16 bytes) + 160 bytes per AES call = 656 bytes total
  *
  * AES call breakdown for 40-byte message:
  *   1 subkey AES call + 3 CBC AES calls (2 full blocks + 1 partial) = 4 total
- *   inv_in per call: 200 bytes (AES-128)
- *   Total witness: 16 + 4*200 = 816 bytes
- *   ell = 816  (vs 14,528 for bit-level with a 16-byte message)
+ *   witness bytes per call: 160 (AES-128)
+ *   Total witness: 16 + 4*160 = 656 bytes
+ *   ell = 656  (vs 12,928 for bit-level with a 16-byte message)
  *
  * Test vector: RFC 4493 Example 3 (AES-128-CMAC, 40-byte message)
  *   Key: 2b7e151628aed2a6abf7158809cf4f3c
@@ -24,10 +25,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC */
 #define _POSIX_C_SOURCE 199309L
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "aes_cmac_gf8_circuit.h"
+#include "voleith_gf8.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -64,35 +62,36 @@ main(void)
     }
 
     /* Key: 16 private witness wires */
-    gf8_wire_id key_wires[16];
+    voleith_gf8_wire_id key_wires[16];
     for (int i = 0; i < 16; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
 
     /* Message: 40 public instance wires */
-    gf8_wire_id msg_wires[40];
+    voleith_gf8_wire_id msg_wires[40];
     for (int i = 0; i < 40; i++)
         msg_wires[i] = voleith_gf8_add_instance(c);
 
     /* AES-CMAC circuit */
-    gf8_wire_id tag_computed[16];
-    aes_cmac_gf8_circuit(c, key_wires, 16, msg_wires, 40, tag_computed);
+    voleith_gf8_wire_id tag_computed[16];
+    voleith_aes_cmac_norm_gf8_circuit(c, key_wires, 16, msg_wires, 40,
+                                      tag_computed);
 
     /* Expected tag: 16 public instance wires; assert equal */
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id tag_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id tag_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, tag_computed[i], tag_inst);
     }
 
     size_t ell = voleith_gf8_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_gf8_proof_byte_size(params, ell);
-    size_t n_aes = aes_cmac_gf8_n_aes_calls(40);
+    size_t proof_bytes = voleith_gf8_proof_byte_size(params, c);
+    size_t n_aes = voleith_aes_cmac_norm_gf8_n_aes_calls(40);
 
     printf("Circuit statistics:\n");
     printf("  AES calls:       %zu (1 subkey + 3 CBC)\n", n_aes);
     printf("  mul gates:       %zu\n", voleith_gf8_circuit_mul_count(c));
-    printf("  Witness wires:   %zu (16 key + %zu inv_in)\n",
-           voleith_gf8_circuit_witness_count(c), n_aes * 200u);
+    printf("  Witness wires:   %zu (16 key + %zu for the AES calls)\n",
+           voleith_gf8_circuit_witness_count(c), n_aes * 160u);
     printf("  Instance wires:  %zu (40 msg + 16 tag)\n",
            voleith_gf8_circuit_instance_count(c));
     printf("  ell:             %zu\n", ell);
@@ -101,7 +100,7 @@ main(void)
     /* ------------------------------------------------------------------ */
     /* 2. Build witness and instance                                        */
     /* ------------------------------------------------------------------ */
-    size_t wit_bytes = aes_cmac_gf8_witness_bytes(16, 40);
+    size_t wit_bytes = voleith_aes_cmac_norm_gf8_witness_bytes(16, 40);
     uint8_t *witness = malloc(wit_bytes);
     if (!witness) {
         voleith_gf8_circuit_free(c);
@@ -109,7 +108,13 @@ main(void)
     }
 
     uint8_t tag_ref[16];
-    aes_cmac_gf8_build_witness(KEY, 16, MSG, 40, witness, tag_ref);
+    if (voleith_aes_cmac_norm_gf8_build_witness(KEY, 16, MSG, 40, witness,
+                                                tag_ref) != 0) {
+        fprintf(stderr, "witness build refused its arguments\n");
+        free(witness);
+        voleith_gf8_circuit_free(c);
+        return 1;
+    }
 
     if (memcmp(tag_ref, TAG, 16) != 0) {
         fprintf(stderr, "witness build produced wrong tag\n");
@@ -129,14 +134,14 @@ main(void)
     voleith_proof_t proof = {0};
     struct timespec start, end;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    int rc = voleith_gf8_prove_v2(
+    int rc = voleith_gf8_prove(
         &proof, params, c, witness, voleith_gf8_circuit_witness_byte_len(c),
         instance, voleith_gf8_circuit_instance_byte_len(c), FS_SEED,
-        sizeof(FS_SEED) - 1);
+        sizeof(FS_SEED) - 1, NULL, NULL);
     clock_gettime(CLOCK_MONOTONIC, &end);
     free(witness);
     if (rc != 0) {
-        fprintf(stderr, "voleith_gf8_prove_v2 failed\n");
+        fprintf(stderr, "voleith_gf8_prove failed\n");
         voleith_gf8_circuit_free(c);
         return 1;
     }
@@ -149,9 +154,9 @@ main(void)
     /* 4. Verify                                                            */
     /* ------------------------------------------------------------------ */
     clock_gettime(CLOCK_MONOTONIC, &start);
-    rc = voleith_gf8_verify_v2(&proof, params, c, instance,
-                               voleith_gf8_circuit_instance_byte_len(c),
-                               FS_SEED, sizeof(FS_SEED) - 1);
+    rc = voleith_gf8_verify(&proof, params, c, instance,
+                            voleith_gf8_circuit_instance_byte_len(c), FS_SEED,
+                            sizeof(FS_SEED) - 1, NULL);
     clock_gettime(CLOCK_MONOTONIC, &end);
     delta_us = (end.tv_sec - start.tv_sec) * 1000000 +
                (end.tv_nsec - start.tv_nsec) / 1000;

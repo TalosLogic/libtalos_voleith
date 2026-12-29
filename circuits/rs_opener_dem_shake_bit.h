@@ -37,16 +37,16 @@
  * SHAKE256 (lambda=256).  ds_iv is ds_iv_len public domain-separation bytes
  * (16 for the Argus sets).  msg_bytes = ceil(t*idx_bits/8) is the packed-support
  * byte count (the sponge message is ds_iv || that).  id_len bytes of identity /
- * ciphertext (id_len <= rate so a single squeeze covers it).  No-op on a NULL /
- * inconsistent argument or allocation failure (check voleith_circuit_ok()).
+ * ciphertext (id_len <= rate so a single squeeze covers it).  On a NULL or
+ * zero argument, a msg_bytes below ceil(t*idx_bits/8) or an allocation failure
+ * the relation is not added and voleith_circuit_ok() returns 0 from then on.
+ * No-op when c is NULL.
  */
-void voleith_rs_opener_dem_shake_bit(voleith_circuit_t *c,
-                                     voleith_keccak_fn_t fn,
-                                     const uint8_t *ds_iv, size_t ds_iv_len,
-                                     const wire_id *idx_bit_wires, uint32_t t,
-                                     uint32_t idx_bits, size_t msg_bytes,
-                                     const wire_id *id_wires,
-                                     const wire_id *ct_wires, size_t id_len);
+void voleith_rs_opener_dem_shake_bit(
+    voleith_circuit_t *c, voleith_keccak_fn_t fn, const uint8_t *ds_iv,
+    size_t ds_iv_len, const voleith_wire_id *idx_bit_wires, uint32_t t,
+    uint32_t idx_bits, size_t msg_bytes, const voleith_wire_id *id_wires,
+    const voleith_wire_id *ct_wires, size_t id_len);
 
 /*
  * Byte length of the sponge committed-state witness this leaf contributes (the
@@ -62,7 +62,10 @@ size_t voleith_rs_opener_dem_shake_bit_state_bytes(voleith_keccak_fn_t fn,
 /*
  * Fill the committed-state witness (state_bytes long) for the clear support
  * `indices` (t ascending positions) and ds_iv.  Mirrors the in-circuit sponge
- * exactly.  Returns 0 on success, -1 on an unknown fn / allocation failure.
+ * exactly.  Returns 0 on success; -1 on a NULL argument, t, idx_bits or
+ * id_len equal to 0, an msg_bytes shorter than the packed support
+ * (ceil(t * idx_bits / 8)), an unknown fn or an allocation failure, with
+ * nothing written.  The circuit builder refuses the same arguments.
  */
 int voleith_rs_opener_dem_shake_bit_build_states(
     voleith_keccak_fn_t fn, const uint8_t *ds_iv, size_t ds_iv_len,

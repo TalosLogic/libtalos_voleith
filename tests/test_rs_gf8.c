@@ -36,9 +36,11 @@
 
 #include "rs_gf8.h"
 
-#include "aes_cmac_gf8_circuit.h"
+#include "aes_cmac_d7_gf8_circuit.h"
+#include "aes_cmac_norm_gf8_circuit.h"
 #include "gf8_circuit.h"
-#include "kdf_ctr_cmac_gf8_circuit.h"
+#include "kdf_ctr_cmac_d7_gf8_circuit.h"
+#include "kdf_ctr_cmac_norm_gf8_circuit.h"
 #include "indexed_merkle_vt_gf8_helpers.h"
 #include "merkle_vt_gf8_helpers.h"
 #include "node_hash_vt.h"
@@ -85,6 +87,17 @@ check(const char *name, int cond)
     }
 }
 
+/* check() with the parameter-set name appended, for tests run on several
+ * sets. */
+static void
+check_set(const char *set, const char *name, int cond)
+{
+    char buf[160];
+
+    snprintf(buf, sizeof(buf), "%s [%s]", name, set);
+    check(buf, cond);
+}
+
 /* All-modules-off config over the variable-leaf aes-dm vt (sk == leaf
  * preimage; no fixed-leaf width constraint). */
 static voleith_rs_config_t
@@ -92,7 +105,7 @@ canonical_cfg(void)
 {
     voleith_rs_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    cfg.membership.tree_hash = &voleith_node_hash_aes_dm_norm;
     cfg.membership.owf_hash = NULL;
     cfg.membership.sk_bytes = 16;
     cfg.membership.depth_m = 3;
@@ -220,7 +233,7 @@ test_validate_accepts(void)
      * block capacity.  grostl256_fixed leaf_block_bytes == 64; sk 32 +
      * 16 attr = 48 <= 64. */
     cfg = canonical_cfg();
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.sk_bytes = 32;
     {
         static const voleith_rs_attr_field_t f[] = {
@@ -236,7 +249,7 @@ test_validate_accepts(void)
      * capacity, not the node size.  grostl256_fixed: sk 16 + 16 = 32 <=
      * 64. */
     cfg = canonical_cfg();
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.sk_bytes = 16;
     {
         static const voleith_rs_attr_field_t f[] = {
@@ -252,7 +265,7 @@ test_validate_accepts(void)
      * attributes: grostl256_fixed sk 16 + 48 attr = 64, exactly the
      * block capacity. */
     cfg = canonical_cfg();
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.sk_bytes = 16;
     {
         static const voleith_rs_attr_field_t f[] = {
@@ -268,7 +281,7 @@ test_validate_accepts(void)
     /* hirose_fixed32 budget is exactly the 32-byte fixed leaf: sk 16 +
      * 16 = 32 <= 32. */
     cfg = canonical_cfg();
-    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32;
+    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32_norm;
     cfg.membership.sk_bytes = 16;
     {
         static const voleith_rs_attr_field_t f[] = {
@@ -371,7 +384,7 @@ test_validate_rejects(void)
      * == 64 (the 2*node_bytes Grostl block); sk 32 + 48 attr = 80 > 64
      * overflows it. */
     cfg = canonical_cfg();
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.sk_bytes = 32;
     schema.fields = big_attr; /* one 48-byte field */
     schema.n_fields = 1;
@@ -382,7 +395,7 @@ test_validate_rejects(void)
     /* Same for hirose_fixed32 (leaf_block_bytes == 32): sk 16 + 17 = 33
      * > 32. */
     cfg = canonical_cfg();
-    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32;
+    cfg.membership.tree_hash = &voleith_node_hash_hirose_fixed32_norm;
     cfg.membership.sk_bytes = 16;
     schema.fields = wide_attr; /* one 17-byte field */
     schema.n_fields = 1;
@@ -574,8 +587,8 @@ test_fingerprint_kat_pin(void)
     voleith_rs_config_t cfg = canonical_cfg();
     uint8_t fp[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES];
     static const uint8_t kat_expected[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES] = {
-        0x37, 0x59, 0x05, 0xe0, 0xad, 0xff, 0xd4, 0x3a,
-        0x19, 0x54, 0xff, 0x4e, 0x48, 0xc0, 0x6d, 0x8f};
+        0x26, 0xf9, 0x1c, 0x08, 0x2d, 0x18, 0xf8, 0xe4,
+        0x7d, 0x22, 0xbe, 0x18, 0xc0, 0xd2, 0xf2, 0x64};
 
     cfg.membership.depth_r = 4;
     cfg.scope_bytes = 12;
@@ -637,7 +650,7 @@ epoch_cfg(void)
 {
     voleith_rs_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.owf_hash = NULL;
     cfg.membership.sk_bytes = 0; /* V6: absent */
     cfg.membership.depth_m = 3;
@@ -686,7 +699,7 @@ test_epoch_validate(void)
           voleith_rs_config_validate(&cfg) == 0);
 
     cfg = epoch_cfg();
-    cfg.epoch_hash = &voleith_node_hash_hirose_fixed32; /* node32, cr128 */
+    cfg.epoch_hash = &voleith_node_hash_hirose_fixed32_norm; /* node32, cr128 */
     check("epoch validate: explicit epoch_hash (node/cr match) accepted",
           voleith_rs_config_validate(&cfg) == 0);
 
@@ -712,6 +725,26 @@ test_epoch_validate(void)
     check("epoch validate: preimage_ok relaxes strength (2*cr>=tree)",
           voleith_rs_config_validate(&cfg) == 0);
 
+    /* The opt-in is refused with the nullifier: the tag is keyed with sk_t
+     * and one tag per scope and epoch needs the epoch tree to bind the
+     * member who built it (collision resistance, not preimage).  Refused
+     * whether or not the epoch hash is the weaker one; the same configs
+     * without the opt-in, or without the scope, are accepted. */
+    cfg = epoch_cfg();
+    cfg.scope_bytes = 16;
+    check("epoch validate: V6 + nullifier accepted",
+          voleith_rs_config_validate(&cfg) == 0);
+    cfg.epoch_hash_preimage_ok = 1;
+    check("epoch validate: preimage_ok + nullifier rejected",
+          voleith_rs_config_validate(&cfg) == -1);
+    cfg.epoch_hash = &epoch_stub_cr64;
+    check("epoch validate: preimage_ok + weaker epoch hash + nullifier "
+          "rejected",
+          voleith_rs_config_validate(&cfg) == -1);
+    cfg.scope_bytes = 0;
+    check("epoch validate: the same without the nullifier accepted",
+          voleith_rs_config_validate(&cfg) == 0);
+
     /* --- rejects --- */
     cfg = epoch_cfg();
     cfg.depth_e = VOLEITH_RS_EPOCH_MAX_DEPTH + 1;
@@ -719,7 +752,7 @@ test_epoch_validate(void)
           voleith_rs_config_validate(&cfg) == -1);
 
     cfg = epoch_cfg();
-    cfg.epoch_hash = &voleith_node_hash_aes_dm; /* node16 != tree node32 */
+    cfg.epoch_hash = &voleith_node_hash_aes_dm_norm; /* node16 != tree node32 */
     check("epoch validate: epoch_hash node width mismatch rejected",
           voleith_rs_config_validate(&cfg) == -1);
 
@@ -764,7 +797,7 @@ test_epoch_validate(void)
     check("epoch validate: leaf_salt_bytes with depth_e==0 rejected",
           voleith_rs_config_validate(&cfg) == -1);
     cfg = canonical_cfg();
-    cfg.epoch_hash = &voleith_node_hash_aes_dm;
+    cfg.epoch_hash = &voleith_node_hash_aes_dm_norm;
     check("epoch validate: epoch_hash with depth_e==0 rejected",
           voleith_rs_config_validate(&cfg) == -1);
     cfg = canonical_cfg();
@@ -808,7 +841,8 @@ test_epoch_fingerprint(void)
               memcmp(fp, fp_ref, sizeof(fp)) != 0);
 
     cfg = epoch_cfg();
-    cfg.epoch_hash = &voleith_node_hash_hirose_fixed32; /* different name */
+    cfg.epoch_hash =
+        &voleith_node_hash_hirose_fixed32_norm; /* different name */
     check("epoch fingerprint: epoch_hash name bound",
           voleith_rs_config_fingerprint(&cfg, fp) == 0 &&
               memcmp(fp, fp_ref, sizeof(fp)) != 0);
@@ -841,8 +875,8 @@ test_epoch_fingerprint(void)
     /* KAT pin (bootstrap). */
     {
         static const uint8_t epoch_kat[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES] = {
-            0x1f, 0x43, 0x15, 0x31, 0xc2, 0xbe, 0xde, 0x47,
-            0x09, 0x5f, 0x01, 0xc1, 0x88, 0xb1, 0xa9, 0xb7};
+            0xa2, 0x62, 0x21, 0x1c, 0x05, 0x38, 0x85, 0x3c,
+            0xd4, 0xdb, 0x7e, 0xe9, 0xc2, 0xc7, 0x40, 0x9d};
         MUST_OK_FP(voleith_rs_config_fingerprint(&ref, fp));
         printf("  RS.CFG epoch-config fingerprint:");
         for (size_t i = 0; i < sizeof(fp); i++)
@@ -894,7 +928,7 @@ opener_cfg(const uint8_t *M, size_t Mlen)
 {
     voleith_rs_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_d7;
     cfg.membership.owf_hash = NULL;
     cfg.membership.sk_bytes = 16;
     cfg.membership.depth_m = 3;
@@ -1060,8 +1094,8 @@ test_opener_fingerprint(void)
     /* KAT pin (bootstrap). */
     {
         static const uint8_t opener_kat[VOLEITH_RS_CONFIG_FINGERPRINT_BYTES] = {
-            0xe8, 0xb2, 0xef, 0xfa, 0x30, 0x1e, 0xa3, 0xba,
-            0xa6, 0x34, 0xb3, 0xbd, 0x66, 0xfb, 0x03, 0x96};
+            0x62, 0xc0, 0x70, 0x98, 0x03, 0xb9, 0x61, 0x32,
+            0x6b, 0x40, 0x7e, 0xc1, 0x6b, 0x6c, 0xdb, 0x6d};
         MUST_OK_FP(voleith_rs_config_fingerprint(&ref, fp));
         printf("  RS.CFG opener-config fingerprint:");
         for (size_t i = 0; i < sizeof(fp); i++)
@@ -1097,10 +1131,11 @@ rs_leaf_incircuit(const voleith_node_hash_vt *vt, const uint8_t *sk,
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     size_t total = sk_bytes + attr_bytes;
-    gf8_wire_id *sk_w = sk_bytes ? calloc(sk_bytes, sizeof(gf8_wire_id)) : NULL;
-    gf8_wire_id *at_w =
-        attr_bytes ? calloc(attr_bytes, sizeof(gf8_wire_id)) : NULL;
-    gf8_wire_id out_w[RS_LEAF_MAX_NODE];
+    voleith_gf8_wire_id *sk_w =
+        sk_bytes ? calloc(sk_bytes, sizeof(voleith_gf8_wire_id)) : NULL;
+    voleith_gf8_wire_id *at_w =
+        attr_bytes ? calloc(attr_bytes, sizeof(voleith_gf8_wire_id)) : NULL;
+    voleith_gf8_wire_id out_w[RS_LEAF_MAX_NODE];
     size_t inv;
     uint8_t *witness;
     uint8_t pre[RS_LEAF_MAX_NODE * 4];
@@ -1114,10 +1149,10 @@ rs_leaf_incircuit(const voleith_node_hash_vt *vt, const uint8_t *sk,
     for (size_t i = 0; i < attr_bytes; i++)
         at_w[i] = voleith_gf8_add_witness(c);
 
-    MUST_OK_FP(rs_leaf_gf8_build_circuit(c, vt, sk_w, sk_bytes, at_w,
-                                         attr_bytes, out_w));
+    MUST_OK_FP(voleith_rs_leaf_gf8_build_circuit(c, vt, sk_w, sk_bytes, at_w,
+                                                 attr_bytes, out_w));
 
-    inv = rs_leaf_gf8_invin_bytes(vt, sk_bytes, attr_bytes);
+    inv = voleith_rs_leaf_gf8_invin_bytes(vt, sk_bytes, attr_bytes);
     witness = calloc(total + inv, 1);
     /* Guard by length: sk / attrs may be NULL when the corresponding count is
      * 0 (e.g. the V1 leaf has no attributes), and memcpy(dst, NULL, 0) is UB
@@ -1128,8 +1163,8 @@ rs_leaf_incircuit(const voleith_node_hash_vt *vt, const uint8_t *sk,
         memcpy(pre + sk_bytes, attrs, attr_bytes);
     if (total)
         memcpy(witness, pre, total);
-    MUST_OK_FP(rs_leaf_gf8_build_witness(vt, sk, sk_bytes, attrs, attr_bytes,
-                                         witness + total));
+    MUST_OK_FP(voleith_rs_leaf_gf8_build_witness(vt, sk, sk_bytes, attrs,
+                                                 attr_bytes, witness + total));
 
     nW = voleith_gf8_circuit_wire_count(c);
     wire_vals = calloc(nW > 0 ? nW : 1, 1);
@@ -1161,18 +1196,19 @@ rs_leaf_check_vt(const char *label, const voleith_node_hash_vt *vt,
         attrs[i] = (uint8_t)(0xC0 + i);
 
     /* attr == 0: rs_leaf reproduces the bare OWF(sk). */
-    MUST_OK_FP(rs_leaf_gf8_hash(vt, sk, sk_bytes, NULL, 0, sw));
+    MUST_OK_FP(voleith_rs_leaf_gf8_hash(vt, sk, sk_bytes, NULL, 0, sw));
     MUST_OK_FP(vt->leaf_hash(sk, sk_bytes, ref));
     snprintf(name, sizeof(name), "[%s] rs_leaf attr==0 == OWF(sk)", label);
     check(name, memcmp(sw, ref, vt->node_bytes) == 0);
 
     /* invin matches the vt over the concatenated width. */
     snprintf(name, sizeof(name), "[%s] rs_leaf invin == vt(sk+attr)", label);
-    check(name, rs_leaf_gf8_invin_bytes(vt, sk_bytes, attr_bytes) ==
+    check(name, voleith_rs_leaf_gf8_invin_bytes(vt, sk_bytes, attr_bytes) ==
                     vt->leaf_invin_bytes(sk_bytes + attr_bytes));
 
     /* With attributes: in-circuit leaf == software leaf. */
-    MUST_OK_FP(rs_leaf_gf8_hash(vt, sk, sk_bytes, attrs, attr_bytes, sw));
+    MUST_OK_FP(
+        voleith_rs_leaf_gf8_hash(vt, sk, sk_bytes, attrs, attr_bytes, sw));
     rs_leaf_incircuit(vt, sk, sk_bytes, attrs, attr_bytes, circ);
     snprintf(name, sizeof(name), "[%s] rs_leaf in-circuit == software", label);
     check(name, memcmp(circ, sw, vt->node_bytes) == 0);
@@ -1180,7 +1216,8 @@ rs_leaf_check_vt(const char *label, const voleith_node_hash_vt *vt,
     /* Binding: flipping an attribute byte changes the leaf (proves the
      * attrs are actually absorbed, not dropped by a fixed-width leaf). */
     attrs[attr_bytes - 1] ^= 0x01;
-    MUST_OK_FP(rs_leaf_gf8_hash(vt, sk, sk_bytes, attrs, attr_bytes, flipped));
+    MUST_OK_FP(
+        voleith_rs_leaf_gf8_hash(vt, sk, sk_bytes, attrs, attr_bytes, flipped));
     snprintf(name, sizeof(name), "[%s] rs_leaf binds attribute bytes", label);
     check(name, memcmp(flipped, sw, vt->node_bytes) != 0);
 }
@@ -1189,15 +1226,15 @@ static void
 test_rs_leaf(void)
 {
     /* Variable-leaf vt: any width. */
-    rs_leaf_check_vt("aes-dm", &voleith_node_hash_aes_dm, 16, 8);
+    rs_leaf_check_vt("aes-dm", &voleith_node_hash_aes_dm_norm, 16, 8);
     /* Fixed-input vts: sk + attrs within the block capacity, sk narrower
      * than node_bytes (the security floor, not the node width). */
-    rs_leaf_check_vt("hirose-fixed32", &voleith_node_hash_hirose_fixed32, 16,
-                     16);
-    rs_leaf_check_vt("grostl256-fixed", &voleith_node_hash_grostl256_fixed, 16,
-                     32);
-    rs_leaf_check_vt("grostl512-fixed", &voleith_node_hash_grostl512_fixed, 32,
-                     32);
+    rs_leaf_check_vt("hirose-fixed32", &voleith_node_hash_hirose_fixed32_norm,
+                     16, 16);
+    rs_leaf_check_vt("grostl256-fixed", &voleith_node_hash_grostl256_fixed_norm,
+                     16, 32);
+    rs_leaf_check_vt("grostl512-fixed", &voleith_node_hash_grostl512_fixed_norm,
+                     32, 32);
 }
 
 /* ================================================================
@@ -1245,8 +1282,9 @@ opener_synd_eval(uint32_t p, uint32_t n0, uint32_t t, uint32_t idx_bits,
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
     size_t msg_bytes = ((size_t)t * idx_bits + 7u) / 8u;
-    gf8_wire_id *sup_w = malloc(msg_bytes * sizeof(gf8_wire_id));
-    gf8_wire_id *s_w = malloc((size_t)p * sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *sup_w =
+        malloc(msg_bytes * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id *s_w = malloc((size_t)p * sizeof(voleith_gf8_wire_id));
     uint8_t *witness = calloc(msg_bytes ? msg_bytes : 1, 1);
     uint8_t *instance = malloc(p);
     uint8_t *wire_vals;
@@ -1336,9 +1374,10 @@ opener_dem_aesdm_eval(const uint8_t ds_iv[16], const uint8_t *msg,
                       size_t msg_bytes, const uint8_t id[16], int tamper)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    size_t invin = voleith_rs_opener_kdf_aesdm_invin_bytes(msg_bytes);
-    gf8_wire_id *sup_w = malloc(msg_bytes * sizeof(gf8_wire_id));
-    gf8_wire_id id_w[16], tag_w[16];
+    size_t invin = voleith_rs_opener_kdf_aesdm_d7_invin_bytes(msg_bytes);
+    voleith_gf8_wire_id *sup_w =
+        malloc(msg_bytes * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id id_w[16], tag_w[16];
     uint8_t K[16], tag_ct[16];
     uint8_t *witness = malloc(msg_bytes + 16 + invin);
     uint8_t instance[16];
@@ -1360,8 +1399,8 @@ opener_dem_aesdm_eval(const uint8_t ds_iv[16], const uint8_t *msg,
         id_w[i] = voleith_gf8_add_witness(c);
     for (i = 0; i < 16; i++)
         tag_w[i] = voleith_gf8_add_instance(c);
-    res = voleith_rs_opener_dem_aesdm_gf8(c, sup_w, msg_bytes, ds_iv, id_w,
-                                          tag_w, 16);
+    res = voleith_rs_opener_dem_aesdm_d7_gf8(c, sup_w, msg_bytes, ds_iv, id_w,
+                                             tag_w, 16);
     if (res != 0) {
         res = -1;
         goto done;
@@ -1369,8 +1408,8 @@ opener_dem_aesdm_eval(const uint8_t ds_iv[16], const uint8_t *msg,
 
     memcpy(witness, msg, msg_bytes);
     memcpy(witness + msg_bytes, id, 16);
-    voleith_rs_opener_kdf_aesdm_build_witness(ds_iv, msg, msg_bytes,
-                                              witness + msg_bytes + 16);
+    voleith_rs_opener_kdf_aesdm_d7_build_witness(ds_iv, msg, msg_bytes,
+                                                 witness + msg_bytes + 16);
     memcpy(instance, tag_ct, 16);
     if (tamper == 1)
         instance[0] ^= 1u; /* wrong tag_ct */
@@ -1411,9 +1450,10 @@ test_opener_dem_aesdm_reduced(void)
     /* Exact block multiple: finalize adds no extra block. */
     check("opener DEM aesdm: exact-block-multiple accepts",
           opener_dem_aesdm_eval(ds_iv, msg, 16, id, 0) == 1);
-    /* Empty message: K = ds_iv (finalize adds nothing). */
-    check("opener DEM aesdm: empty support (K == ds_iv) accepts",
-          opener_dem_aesdm_eval(ds_iv, msg, 0, id, 0) == 1);
+    /* Empty message: K would be the public ds_iv.  The builder refuses it
+     * (it built such a circuit before 2.0.0). */
+    check("opener DEM aesdm: empty support (K == ds_iv) is refused",
+          opener_dem_aesdm_eval(ds_iv, msg, 0, id, 0) == -1);
 }
 
 /* lambda=256 twin of opener_dem_aesdm_eval: K = Grostl-256(ds_iv-padded, msg)
@@ -1424,10 +1464,10 @@ opener_dem_grostl_eval(const uint8_t ds_iv[16], const uint8_t *msg,
                        size_t msg_bytes, const uint8_t id[32], int tamper)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    size_t invin = voleith_rs_opener_kdf_grostl256_invin_bytes(msg_bytes);
-    gf8_wire_id *sup_w =
-        malloc((msg_bytes ? msg_bytes : 1) * sizeof(gf8_wire_id));
-    gf8_wire_id id_w[32], tag_w[32];
+    size_t invin = voleith_rs_opener_kdf_grostl256_d7_invin_bytes(msg_bytes);
+    voleith_gf8_wire_id *sup_w =
+        malloc((msg_bytes ? msg_bytes : 1) * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id id_w[32], tag_w[32];
     uint8_t iv64[64], K[32], tag_ct[32];
     uint8_t *witness = malloc(msg_bytes + 32 + invin);
     uint8_t instance[32];
@@ -1451,8 +1491,8 @@ opener_dem_grostl_eval(const uint8_t ds_iv[16], const uint8_t *msg,
         id_w[i] = voleith_gf8_add_witness(c);
     for (i = 0; i < 32; i++)
         tag_w[i] = voleith_gf8_add_instance(c);
-    res = voleith_rs_opener_dem_grostl256_gf8(c, sup_w, msg_bytes, ds_iv, id_w,
-                                              tag_w, 32);
+    res = voleith_rs_opener_dem_grostl256_d7_gf8(c, sup_w, msg_bytes, ds_iv,
+                                                 id_w, tag_w, 32);
     if (res != 0) {
         res = -1;
         goto done;
@@ -1460,8 +1500,8 @@ opener_dem_grostl_eval(const uint8_t ds_iv[16], const uint8_t *msg,
 
     memcpy(witness, msg, msg_bytes);
     memcpy(witness + msg_bytes, id, 32);
-    voleith_rs_opener_kdf_grostl256_build_witness(ds_iv, msg, msg_bytes,
-                                                  witness + msg_bytes + 32);
+    voleith_rs_opener_kdf_grostl256_d7_build_witness(ds_iv, msg, msg_bytes,
+                                                     witness + msg_bytes + 32);
     memcpy(instance, tag_ct, 32);
     if (tamper == 1)
         instance[0] ^= 1u;
@@ -1502,9 +1542,9 @@ test_opener_dem_grostl_reduced(void)
     /* Exact block multiple (64): finalize adds no extra block. */
     check("opener DEM grostl: exact-block-multiple accepts",
           opener_dem_grostl_eval(ds_iv, msg, 64, id, 0) == 1);
-    /* Empty message: a single zero block is compressed. */
-    check("opener DEM grostl: empty support accepts",
-          opener_dem_grostl_eval(ds_iv, msg, 0, id, 0) == 1);
+    /* Empty message: K would be a hash of the public ds_iv.  Refused. */
+    check("opener DEM grostl: empty support is refused",
+          opener_dem_grostl_eval(ds_iv, msg, 0, id, 0) == -1);
 }
 
 /* aes-dm (variable-input) opener base so owf_invin scales with the preimage
@@ -1514,7 +1554,7 @@ opener_circuit_cfg(const uint8_t *M, size_t Mlen)
 {
     voleith_rs_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    cfg.membership.tree_hash = &voleith_node_hash_aes_dm_d7;
     cfg.membership.sk_bytes = 16;
     cfg.membership.depth_m = 3;
     cfg.enable_opener = 1;
@@ -1536,7 +1576,8 @@ test_opener_circuit(void)
         voleith_rs_config_t cfg = canonical_cfg();
         voleith_rs_layout_t L;
         c = voleith_gf8_circuit_new();
-        MUST_OK_FP(voleith_rs_build_circuit(c, &cfg, &L));
+        MUST_OK_FP(
+            voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f_v3, &L));
         check("opener circuit: off => no id section",
               L.opener_id_off == 0 && L.opener_id_bytes == 0);
         voleith_gf8_circuit_free(c);
@@ -1554,10 +1595,12 @@ test_opener_circuit(void)
         off.opener_pk_bytes = 0;
 
         c = voleith_gf8_circuit_new();
-        MUST_OK_FP(voleith_rs_build_circuit(c, &on, &Lon));
+        MUST_OK_FP(
+            voleith_rs_build_circuit(c, &on, &voleith_params_em_128f_v3, &Lon));
         voleith_gf8_circuit_free(c);
         c = voleith_gf8_circuit_new();
-        MUST_OK_FP(voleith_rs_build_circuit(c, &off, &Loff));
+        MUST_OK_FP(voleith_rs_build_circuit(c, &off, &voleith_params_em_128f_v3,
+                                            &Loff));
         voleith_gf8_circuit_free(c);
 
         check("opener circuit: id_bytes == lambda/8 (128)",
@@ -1588,10 +1631,39 @@ test_opener_circuit(void)
             check("opener circuit: off => no tag_ct section",
                   Loff.inst_opener_tag_ct_bytes == 0);
             /* OP.CIRC.4: KDF inv_in section == aesdm(msg_bytes) at lambda128. */
-            check("opener circuit: kdf invin == aesdm(msg_bytes)",
-                  Lon.opener_kdf_invin_bytes ==
-                      voleith_rs_opener_kdf_aesdm_invin_bytes(op->msg_bytes));
+            check(
+                "opener circuit: kdf invin == aesdm(msg_bytes)",
+                Lon.opener_kdf_invin_bytes ==
+                    voleith_rs_opener_kdf_aesdm_d7_invin_bytes(op->msg_bytes));
         }
+    }
+
+    /* The opener needs a v3 set: the same config is refused on a v2 set, and
+     * builds there once the opener is switched off. */
+    {
+        voleith_rs_config_t on = opener_circuit_cfg(M, Mlen);
+        voleith_rs_config_t off = on;
+        voleith_rs_layout_t L;
+
+        off.enable_opener = 0;
+        off.opener_pk = NULL;
+        off.opener_pk_bytes = 0;
+        off.membership.tree_hash = &voleith_node_hash_aes_dm_norm;
+        c = voleith_gf8_circuit_new();
+        check("opener circuit: refused on a v2 set (em_128f)",
+              voleith_rs_build_circuit(c, &on, &voleith_params_em_128f, &L) ==
+                  -1);
+        voleith_gf8_circuit_free(c);
+        c = voleith_gf8_circuit_new();
+        check("opener circuit: refused on a v2 set (em_256f)",
+              voleith_rs_build_circuit(c, &on, &voleith_params_em_256f, &L) ==
+                  -1);
+        voleith_gf8_circuit_free(c);
+        c = voleith_gf8_circuit_new();
+        check("opener circuit: opener off builds on a v2 set",
+              voleith_rs_build_circuit(c, &off, &voleith_params_em_128f, &L) ==
+                  0);
+        voleith_gf8_circuit_free(c);
     }
 
     /* opener on + V4 on: Q8 shared id witness (opener_id_off==commit_id_off). */
@@ -1602,7 +1674,8 @@ test_opener_circuit(void)
         cfg.commit_id_bytes = 16;
         cfg.commit_rand_bytes = 16;
         c = voleith_gf8_circuit_new();
-        MUST_OK_FP(voleith_rs_build_circuit(c, &cfg, &L));
+        MUST_OK_FP(
+            voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f_v3, &L));
         check("opener circuit: Q8 id shared with V4 commit id",
               L.opener_id_bytes == 16 && L.opener_id_off == L.commit_id_off);
         voleith_gf8_circuit_free(c);
@@ -1611,7 +1684,7 @@ test_opener_circuit(void)
     /* id changes the leaf: OWF(sk) != OWF(sk || id).  The id joins the OWF
      * preimage as tail bytes exactly as build_circuit appends it. */
     {
-        const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed;
+        const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed_d7;
         uint8_t sk[16], id[16];
         uint8_t n_noid[RS_LEAF_MAX_NODE], n_id[RS_LEAF_MAX_NODE];
         for (int k = 0; k < 16; k++) {
@@ -1634,7 +1707,7 @@ test_opener_circuit(void)
         voleith_rs_config_t cfg;
         voleith_rs_layout_t L;
         memset(&cfg, 0, sizeof(cfg));
-        cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+        cfg.membership.tree_hash = &voleith_node_hash_aes_dm_d7;
         cfg.membership.sk_bytes = 16;
         cfg.membership.depth_m = 3;
         cfg.enable_opener = 1;
@@ -1642,7 +1715,8 @@ test_opener_circuit(void)
         cfg.opener_pk = M5;
         cfg.opener_pk_bytes = Mlen5;
         c = voleith_gf8_circuit_new();
-        MUST_OK_FP(voleith_rs_build_circuit(c, &cfg, &L));
+        MUST_OK_FP(
+            voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f_v3, &L));
         check("opener circuit: lambda256 grostl id + tag_ct == 32",
               op5->key_bytes == 32 && L.opener_id_bytes == 32 &&
                   L.inst_opener_tag_ct_bytes == 32);
@@ -1670,8 +1744,14 @@ eval_circuit(voleith_gf8_circuit_t *c, const uint8_t *witness,
     return rc;
 }
 
+/*
+ * Narrow nullifier T = AES-CMAC(sk, scope), run on a v2 set and a v3 set.
+ * voleith_rs_build_circuit emits the norm twin for v2 and the degree-7 twin
+ * for v3; the witness here is built with the matching twin, and T is the same
+ * value in both (pinned below).
+ */
 static void
-test_rs_nullifier(void)
+test_rs_nullifier(const voleith_params_t *params, const char *set)
 {
     voleith_rs_config_t cfg;
     voleith_rs_layout_t layout;
@@ -1690,9 +1770,19 @@ test_rs_nullifier(void)
     uint8_t *cmac_tmp;
     uint8_t t_tag[16];
     size_t cmac_buf;
+    /* Pinned with Python `cryptography` AES-CMAC:
+     * CMAC(sk = 0x40..0x4f, scope = 0x90..0x9b). */
+    static const uint8_t kat_T[16] = {0x09, 0x89, 0xb6, 0x95, 0x67, 0x28,
+                                      0x66, 0x84, 0xc2, 0x8c, 0x43, 0x08,
+                                      0x3e, 0x5d, 0x45, 0x41};
+    const int d7 = (params->vole_kind == VOLEITH_VOLE_V3_CRT);
+    /* inv_in bytes per AES-128 call: norm 160, degree-7 120. */
+    const size_t inv_per_call = d7 ? 120u : 160u;
 
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    /* The tree hash follows the prover, like the nullifier PRF. */
+    cfg.membership.tree_hash =
+        d7 ? &voleith_node_hash_aes_dm_d7 : &voleith_node_hash_aes_dm_norm;
     cfg.membership.sk_bytes = 16;
     cfg.membership.depth_m = depth_m;
     cfg.scope_bytes = scope_bytes;
@@ -1703,17 +1793,24 @@ test_rs_nullifier(void)
         scope[i] = (uint8_t)(0x90 + i);
 
     c = voleith_gf8_circuit_new();
-    check("nullifier: build_circuit ok",
-          voleith_rs_build_circuit(c, &cfg, &layout) == 0);
+    check_set(set, "nullifier: build_circuit ok",
+              voleith_rs_build_circuit(c, &cfg, params, &layout) == 0);
 
-    /* Slot-count derivation: 2 AES calls for a 12-byte CMAC message,
-     * AES-128 = 200 inv per call. */
-    check("nullifier: invin bytes == n_aes_calls * 200",
-          layout.nullifier_invin_bytes ==
-              aes_cmac_gf8_n_aes_calls(scope_bytes) * 200u);
-    check("nullifier: T instance is 16 bytes", layout.inst_t_bytes == 16);
-    check("nullifier: scope instance is scope_bytes",
-          layout.inst_scope_bytes == scope_bytes);
+    /* The S-box form follows the set: degree 2 (norm) on v2, 7 on v3. */
+    check_set(set, "nullifier: PRF degree follows the set",
+              voleith_gf8_circuit_qs_degree(c) == (d7 ? 7u : 2u));
+    check_set(set, "nullifier: layout records the prover kind",
+              layout.vole_kind == params->vole_kind);
+
+    /* Slot-count derivation: 2 AES calls for a 12-byte CMAC message. */
+    check_set(set, "nullifier: invin bytes == n_aes_calls * inv_per_call",
+              layout.nullifier_invin_bytes ==
+                  voleith_aes_cmac_norm_gf8_n_aes_calls(scope_bytes) *
+                      inv_per_call);
+    check_set(set, "nullifier: T instance is 16 bytes",
+              layout.inst_t_bytes == 16);
+    check_set(set, "nullifier: scope instance is scope_bytes",
+              layout.inst_scope_bytes == scope_bytes);
 
     /* Build the ring and the signer's membership path (index 0). */
     MUST_OK_FP(voleith_rsv1_ring_build(&cfg.membership, sks, n_members, root,
@@ -1725,9 +1822,17 @@ test_rs_nullifier(void)
     MUST_OK_FP(voleith_rs_membership_pack_witness(
         &cfg.membership, &layout.membership, sks, &paths[0], NULL, witness));
 
-    cmac_buf = aes_cmac_gf8_witness_bytes(16, scope_bytes);
+    cmac_buf = d7 ? voleith_aes_cmac_d7_gf8_witness_bytes(16, scope_bytes)
+                  : voleith_aes_cmac_norm_gf8_witness_bytes(16, scope_bytes);
     cmac_tmp = calloc(cmac_buf, 1);
-    aes_cmac_gf8_build_witness(sks, 16, scope, scope_bytes, cmac_tmp, t_tag);
+    if (d7)
+        voleith_aes_cmac_d7_gf8_build_witness(sks, 16, scope, scope_bytes,
+                                              cmac_tmp, t_tag);
+    else
+        voleith_aes_cmac_norm_gf8_build_witness(sks, 16, scope, scope_bytes,
+                                                cmac_tmp, t_tag);
+    check_set(set, "nullifier: T matches pinned KAT",
+              memcmp(t_tag, kat_T, 16) == 0);
     memcpy(witness + layout.nullifier_invin_off, cmac_tmp + 16,
            layout.nullifier_invin_bytes);
 
@@ -1737,19 +1842,19 @@ test_rs_nullifier(void)
     memcpy(instance + layout.inst_scope_off, scope, scope_bytes);
     memcpy(instance + layout.inst_t_off, t_tag, 16);
 
-    check("nullifier: correct (sk, scope, T) eval == 1",
-          eval_circuit(c, witness, instance) == 1);
+    check_set(set, "nullifier: correct (sk, scope, T) eval == 1",
+              eval_circuit(c, witness, instance) == 1);
 
     /* Wrong T: flip a published-nullifier byte. */
     instance[layout.inst_t_off] ^= 0x01;
-    check("nullifier: wrong T eval == 0",
-          eval_circuit(c, witness, instance) == 0);
+    check_set(set, "nullifier: wrong T eval == 0",
+              eval_circuit(c, witness, instance) == 0);
     instance[layout.inst_t_off] ^= 0x01;
 
     /* Wrong sk: flip an sk witness byte (breaks both the leaf and T). */
     witness[layout.membership.sk_off] ^= 0x01;
-    check("nullifier: wrong sk eval == 0",
-          eval_circuit(c, witness, instance) == 0);
+    check_set(set, "nullifier: wrong sk eval == 0",
+              eval_circuit(c, witness, instance) == 0);
     witness[layout.membership.sk_off] ^= 0x01;
 
     free(witness);
@@ -1791,12 +1896,16 @@ build_nullifier_fixed_input(const uint8_t *scope, size_t scope_bytes,
  * the wrong-T / wrong-sk negatives.
  */
 static void
-test_rs_nullifier_wide(void)
+test_rs_nullifier_wide(const voleith_params_t *params, const char *set)
 {
     voleith_rs_config_t cfg;
     voleith_rs_layout_t layout;
     voleith_gf8_circuit_t *c;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl512_fixed;
+    /* The tree hash follows the prover, like the nullifier PRF. */
+    const voleith_node_hash_vt *vt =
+        (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+            ? &voleith_node_hash_grostl512_fixed_d7
+            : &voleith_node_hash_grostl512_fixed_norm;
     const size_t depth_m = 2;
     const size_t n_members = 4;
     const size_t W = 64; /* grostl512_fixed node_bytes */
@@ -1826,6 +1935,7 @@ test_rs_nullifier_wide(void)
     uint8_t *kdf_tmp;
     size_t fi_bytes;
     size_t kdf_buf;
+    const int d7 = (params->vole_kind == VOLEITH_VOLE_V3_CRT);
 
     memset(&cfg, 0, sizeof(cfg));
     cfg.membership.tree_hash = vt;
@@ -1840,20 +1950,24 @@ test_rs_nullifier_wide(void)
         scope2[i] = (uint8_t)(0xA0 + i);
     }
 
-    check("nullifier-wide: width derives to 32 from 256-bit-CR tree",
-          voleith_rs_nullifier_bytes(&cfg) == t_bytes);
+    check_set(set, "nullifier-wide: width derives to 32 from 256-bit-CR tree",
+              voleith_rs_nullifier_bytes(&cfg) == t_bytes);
 
     c = voleith_gf8_circuit_new();
-    check("nullifier-wide: build_circuit ok",
-          voleith_rs_build_circuit(c, &cfg, &layout) == 0);
+    check_set(set, "nullifier-wide: build_circuit ok",
+              voleith_rs_build_circuit(c, &cfg, params, &layout) == 0);
 
     fi_bytes = build_nullifier_fixed_input(scope, scope_bytes, t_bytes * 8u,
                                            fixed_input);
-    check("nullifier-wide: T instance is 32 bytes", layout.inst_t_bytes == 32);
-    check("nullifier-wide: invin bytes match KDF formula",
-          layout.nullifier_invin_bytes ==
-              kdf_ctr_cmac_gf8_witness_bytes(sk_bytes, t_bytes, fi_bytes) -
-                  sk_bytes);
+    check_set(set, "nullifier-wide: T instance is 32 bytes",
+              layout.inst_t_bytes == 32);
+    check_set(set, "nullifier-wide: invin bytes match KDF formula",
+              layout.nullifier_invin_bytes ==
+                  (d7 ? voleith_kdf_ctr_cmac_d7_gf8_witness_bytes(
+                            sk_bytes, t_bytes, fi_bytes)
+                      : voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(
+                            sk_bytes, t_bytes, fi_bytes)) -
+                      sk_bytes);
 
     /* Ring + signer path (index 0), via the superset builder + packer so
      * the leaf model matches the superset circuit (rs_leaf fixed-block
@@ -1870,23 +1984,34 @@ test_rs_nullifier_wide(void)
                                        NULL, witness));
 
     /* Independently recompute T for the instance and the KAT. */
-    kdf_buf = kdf_ctr_cmac_gf8_witness_bytes(sk_bytes, t_bytes, fi_bytes);
+    kdf_buf = d7 ? voleith_kdf_ctr_cmac_d7_gf8_witness_bytes(sk_bytes, t_bytes,
+                                                             fi_bytes)
+                 : voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(
+                       sk_bytes, t_bytes, fi_bytes);
     kdf_tmp = calloc(kdf_buf, 1);
-    MUST_OK_FP(kdf_ctr_cmac_gf8_build_witness(
-        sks, sk_bytes, fixed_input, fi_bytes, t_bytes, kdf_tmp, t_tag));
+    if (d7)
+        MUST_OK_FP(voleith_kdf_ctr_cmac_d7_gf8_build_witness(
+            sks, sk_bytes, fixed_input, fi_bytes, t_bytes, kdf_tmp, t_tag));
+    else
+        MUST_OK_FP(voleith_kdf_ctr_cmac_norm_gf8_build_witness(
+            sks, sk_bytes, fixed_input, fi_bytes, t_bytes, kdf_tmp, t_tag));
 
     /* KAT: T matches the independent oracle (freezes the FixedInputData
      * layout and the L = 256 two-iteration construction). */
-    check("nullifier-wide: T matches pinned KAT",
-          memcmp(t_tag, kat_T, 32) == 0);
+    check_set(set, "nullifier-wide: T matches pinned KAT",
+              memcmp(t_tag, kat_T, 32) == 0);
 
     /* Linkability: a different scope yields a different T. */
     build_nullifier_fixed_input(scope2, scope_bytes, t_bytes * 8u,
                                 fixed_input2);
-    MUST_OK_FP(kdf_ctr_cmac_gf8_build_witness(
-        sks, sk_bytes, fixed_input2, fi_bytes, t_bytes, kdf_tmp, t_tag2));
-    check("nullifier-wide: different scope -> different T",
-          memcmp(t_tag, t_tag2, 32) != 0);
+    if (d7)
+        MUST_OK_FP(voleith_kdf_ctr_cmac_d7_gf8_build_witness(
+            sks, sk_bytes, fixed_input2, fi_bytes, t_bytes, kdf_tmp, t_tag2));
+    else
+        MUST_OK_FP(voleith_kdf_ctr_cmac_norm_gf8_build_witness(
+            sks, sk_bytes, fixed_input2, fi_bytes, t_bytes, kdf_tmp, t_tag2));
+    check_set(set, "nullifier-wide: different scope -> different T",
+              memcmp(t_tag, t_tag2, 32) != 0);
 
     /* Instance: root | scope | T. */
     instance = calloc(layout.instance_bytes, 1);
@@ -1894,17 +2019,17 @@ test_rs_nullifier_wide(void)
     memcpy(instance + layout.inst_scope_off, scope, scope_bytes);
     memcpy(instance + layout.inst_t_off, t_tag, t_bytes);
 
-    check("nullifier-wide: correct (sk, scope, T) eval == 1",
-          eval_circuit(c, witness, instance) == 1);
+    check_set(set, "nullifier-wide: correct (sk, scope, T) eval == 1",
+              eval_circuit(c, witness, instance) == 1);
 
     instance[layout.inst_t_off] ^= 0x01;
-    check("nullifier-wide: wrong T eval == 0",
-          eval_circuit(c, witness, instance) == 0);
+    check_set(set, "nullifier-wide: wrong T eval == 0",
+              eval_circuit(c, witness, instance) == 0);
     instance[layout.inst_t_off] ^= 0x01;
 
     witness[layout.membership.sk_off] ^= 0x01;
-    check("nullifier-wide: wrong sk eval == 0",
-          eval_circuit(c, witness, instance) == 0);
+    check_set(set, "nullifier-wide: wrong sk eval == 0",
+              eval_circuit(c, witness, instance) == 0);
     witness[layout.membership.sk_off] ^= 0x01;
 
     free(witness);
@@ -1924,11 +2049,12 @@ test_rs_nullifier_disabled_matches_v1(void)
     voleith_gf8_circuit_t *c2 = voleith_gf8_circuit_new();
 
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    cfg.membership.tree_hash = &voleith_node_hash_aes_dm_norm;
     cfg.membership.sk_bytes = 16;
     cfg.membership.depth_m = 3;
 
-    MUST_OK_FP(voleith_rs_build_circuit(c1, &cfg, &super));
+    MUST_OK_FP(
+        voleith_rs_build_circuit(c1, &cfg, &voleith_params_em_128f, &super));
     MUST_OK_FP(voleith_rs_membership_build_circuit(c2, &cfg.membership, &base));
 
     check("disabled nullifier: witness layout matches V1",
@@ -2008,7 +2134,7 @@ test_rs_spent(void)
     voleith_rs_config_t cfg;
     voleith_rs_layout_t layout;
     voleith_gf8_circuit_t *c;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const size_t depth_s = 2;
     const size_t n_spent = 4; /* 2^depth_s */
     const size_t W = 16;
@@ -2045,16 +2171,18 @@ test_rs_spent(void)
 
     c = voleith_gf8_circuit_new();
     check("spent: build_circuit ok",
-          voleith_rs_build_circuit(c, &cfg, &layout) == 0);
+          voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &layout) ==
+              0);
     check("spent: depth_s recorded", layout.depth_s == depth_s);
     check("spent: spent value width is 16", layout.spent_low_value_bytes == 16);
 
     MUST_OK_FP(voleith_rsv1_ring_build(&cfg.membership, sks, 4, root, paths,
                                        siblings_storage));
 
-    cmac_buf = aes_cmac_gf8_witness_bytes(16, scope_bytes);
+    cmac_buf = voleith_aes_cmac_norm_gf8_witness_bytes(16, scope_bytes);
     cmac_tmp = calloc(cmac_buf, 1);
-    aes_cmac_gf8_build_witness(sks, 16, scope, scope_bytes, cmac_tmp, t_tag);
+    voleith_aes_cmac_norm_gf8_build_witness(sks, 16, scope, scope_bytes,
+                                            cmac_tmp, t_tag);
 
     /* Spent set: 4 records partitioned by the LE high byte, straddling
      * the whole 128-bit range (rec[i] covers [0x40*i, 0x40*(i+1)) in the
@@ -2155,7 +2283,7 @@ test_rs_spent_wide(void)
     voleith_rs_config_t cfg;
     voleith_rs_layout_t layout;
     voleith_gf8_circuit_t *c;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl512_fixed;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl512_fixed_norm;
     const size_t depth_m = 2;
     const size_t depth_s = 2;
     const size_t n_spent = 4;
@@ -2198,7 +2326,8 @@ test_rs_spent_wide(void)
 
     c = voleith_gf8_circuit_new();
     check("spent-wide: build_circuit ok",
-          voleith_rs_build_circuit(c, &cfg, &layout) == 0);
+          voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &layout) ==
+              0);
     check("spent-wide: spent value width is 32",
           layout.spent_low_value_bytes == TV);
 
@@ -2208,10 +2337,11 @@ test_rs_spent_wide(void)
     /* Wide nullifier T = KDF-CTR-CMAC(sk, scope), 32 bytes. */
     fi_bytes =
         build_nullifier_fixed_input(scope, scope_bytes, TV * 8u, fixed_input);
-    kdf_buf = kdf_ctr_cmac_gf8_witness_bytes(sk_bytes, TV, fi_bytes);
+    kdf_buf =
+        voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(sk_bytes, TV, fi_bytes);
     kdf_tmp = calloc(kdf_buf, 1);
-    MUST_OK_FP(kdf_ctr_cmac_gf8_build_witness(sks, sk_bytes, fixed_input,
-                                              fi_bytes, TV, kdf_tmp, t_tag));
+    MUST_OK_FP(voleith_kdf_ctr_cmac_norm_gf8_build_witness(
+        sks, sk_bytes, fixed_input, fi_bytes, TV, kdf_tmp, t_tag));
 
     /* 4 IMT records partition the 256-bit range by the LE high byte
      * (byte 31), straddling all of it (rec[3] wraps to all-0xFF next). */
@@ -2329,8 +2459,8 @@ attr_full_eval(const voleith_node_hash_vt *vt, voleith_gf8_circuit_t *c,
             memcpy(ski, sk0, sk_bytes);
         else
             ski[0] = (uint8_t)(0xE0 + i); /* distinct filler members */
-        MUST_OK_FP(rs_leaf_gf8_hash(vt, ski, sk_bytes, attrs, attr_bytes,
-                                    leaf_nodes + i * W));
+        MUST_OK_FP(voleith_rs_leaf_gf8_hash(vt, ski, sk_bytes, attrs,
+                                            attr_bytes, leaf_nodes + i * W));
     }
     MUST_OK_FP(voleith_merkle_vt_build(vt, leaf_nodes, n, root));
     MUST_OK_FP(voleith_merkle_vt_compute_path(vt, leaf_nodes, n, 0, siblings));
@@ -2339,9 +2469,11 @@ attr_full_eval(const voleith_node_hash_vt *vt, voleith_gf8_circuit_t *c,
     memcpy(wit + L->attr_off, attrs, attr_bytes);
     /* leaf_index 0: all dir bits zero (calloc already). */
     memcpy(wit + L->membership.siblings_off, siblings, depth_m * W);
-    MUST_OK_FP(rs_leaf_gf8_build_witness(vt, sk0, sk_bytes, attrs, attr_bytes,
-                                         wit + L->membership.owf_invin_off));
-    MUST_OK_FP(rs_leaf_gf8_hash(vt, sk0, sk_bytes, attrs, attr_bytes, leaf0));
+    MUST_OK_FP(
+        voleith_rs_leaf_gf8_build_witness(vt, sk0, sk_bytes, attrs, attr_bytes,
+                                          wit + L->membership.owf_invin_off));
+    MUST_OK_FP(
+        voleith_rs_leaf_gf8_hash(vt, sk0, sk_bytes, attrs, attr_bytes, leaf0));
     pack_path_invin(vt, leaf0, siblings, 0, depth_m,
                     wit + L->membership.path_invin_off);
 
@@ -2363,7 +2495,7 @@ attr_full_eval(const voleith_node_hash_vt *vt, voleith_gf8_circuit_t *c,
 static void
 test_rs_attributes(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const size_t sk_bytes = 16;
     const size_t depth_m = 2;
     /* field 0: RANGE, 4 bytes; field 1: EQ, 2 bytes. */
@@ -2396,7 +2528,8 @@ test_rs_attributes(void)
     cfg.attr_schema = &schema;
 
     c = voleith_gf8_circuit_new();
-    check("attr: build_circuit ok", voleith_rs_build_circuit(c, &cfg, &L) == 0);
+    check("attr: build_circuit ok",
+          voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L) == 0);
     check("attr: attr_bytes == 6", L.attr_bytes == 6);
     check("attr: inst_bounds_bytes == 10 (RANGE 8 + EQ 2)",
           L.inst_bounds_bytes == 10);
@@ -2407,7 +2540,8 @@ test_rs_attributes(void)
     base_cfg = cfg;
     base_cfg.attr_schema = NULL;
     cbase = voleith_gf8_circuit_new();
-    MUST_OK_FP(voleith_rs_build_circuit(cbase, &base_cfg, &Lbase));
+    MUST_OK_FP(voleith_rs_build_circuit(cbase, &base_cfg,
+                                        &voleith_params_em_128f, &Lbase));
     delta = vt->leaf_invin_bytes(sk_bytes + 6) - vt->leaf_invin_bytes(sk_bytes);
     check("attr: predicate adds no witnesses",
           L.witness_bytes == Lbase.witness_bytes + 6 + delta);
@@ -2435,7 +2569,7 @@ test_rs_commitment(void)
     voleith_rs_config_t cfg;
     voleith_rs_layout_t layout;
     voleith_gf8_circuit_t *c;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const size_t W = 16;
     uint8_t sks[4 * 16];
     uint8_t root[16];
@@ -2467,7 +2601,8 @@ test_rs_commitment(void)
 
     c = voleith_gf8_circuit_new();
     check("commit: build_circuit ok",
-          voleith_rs_build_circuit(c, &cfg, &layout) == 0);
+          voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &layout) ==
+              0);
     check("commit: C instance is node_bytes", layout.inst_commit_bytes == W);
     check("commit: rand offset follows id",
           layout.commit_rand_off == layout.commit_id_off + 16);
@@ -2559,7 +2694,7 @@ build_imt4(const voleith_node_hash_vt *vt, uint8_t vals[4][16],
 static void
 test_rs_revoked(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const size_t W = 16;
     const size_t depth_m = 2;
     const size_t depth_r = 2;
@@ -2593,11 +2728,11 @@ test_rs_revoked(void)
 
     c = voleith_gf8_circuit_new();
     check("revoked: build_circuit ok",
-          voleith_rs_build_circuit(c, &cfg, &L) == 0);
+          voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L) == 0);
 
     MUST_OK_FP(
         voleith_rs_ring_build(&cfg, sks, NULL, 4, root, paths, sib_storage));
-    MUST_OK_FP(rs_leaf_gf8_hash(vt, sks, 16, NULL, 0, leaf0));
+    MUST_OK_FP(voleith_rs_leaf_gf8_hash(vt, sks, 16, NULL, 0, leaf0));
 
     /* Non-revoked: signer leaf straddles an interval -> provable. */
     build_imt4(vt, rvals, rnexts, ridxs, rev_root, leaf0, &rev_adj, rev_sib);
@@ -2670,7 +2805,7 @@ test_rs_revoked(void)
 static void
 test_rs_pack_full(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const size_t W = 16;
     static const voleith_rs_attr_field_t fields[] = {
         {4, VOLEITH_RS_ATTR_PRED_RANGE},
@@ -2686,7 +2821,7 @@ test_rs_pack_full(void)
     voleith_rs_path_t paths[4];
     uint8_t id[16], rand[16], idrand[32], Ccommit[16];
     uint8_t scope[12], t_tag[16];
-    uint8_t cmac_tmp[16 + 2 * 200];
+    uint8_t cmac_tmp[16 + 2 * 160];
     uint8_t bounds[8] = {10, 0, 0, 0, 50, 0, 0, 0};
     uint8_t leaf0[16];
     /* rev IMT (target = signer leaf node) and spent IMT (target = T). */
@@ -2725,14 +2860,16 @@ test_rs_pack_full(void)
     memcpy(idrand + 16, rand, 16);
 
     c = voleith_gf8_circuit_new();
-    check("pack: build_circuit ok", voleith_rs_build_circuit(c, &cfg, &L) == 0);
+    check("pack: build_circuit ok",
+          voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L) == 0);
 
     MUST_OK_FP(
         voleith_rs_ring_build(&cfg, sks, attrs, 4, root, paths, sib_storage));
 
     MUST_OK_FP(vt->leaf_hash(idrand, 32, Ccommit));
-    aes_cmac_gf8_build_witness(sks, 16, scope, 12, cmac_tmp, t_tag);
-    MUST_OK_FP(rs_leaf_gf8_hash(vt, sks, 16, attrs, 4, leaf0));
+    voleith_aes_cmac_norm_gf8_build_witness(sks, 16, scope, 12, cmac_tmp,
+                                            t_tag);
+    MUST_OK_FP(voleith_rs_leaf_gf8_hash(vt, sks, 16, attrs, 4, leaf0));
 
     build_imt4(vt, rvals, rnexts, ridxs, rev_root, leaf0, &rev_adj, rev_sib);
     build_imt4(vt, svals, snexts, sidxs, spent_root, t_tag, &spent_adj,
@@ -2801,7 +2938,7 @@ test_rs_pack_full(void)
 static void
 test_rs_ring_members(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const size_t W = 16;
     voleith_rs_config_t cfg;
     voleith_rs_layout_t L;
@@ -2821,7 +2958,7 @@ test_rs_ring_members(void)
         sks[i] = (uint8_t)(0x11 + i);
 
     c = voleith_gf8_circuit_new();
-    MUST_OK_FP(voleith_rs_build_circuit(c, &cfg, &L));
+    MUST_OK_FP(voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L));
     MUST_OK_FP(
         voleith_rs_ring_build(&cfg, sks, NULL, 4, root, paths, sib_storage));
 
@@ -2849,7 +2986,7 @@ test_rs_ring_members(void)
 static void
 test_rs_fs(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     static const voleith_rs_attr_field_t fields[] = {
         {4, VOLEITH_RS_ATTR_PRED_RANGE},
         {2, VOLEITH_RS_ATTR_PRED_EQ},
@@ -2863,9 +3000,16 @@ test_rs_fs(void)
     size_t m_len = sizeof(m) - 1;
     uint8_t seed[VOLEITH_RS_FS_SEED_BYTES];
     uint8_t seed2[VOLEITH_RS_FS_SEED_BYTES];
+    /* Re-pinned in 2.0.0 when the fixture moved from the frozen aes-dm vt to
+     * its norm twin (the vt name is in the absorbed cfg fingerprint).  The
+     * absorb layout is unchanged. */
     static const uint8_t kat_expected[VOLEITH_RS_FS_SEED_BYTES] = {
-        0xa9, 0x53, 0xbd, 0xfd, 0xff, 0x97, 0x9f, 0xe0,
-        0xdc, 0x4b, 0xcd, 0x9b, 0x60, 0xa9, 0x2d, 0xa6};
+        0x1f, 0x9c, 0x3b, 0xcb, 0x91, 0x43, 0x74, 0x91, 0x5f, 0x8b, 0x96,
+        0x02, 0x3f, 0x49, 0xac, 0x30, 0x89, 0x9f, 0xb5, 0x47, 0x38, 0xb4,
+        0xea, 0x3a, 0xd5, 0xbc, 0x1f, 0xef, 0x32, 0xd2, 0x60, 0x3b, 0x32,
+        0x71, 0x1a, 0x88, 0x56, 0x6f, 0x74, 0x7c, 0x08, 0xb2, 0xce, 0xb3,
+        0xc2, 0x50, 0x65, 0x96, 0x0d, 0x36, 0xcb, 0x4c, 0xbb, 0x20, 0xc2,
+        0x8d, 0xf1, 0xfa, 0xc8, 0x82, 0x1e, 0xb3, 0x3b, 0x35};
 
     for (size_t i = 0; i < 16; i++) {
         root[i] = (uint8_t)(0x10 + i);
@@ -2957,6 +3101,136 @@ test_rs_fs(void)
 }
 
 /* ================================================================
+ * RS.FS, opener on: the section of the absorb stream that bit 6 adds,
+ * `s || tag_ct` after the epoch section and before `m_len || m`.
+ *
+ * Fixture: opener_cfg (grostl256-fixed d7 tree, sk 16, depth_m 3, opener set
+ * 128_2 with the opener_M_alloc matrix), no other module, so the module
+ * bitmap is 0x40.
+ *   membership_root  10 11 .. 2f                 (32 bytes)
+ *   revocation_root  NULL                        (absorbs 32 zero bytes)
+ *   opener_s         s[i] = 0x70 + 3 i mod 256   (block_bytes = 1702)
+ *   opener_tag_ct    c0 c1 .. cf                 (key_bytes = 16)
+ *   m                "fs-seed-opener"            (14 bytes)
+ *
+ * Absorb stream (1838 bytes):
+ *   01                                           version
+ *   "VOLEitH-RSc-fs" 00 00                       domain tag
+ *   62c0709803b961326b407ec16b6cdb6d             cfg fingerprint (the
+ *                                                opener_kat pinned above)
+ *   40                                           module bitmap
+ *   membership_root || 32 zero bytes || opener_s || opener_tag_ct
+ *   000000000000000e                             m_len, big-endian
+ *   m
+ *
+ * The pinned bytes are the SHAKE-256 squeeze of that stream, computed
+ * outside the library:
+ *   python3 -c '
+ *     import hashlib
+ *     absorb = (
+ *       bytes([1])
+ *       + b"VOLEitH-RSc-fs" + bytes(2)
+ *       + bytes.fromhex("62c0709803b961326b407ec16b6cdb6d")
+ *       + bytes([0x40])
+ *       + bytes(range(0x10, 0x30))
+ *       + bytes(32)
+ *       + bytes((0x70 + 3 * i) % 256 for i in range(1702))
+ *       + bytes(range(0xc0, 0xd0))
+ *       + (14).to_bytes(8, "big")
+ *       + b"fs-seed-opener")
+ *     print(hashlib.shake_256(absorb).digest(64).hex())
+ *   '
+ *
+ * A change to the opener section of the absorb layout changes these bytes
+ * and must bump VOLEITH_RS_FS_SEED_FMT_VERSION.
+ * ================================================================ */
+static void
+test_rs_fs_opener(void)
+{
+    static const uint8_t kat_expected[VOLEITH_RS_FS_SEED_BYTES] = {
+        0xbe, 0x04, 0x81, 0x14, 0x57, 0xe8, 0x6c, 0x5c, 0x9f, 0x02, 0xc4,
+        0x6a, 0xe7, 0xe5, 0xbb, 0xe4, 0xed, 0x92, 0x13, 0x58, 0xec, 0xb0,
+        0xbe, 0xd3, 0x05, 0xf3, 0x42, 0xe0, 0x85, 0xbf, 0xff, 0x0d, 0x65,
+        0xf3, 0x8a, 0xe7, 0x0b, 0xcc, 0xfc, 0xeb, 0x22, 0x8e, 0x97, 0x99,
+        0x91, 0x40, 0xb2, 0x17, 0xe5, 0x20, 0x61, 0x89, 0xff, 0x08, 0x60,
+        0x6c, 0xeb, 0x4f, 0xb3, 0x86, 0xa0, 0xac, 0xd7, 0x04};
+    const voleith_rs_opener_argus_params_t *op =
+        voleith_rs_opener_argus_params(VOLEITH_RS_OPENER_ARGUS_SET_128_2);
+    size_t Mlen;
+    uint8_t *M = opener_M_alloc(VOLEITH_RS_OPENER_ARGUS_SET_128_2, &Mlen);
+    voleith_rs_config_t cfg = opener_cfg(M, Mlen);
+    voleith_rs_public_t pub;
+    uint8_t root[32], tag_ct[16];
+    uint8_t *s;
+    const uint8_t m[] = "fs-seed-opener";
+    size_t m_len = sizeof(m) - 1;
+    uint8_t seed[VOLEITH_RS_FS_SEED_BYTES];
+    uint8_t seed2[VOLEITH_RS_FS_SEED_BYTES];
+
+    check("fs opener: set 128_2 has the fixture's sizes",
+          op != NULL && op->block_bytes == 1702 && op->key_bytes == 16);
+    if (op == NULL) {
+        free(M);
+        return;
+    }
+    s = malloc(op->block_bytes);
+    assert(s != NULL);
+
+    for (size_t i = 0; i < sizeof(root); i++)
+        root[i] = (uint8_t)(0x10 + i);
+    for (size_t i = 0; i < op->block_bytes; i++)
+        s[i] = (uint8_t)(0x70u + 3u * (unsigned int)i);
+    for (size_t i = 0; i < sizeof(tag_ct); i++)
+        tag_ct[i] = (uint8_t)(0xC0 + i);
+
+    memset(&pub, 0, sizeof(pub));
+    pub.membership_root = root;
+    pub.opener_s = s;
+    pub.opener_tag_ct = tag_ct;
+
+    check("fs opener: module bitmap is the opener bit alone",
+          voleith_rs_module_bitmap(&cfg) == VOLEITH_RS_MODULE_OPENER);
+    check("fs opener: compute ok",
+          voleith_rs_compute_fs_seed(&cfg, &pub, m, m_len, seed) == 0);
+    check("fs opener: KAT matches pinned constant",
+          memcmp(seed, kat_expected, sizeof(seed)) == 0);
+    if (memcmp(seed, kat_expected, sizeof(seed)) != 0) {
+        printf("    actual:");
+        for (size_t i = 0; i < sizeof(seed); i++)
+            printf(" %02x", seed[i]);
+        printf("\n");
+    }
+
+    /* Both opener inputs are required when bit 6 is set. */
+    pub.opener_s = NULL;
+    check("fs opener: NULL opener_s rejected",
+          voleith_rs_compute_fs_seed(&cfg, &pub, m, m_len, seed2) == -1);
+    pub.opener_s = s;
+    pub.opener_tag_ct = NULL;
+    check("fs opener: NULL opener_tag_ct rejected",
+          voleith_rs_compute_fs_seed(&cfg, &pub, m, m_len, seed2) == -1);
+    pub.opener_tag_ct = tag_ct;
+
+    /* Every byte position of the section is bound: first and last of each. */
+#define FS_FLIP(label, buf, idx)                                               \
+    do {                                                                       \
+        (buf)[idx] ^= 0x01;                                                    \
+        MUST_OK_FP(voleith_rs_compute_fs_seed(&cfg, &pub, m, m_len, seed2));   \
+        check("fs opener: " label " bound",                                    \
+              memcmp(seed, seed2, sizeof(seed)) != 0);                         \
+        (buf)[idx] ^= 0x01;                                                    \
+    } while (0)
+    FS_FLIP("first byte of s", s, 0);
+    FS_FLIP("last byte of s", s, op->block_bytes - 1);
+    FS_FLIP("first byte of tag_ct", tag_ct, 0);
+    FS_FLIP("last byte of tag_ct", tag_ct, sizeof(tag_ct) - 1);
+#undef FS_FLIP
+
+    free(s);
+    free(M);
+}
+
+/* ================================================================
  * RS.SIGN: sign / verify.
  * ================================================================ */
 
@@ -2965,7 +3239,7 @@ test_rs_sign_membership(void)
 {
     voleith_rs_config_t cfg;
     voleith_params_t params = voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     uint8_t sks[4 * 16];
     uint8_t root[16];
     uint8_t sib_storage[4 * 2 * 16];
@@ -2991,17 +3265,18 @@ test_rs_sign_membership(void)
     pub.membership_root = root;
 
     check("sign: membership-only sign ok",
-          voleith_rs_sign(&sig, &cfg, &params, sks, NULL, &path, &pub, m,
-                          m_len) == 0);
+          voleith_rs_sign(&sig, &cfg, &params, sks, NULL, &path, &pub, m, m_len,
+                          NULL, NULL) == 0);
     check("sign: membership-only verify accepts",
-          voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == 0);
+          voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL) == 0);
 
     {
         uint8_t bad_m[sizeof(m)];
         memcpy(bad_m, m, m_len);
         bad_m[0] ^= 0x01;
         check("sign: tampered m rejected",
-              voleith_rs_verify(&sig, &cfg, &params, &pub, bad_m, m_len) == -1);
+              voleith_rs_verify(&sig, &cfg, &params, &pub, bad_m, m_len,
+                                NULL) == -1);
     }
     voleith_rs_sig_free(&sig);
 
@@ -3009,7 +3284,86 @@ test_rs_sign_membership(void)
      * (X-10: prove_v2 runs circuit_eval first). */
     check("sign: wrong sk rejected at sign",
           voleith_rs_sign(&sig, &cfg, &params, sks + 16, NULL, &path, &pub, m,
-                          m_len) == -1);
+                          m_len, NULL, NULL) == -1);
+    voleith_rs_sig_free(&sig);
+}
+
+/*
+ * End-to-end sign / verify with the 16-byte AES-CMAC nullifier, run on a v2
+ * set (norm PRF circuit) and a v3 set (degree-7 PRF circuit).  T is computed
+ * here with the norm witness builder for both; the degree-7 circuit must
+ * accept the same value.
+ */
+static void
+test_rs_sign_nullifier(const voleith_params_t *params, const char *set)
+{
+    voleith_rs_config_t cfg;
+    const voleith_node_hash_vt *vt = (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+                                         ? &voleith_node_hash_aes_dm_d7
+                                         : &voleith_node_hash_aes_dm_norm;
+    uint8_t sks[4 * 16];
+    uint8_t root[16];
+    uint8_t sib_storage[4 * 2 * 16];
+    voleith_rs_path_t paths[4];
+    voleith_rs_path_t path;
+    voleith_rs_public_t pub;
+    voleith_rs_sig_t sig = {NULL, 0};
+    uint8_t scope[12], scope2[12];
+    uint8_t cmac_tmp[16 + 2 * 160];
+    uint8_t t_tag[16];
+    const uint8_t m[] = "rs nullifier roundtrip";
+    size_t m_len = sizeof(m) - 1;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.membership.tree_hash = vt;
+    cfg.membership.sk_bytes = 16;
+    cfg.membership.depth_m = 2;
+    cfg.scope_bytes = 12;
+    for (size_t i = 0; i < sizeof(sks); i++)
+        sks[i] = (uint8_t)(0x40 + i);
+    for (size_t i = 0; i < 12; i++) {
+        scope[i] = (uint8_t)(0x90 + i);
+        scope2[i] = (uint8_t)(0xA0 + i);
+    }
+
+    MUST_OK_FP(
+        voleith_rs_ring_build(&cfg, sks, NULL, 4, root, paths, sib_storage));
+    voleith_aes_cmac_norm_gf8_build_witness(sks, 16, scope, 12, cmac_tmp,
+                                            t_tag);
+
+    memset(&path, 0, sizeof(path));
+    path.membership = paths[0].membership;
+    path.scope = scope;
+    memset(&pub, 0, sizeof(pub));
+    pub.membership_root = root;
+    pub.scope = scope;
+    pub.nullifier = t_tag;
+
+    check_set(set, "sign-nullifier: sign ok",
+              voleith_rs_sign(&sig, &cfg, params, sks, NULL, &path, &pub, m,
+                              m_len, NULL, NULL) == 0);
+    check_set(set, "sign-nullifier: verify accepts",
+              voleith_rs_verify(&sig, &cfg, params, &pub, m, m_len, NULL) == 0);
+
+    /* A tampered T or a different scope desynchronises the verifier. */
+    t_tag[0] ^= 0x01;
+    check_set(set, "sign-nullifier: tampered T rejected",
+              voleith_rs_verify(&sig, &cfg, params, &pub, m, m_len, NULL) ==
+                  -1);
+    t_tag[0] ^= 0x01;
+    pub.scope = scope2;
+    check_set(set, "sign-nullifier: wrong scope rejected",
+              voleith_rs_verify(&sig, &cfg, params, &pub, m, m_len, NULL) ==
+                  -1);
+    pub.scope = scope;
+    voleith_rs_sig_free(&sig);
+
+    /* A T that is not CMAC(sk, scope) fails at sign. */
+    t_tag[0] ^= 0x01;
+    check_set(set, "sign-nullifier: wrong T rejected at sign",
+              voleith_rs_sign(&sig, &cfg, params, sks, NULL, &path, &pub, m,
+                              m_len, NULL, NULL) == -1);
+    t_tag[0] ^= 0x01;
     voleith_rs_sig_free(&sig);
 }
 
@@ -3020,11 +3374,13 @@ test_rs_sign_membership(void)
  * rs_fill_instance (inst_t_bytes == 32).
  */
 static void
-test_rs_sign_wide_nullifier(void)
+test_rs_sign_wide_nullifier(const voleith_params_t *params, const char *set)
 {
     voleith_rs_config_t cfg;
-    voleith_params_t params = voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl512_fixed;
+    const voleith_node_hash_vt *vt =
+        (params->vole_kind == VOLEITH_VOLE_V3_CRT)
+            ? &voleith_node_hash_grostl512_fixed_d7
+            : &voleith_node_hash_grostl512_fixed_norm;
     const size_t sk_bytes = 32;
     const size_t scope_bytes = 12;
     uint8_t sks[2 * 32];
@@ -3059,10 +3415,11 @@ test_rs_sign_wide_nullifier(void)
     /* Signer (index 0) nullifier T = KDF-CTR-CMAC(sk, scope), 32 bytes. */
     fi_bytes =
         build_nullifier_fixed_input(scope, scope_bytes, 256u, fixed_input);
-    kdf_buf = kdf_ctr_cmac_gf8_witness_bytes(sk_bytes, 32, fi_bytes);
+    kdf_buf =
+        voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(sk_bytes, 32, fi_bytes);
     kdf_tmp = calloc(kdf_buf, 1);
-    MUST_OK_FP(kdf_ctr_cmac_gf8_build_witness(sks, sk_bytes, fixed_input,
-                                              fi_bytes, 32, kdf_tmp, t_tag));
+    MUST_OK_FP(voleith_kdf_ctr_cmac_norm_gf8_build_witness(
+        sks, sk_bytes, fixed_input, fi_bytes, 32, kdf_tmp, t_tag));
     free(kdf_tmp);
 
     memset(&path, 0, sizeof(path));
@@ -3073,16 +3430,17 @@ test_rs_sign_wide_nullifier(void)
     pub.scope = scope;
     pub.nullifier = t_tag;
 
-    check("sign-wide: wide-nullifier sign ok",
-          voleith_rs_sign(&sig, &cfg, &params, sks, NULL, &path, &pub, m,
-                          m_len) == 0);
-    check("sign-wide: wide-nullifier verify accepts",
-          voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == 0);
+    check_set(set, "sign-wide: wide-nullifier sign ok",
+              voleith_rs_sign(&sig, &cfg, params, sks, NULL, &path, &pub, m,
+                              m_len, NULL, NULL) == 0);
+    check_set(set, "sign-wide: wide-nullifier verify accepts",
+              voleith_rs_verify(&sig, &cfg, params, &pub, m, m_len, NULL) == 0);
 
     /* Tampering the published 32-byte T desynchronises the verifier. */
     t_tag[31] ^= 0x01;
-    check("sign-wide: tampered T rejected",
-          voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == -1);
+    check_set(set, "sign-wide: tampered T rejected",
+              voleith_rs_verify(&sig, &cfg, params, &pub, m, m_len, NULL) ==
+                  -1);
     t_tag[31] ^= 0x01;
     voleith_rs_sig_free(&sig);
 }
@@ -3090,7 +3448,7 @@ test_rs_sign_wide_nullifier(void)
 static void
 test_rs_sign_composite(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     voleith_params_t params = voleith_params_em_128f;
     static const voleith_rs_attr_field_t fields[] = {
         {4, VOLEITH_RS_ATTR_PRED_RANGE},
@@ -3101,7 +3459,7 @@ test_rs_sign_composite(void)
     uint8_t root[16], sib_storage[4 * 2 * 16];
     voleith_rs_path_t paths[4], path;
     uint8_t id[16], rand[16], idrand[32], C[16];
-    uint8_t scope[12], t_tag[16], cmac_tmp[16 + 2 * 200];
+    uint8_t scope[12], t_tag[16], cmac_tmp[16 + 2 * 160];
     uint8_t bounds[8] = {10, 0, 0, 0, 50, 0, 0, 0};
     uint8_t leaf0[16];
     uint8_t rvals[4][16], rnexts[4][16], ridxs[4][8], rev_root[16], rev_sib[32];
@@ -3143,8 +3501,9 @@ test_rs_sign_composite(void)
     MUST_OK_FP(
         voleith_rs_ring_build(&cfg, sks, attrs, 4, root, paths, sib_storage));
     MUST_OK_FP(vt->leaf_hash(idrand, 32, C));
-    aes_cmac_gf8_build_witness(sks, 16, scope, 12, cmac_tmp, t_tag);
-    MUST_OK_FP(rs_leaf_gf8_hash(vt, sks, 16, attrs, 4, leaf0));
+    voleith_aes_cmac_norm_gf8_build_witness(sks, 16, scope, 12, cmac_tmp,
+                                            t_tag);
+    MUST_OK_FP(voleith_rs_leaf_gf8_hash(vt, sks, 16, attrs, 4, leaf0));
     build_imt4(vt, rvals, rnexts, ridxs, rev_root, leaf0, &rev_adj, rev_sib);
     build_imt4(vt, svals, snexts, sidxs, spent_root, t_tag, &spent_adj,
                spent_sib);
@@ -3176,9 +3535,9 @@ test_rs_sign_composite(void)
 
     check("sign: composite sign ok",
           voleith_rs_sign(&sig, &cfg, &params, sks, attrs, &path, &pub, m,
-                          m_len) == 0);
+                          m_len, NULL, NULL) == 0);
     check("sign: composite verify accepts",
-          voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == 0);
+          voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL) == 0);
 
     /* One tamper per public section: each flips the fs_seed / instance, so
      * verify rejects.  Restores the field after each. */
@@ -3204,8 +3563,8 @@ test_rs_sign_composite(void)
             *sect[i].field = bad;
             snprintf(name, sizeof(name), "sign: tampered %s rejected",
                      sect[i].name);
-            check(name,
-                  voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == -1);
+            check(name, voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len,
+                                          NULL) == -1);
             *sect[i].field = sect[i].orig;
         }
     }
@@ -3216,7 +3575,8 @@ test_rs_sign_composite(void)
         memcpy(bad_m, m, m_len);
         bad_m[0] ^= 0x01;
         check("sign: composite tampered m rejected",
-              voleith_rs_verify(&sig, &cfg, &params, &pub, bad_m, m_len) == -1);
+              voleith_rs_verify(&sig, &cfg, &params, &pub, bad_m, m_len,
+                                NULL) == -1);
     }
 
     /* Cross-config: a different ring depth rebuilds a different circuit /
@@ -3225,7 +3585,8 @@ test_rs_sign_composite(void)
         voleith_rs_config_t cfg2 = cfg;
         cfg2.membership.depth_m = 3;
         check("sign: cross-config verify rejects",
-              voleith_rs_verify(&sig, &cfg2, &params, &pub, m, m_len) == -1);
+              voleith_rs_verify(&sig, &cfg2, &params, &pub, m, m_len, NULL) ==
+                  -1);
     }
 
     voleith_rs_sig_free(&sig);
@@ -3239,7 +3600,7 @@ test_rs_ser(void)
 {
     voleith_rs_config_t cfg;
     voleith_params_t params = voleith_params_em_128f;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     uint8_t sks[4 * 16];
     uint8_t root[16];
     uint8_t sib_storage[4 * 2 * 16];
@@ -3266,11 +3627,12 @@ test_rs_ser(void)
     path.membership = paths[0].membership;
     memset(&pub, 0, sizeof(pub));
     pub.membership_root = root;
-    MUST_OK_FP(
-        voleith_rs_sign(&sig, &cfg, &params, sks, NULL, &path, &pub, m, m_len));
+    MUST_OK_FP(voleith_rs_sign(&sig, &cfg, &params, sks, NULL, &path, &pub, m,
+                               m_len, NULL, NULL));
 
     packed_len = voleith_rs_sig_packed_len(&sig);
-    check("ser: packed_len == 41 + proof", packed_len == 41u + sig.len);
+    check("ser: packed_len == 37 + 5 + proof",
+          packed_len == 37u + 5u + sig.len);
     buf = calloc(packed_len, 1);
     check("ser: pack ok", voleith_rs_sig_pack(buf, packed_len, &written, &sig,
                                               &cfg, &params) == 0 &&
@@ -3280,7 +3642,7 @@ test_rs_ser(void)
           voleith_rs_sig_unpack(&sig2, buf, packed_len, &cfg, &params) == 0 &&
               sig2.len == sig.len && memcmp(sig2.data, sig.data, sig.len) == 0);
     check("ser: unpacked sig verifies",
-          voleith_rs_verify(&sig2, &cfg, &params, &pub, m, m_len) == 0);
+          voleith_rs_verify(&sig2, &cfg, &params, &pub, m, m_len, NULL) == 0);
     voleith_rs_sig_free(&sig2);
 
     /* Tamper each header section -> unpack rejects. */
@@ -3288,8 +3650,8 @@ test_rs_ser(void)
         const char *name;
         size_t off;
     } tamp[] = {
-        {"magic", 0},      {"version", 4}, {"cfg_fp", 5},
-        {"params_fp", 21}, {"length", 37},
+        {"magic", 0},      {"version", 4},      {"cfg_fp", 5},
+        {"params_fp", 21}, {"section tag", 37}, {"length", 41},
     };
     for (size_t i = 0; i < sizeof(tamp) / sizeof(tamp[0]); i++) {
         char name[80];
@@ -3299,15 +3661,33 @@ test_rs_ser(void)
                                           &params) == -1);
         buf[tamp[i].off] ^= 0x01;
     }
+    /* The 1.x format versions (1: proof only, 2: sections) are rejected. */
+    if (packed_len > 4) {
+        uint8_t ver = buf[4];
+
+        check("ser: version byte is VOLEITH_RS_SIG_FORMAT_VERSION (3)",
+              ver == (uint8_t)VOLEITH_RS_SIG_FORMAT_VERSION && ver == 3u);
+        buf[4] = 1u;
+        check("ser: 1.x version 1 rejected",
+              voleith_rs_sig_unpack(&sig2, buf, packed_len, &cfg, &params) ==
+                  -1);
+        buf[4] = 2u;
+        check("ser: 1.x version 2 rejected",
+              voleith_rs_sig_unpack(&sig2, buf, packed_len, &cfg, &params) ==
+                  -1);
+        buf[4] = ver;
+    }
+
     /* Tamper proof body: unpacks (header intact) but fails verify. */
     if (sig.len > 0) {
-        buf[41] ^= 0x01;
+        buf[42] ^= 0x01;
         check(
             "ser: tamper proof body unpacks then fails verify",
             voleith_rs_sig_unpack(&sig2, buf, packed_len, &cfg, &params) == 0 &&
-                voleith_rs_verify(&sig2, &cfg, &params, &pub, m, m_len) == -1);
+                voleith_rs_verify(&sig2, &cfg, &params, &pub, m, m_len, NULL) ==
+                    -1);
         voleith_rs_sig_free(&sig2);
-        buf[41] ^= 0x01;
+        buf[42] ^= 0x01;
     }
     /* Short buffer. */
     check("ser: short buffer rejected",
@@ -3333,7 +3713,7 @@ test_rs_link(void)
 {
     uint8_t sk[16], sk2[16];
     uint8_t scope_a[12], scope_b[12];
-    uint8_t cmac_tmp[16 + 2 * 200];
+    uint8_t cmac_tmp[16 + 2 * 160];
     uint8_t t_a1[16], t_a2[16], t_b[16], t_other[16];
     voleith_rs_config_t cfg;
     voleith_rs_public_t pub;
@@ -3348,18 +3728,21 @@ test_rs_link(void)
     }
 
     /* Same signer + same scope -> equal T (computed independently twice). */
-    aes_cmac_gf8_build_witness(sk, 16, scope_a, 12, cmac_tmp, t_a1);
-    aes_cmac_gf8_build_witness(sk, 16, scope_a, 12, cmac_tmp, t_a2);
+    voleith_aes_cmac_norm_gf8_build_witness(sk, 16, scope_a, 12, cmac_tmp,
+                                            t_a1);
+    voleith_aes_cmac_norm_gf8_build_witness(sk, 16, scope_a, 12, cmac_tmp,
+                                            t_a2);
     check("link: same signer+scope yields equal T",
           voleith_rs_nullifier_equal(t_a1, t_a2, 16) == 1);
 
     /* Same signer, different scope -> unequal T (unlinkable across scopes). */
-    aes_cmac_gf8_build_witness(sk, 16, scope_b, 12, cmac_tmp, t_b);
+    voleith_aes_cmac_norm_gf8_build_witness(sk, 16, scope_b, 12, cmac_tmp, t_b);
     check("link: same signer, different scope yields unequal T",
           voleith_rs_nullifier_equal(t_a1, t_b, 16) == 0);
 
     /* Different signer, same scope -> unequal T. */
-    aes_cmac_gf8_build_witness(sk2, 16, scope_a, 12, cmac_tmp, t_other);
+    voleith_aes_cmac_norm_gf8_build_witness(sk2, 16, scope_a, 12, cmac_tmp,
+                                            t_other);
     check("link: different signer, same scope yields unequal T",
           voleith_rs_nullifier_equal(t_a1, t_other, 16) == 0);
 
@@ -3371,7 +3754,7 @@ test_rs_link(void)
 
     /* Extractor: returns T when the nullifier module is on, NULL when off. */
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    cfg.membership.tree_hash = &voleith_node_hash_aes_dm_norm;
     cfg.membership.sk_bytes = 16;
     cfg.membership.depth_m = 2;
     memset(&pub, 0, sizeof(pub));
@@ -3394,7 +3777,7 @@ test_rs_link(void)
 static void
 test_rs_claim(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     voleith_rs_config_t cfg;
     uint8_t id_a[16], rand_a[16], id_b[16], rand_b[16];
     uint8_t C_a[16], C_b[16];
@@ -3479,7 +3862,7 @@ test_rs_claim(void)
 static void
 test_rs_v3_sign(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     voleith_params_t params = voleith_params_em_128f;
     static const voleith_rs_attr_field_t fields[] = {
         {4, VOLEITH_RS_ATTR_PRED_RANGE}, /* "age", proven in [low, high] */
@@ -3520,15 +3903,16 @@ test_rs_v3_sign(void)
 
     check("v3 sign: in-range age signs + verifies",
           voleith_rs_sign(&sig, &cfg, &params, sks, attrs, &path, &pub, m,
-                          m_len) == 0 &&
-              voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len) == 0);
+                          m_len, NULL, NULL) == 0 &&
+              voleith_rs_verify(&sig, &cfg, &params, &pub, m, m_len, NULL) ==
+                  0);
     voleith_rs_sig_free(&sig);
 
     /* Predicate violated (age 42 not in [50,120]): fails at sign. */
     pub.bounds = bounds_bad;
     check("v3 sign: out-of-range age fails at sign",
           voleith_rs_sign(&sig, &cfg, &params, sks, attrs, &path, &pub, m,
-                          m_len) == -1);
+                          m_len, NULL, NULL) == -1);
     voleith_rs_sig_free(&sig);
     pub.bounds = bounds_ok;
 
@@ -3537,7 +3921,7 @@ test_rs_v3_sign(void)
      * even though attrs_swap satisfies the range. */
     check("v3 sign: swapped attribute (leaf mismatch) fails at sign",
           voleith_rs_sign(&sig, &cfg, &params, sks, attrs_swap, &path, &pub, m,
-                          m_len) == -1);
+                          m_len, NULL, NULL) == -1);
     voleith_rs_sig_free(&sig);
 
     /* N10-2: bounds_len must match the schema-derived total (RANGE -> 2*width
@@ -3546,7 +3930,7 @@ test_rs_v3_sign(void)
     pub.bounds_len = sizeof(bounds_ok) - 1; /* one short */
     check("v3 sign: mismatched bounds_len rejected",
           voleith_rs_sign(&sig, &cfg, &params, sks, attrs, &path, &pub, m,
-                          m_len) == -1);
+                          m_len, NULL, NULL) == -1);
     voleith_rs_sig_free(&sig);
     pub.bounds_len = sizeof(bounds_ok);
 }
@@ -3557,7 +3941,7 @@ test_rs_v3_sign(void)
 static void
 test_rs_anonymity_smoke(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     voleith_params_t params = voleith_params_em_128f;
     voleith_rs_config_t cfg;
     uint8_t sks[4 * 16];
@@ -3581,13 +3965,14 @@ test_rs_anonymity_smoke(void)
     pub.membership_root = root;
 
     MUST_OK_FP(voleith_rs_sign(&sig0, &cfg, &params, sks, NULL, &paths[0], &pub,
-                               m, m_len));
+                               m, m_len, NULL, NULL));
     MUST_OK_FP(voleith_rs_sign(&sig1, &cfg, &params, sks + 16, NULL, &paths[1],
-                               &pub, m, m_len));
+                               &pub, m, m_len, NULL, NULL));
 
     check("anon: both signers verify",
-          voleith_rs_verify(&sig0, &cfg, &params, &pub, m, m_len) == 0 &&
-              voleith_rs_verify(&sig1, &cfg, &params, &pub, m, m_len) == 0);
+          voleith_rs_verify(&sig0, &cfg, &params, &pub, m, m_len, NULL) == 0 &&
+              voleith_rs_verify(&sig1, &cfg, &params, &pub, m, m_len, NULL) ==
+                  0);
     check("anon: proof length independent of signer index",
           sig0.len == sig1.len);
     check("anon: bytestreams differ",
@@ -3602,7 +3987,7 @@ test_rs_anonymity_smoke(void)
 static void
 test_rs_determinism(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     static const voleith_rs_attr_field_t fields[] = {
         {4, VOLEITH_RS_ATTR_PRED_RANGE},
     };
@@ -3631,8 +4016,10 @@ test_rs_determinism(void)
     memset(&L2, 0, sizeof(L2));
     c1 = voleith_gf8_circuit_new();
     c2 = voleith_gf8_circuit_new();
-    MUST_OK_FP(voleith_rs_build_circuit(c1, &cfg, &L1));
-    MUST_OK_FP(voleith_rs_build_circuit(c2, &cfg, &L2));
+    MUST_OK_FP(
+        voleith_rs_build_circuit(c1, &cfg, &voleith_params_em_128f, &L1));
+    MUST_OK_FP(
+        voleith_rs_build_circuit(c2, &cfg, &voleith_params_em_128f, &L2));
     check("determinism: layout byte-identical across builds",
           memcmp(&L1, &L2, sizeof(L1)) == 0);
 
@@ -3669,7 +4056,7 @@ v6_build_ring4(const voleith_node_hash_vt *vt, const uint8_t *leaf0,
 static void
 test_rs_v6_circuit(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed_norm;
     const size_t W = 32, DE = 3, DM = 2, SB = 32;
     uint8_t master[32];
     for (size_t i = 0; i < 32; i++)
@@ -3703,7 +4090,8 @@ test_rs_v6_circuit(void)
 
         c = voleith_gf8_circuit_new();
         check("v6-only: build_circuit ok",
-              voleith_rs_build_circuit(c, &cfg, &L) == 0);
+              voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L) ==
+                  0);
         check("v6-only: layout has epoch section",
               L.depth_e == DE && L.epoch_sk_bytes == SB &&
                   L.inst_epoch_dirs_bytes == DE);
@@ -3788,12 +4176,14 @@ test_rs_v6_circuit(void)
         /* leaf0 = OWF(epoch_root || attrs || salt) */
         memcpy(tail, attrs, 4);
         memcpy(tail + 4, salt, 8);
-        MUST_OK_FP(rs_leaf_gf8_hash(vt, epoch_root, W, tail, 12, leaf0));
+        MUST_OK_FP(
+            voleith_rs_leaf_gf8_hash(vt, epoch_root, W, tail, 12, leaf0));
         v6_build_ring4(vt, leaf0, mroot, msibs);
 
         c = voleith_gf8_circuit_new();
         check("v6+v3: build_circuit ok",
-              voleith_rs_build_circuit(c, &cfg, &L) == 0);
+              voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L) ==
+                  0);
 
         memset(&path, 0, sizeof(path));
         path.membership.leaf_index = 0;
@@ -3860,16 +4250,18 @@ test_rs_v6_circuit(void)
         MUST_OK_FP(voleith_rs_epoch_path(&st, t, epoch_sibs));
 
         /* T = AES-CMAC(sk_t, scope) (16-byte, grostl-256-fixed cr128). */
-        cmac_buf = aes_cmac_gf8_witness_bytes(SB, 12);
+        cmac_buf = voleith_aes_cmac_norm_gf8_witness_bytes(SB, 12);
         cmac_tmp = calloc(cmac_buf, 1);
-        aes_cmac_gf8_build_witness(sk_t, SB, scope, 12, cmac_tmp, t_tag);
+        voleith_aes_cmac_norm_gf8_build_witness(sk_t, SB, scope, 12, cmac_tmp,
+                                                t_tag);
         free(cmac_tmp);
 
         v6_build_ring4(vt, epoch_root, mroot, msibs);
 
         c = voleith_gf8_circuit_new();
         check("v6+v2: build_circuit ok",
-              voleith_rs_build_circuit(c, &cfg, &L) == 0);
+              voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L) ==
+                  0);
 
         memset(&path, 0, sizeof(path));
         path.membership.leaf_index = 0;
@@ -3908,7 +4300,7 @@ test_rs_v6_circuit(void)
 static void
 test_rs_v6_sign(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed_norm;
     const size_t DE = 3, DM = 2, SB = 32;
     const voleith_params_t *params = &voleith_params_em_128f;
     const char *msg = "v6 sign";
@@ -3950,16 +4342,55 @@ test_rs_v6_sign(void)
                  (unsigned long long)e);
         check(name,
               voleith_rs_epoch_sign(&sig, &st, &cfg, params, NULL, &path, &pub,
-                                    (const uint8_t *)msg, mlen) == 0 &&
+                                    (const uint8_t *)msg, mlen, NULL,
+                                    NULL) == 0 &&
                   voleith_rs_verify(&sig, &cfg, params, &pub,
-                                    (const uint8_t *)msg, mlen) == 0);
+                                    (const uint8_t *)msg, mlen, NULL) == 0);
+
+        /* The wrapper forwards opts and seed: a seed changes the signature
+         * and is reproducible; the worker count does not change the bytes. */
+        if (i == 0 && sig.data != NULL) {
+            uint8_t seed[32];
+            voleith_threading_opts_t two = {2, NULL};
+            voleith_rs_sig_t s1 = {NULL, 0}, s1b = {NULL, 0}, s1t = {NULL, 0};
+            int ok;
+
+            for (size_t j = 0; j < sizeof(seed); j++)
+                seed[j] = (uint8_t)(0x6du ^ (j * 13u));
+            ok = voleith_rs_epoch_sign(&s1, &st, &cfg, params, NULL, &path,
+                                       &pub, (const uint8_t *)msg, mlen, NULL,
+                                       seed) == 0 &&
+                 voleith_rs_epoch_sign(&s1b, &st, &cfg, params, NULL, &path,
+                                       &pub, (const uint8_t *)msg, mlen, NULL,
+                                       seed) == 0 &&
+                 voleith_rs_epoch_sign(&s1t, &st, &cfg, params, NULL, &path,
+                                       &pub, (const uint8_t *)msg, mlen, &two,
+                                       seed) == 0;
+            check("v6 sign: with a seed", ok);
+            check("v6 sign: seeded signature verifies",
+                  ok &&
+                      voleith_rs_verify(&s1, &cfg, params, &pub,
+                                        (const uint8_t *)msg, mlen, &two) == 0);
+            check("v6 sign: seed changes the signature",
+                  ok && s1.len == sig.len &&
+                      memcmp(s1.data, sig.data, sig.len) != 0);
+            check("v6 sign: same seed, same signature",
+                  ok && s1.len == s1b.len &&
+                      memcmp(s1.data, s1b.data, s1.len) == 0);
+            check("v6 sign: worker count does not change the signature",
+                  ok && s1.len == s1t.len &&
+                      memcmp(s1.data, s1t.data, s1.len) == 0);
+            voleith_rs_sig_free(&s1);
+            voleith_rs_sig_free(&s1b);
+            voleith_rs_sig_free(&s1t);
+        }
 
         pub_bad = pub;
         pub_bad.epoch = e ^ 1u;
         snprintf(name, sizeof(name), "v6 sign: epoch %llu wrong-t reject",
                  (unsigned long long)e);
         check(name, voleith_rs_verify(&sig, &cfg, params, &pub_bad,
-                                      (const uint8_t *)msg, mlen) != 0);
+                                      (const uint8_t *)msg, mlen, NULL) != 0);
 
         voleith_rs_sig_free(&sig);
     }
@@ -3971,7 +4402,7 @@ test_rs_v6_sign(void)
 static void
 test_rs_v6_nullifier_epoch(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_grostl256_fixed_norm;
     const size_t DE = 3, DM = 2, SB = 32;
     const voleith_params_t *params = &voleith_params_em_128f;
     uint8_t master[32], epoch_root[32], mroot[32], msibs[2 * 32];
@@ -3996,13 +4427,13 @@ test_rs_v6_nullifier_epoch(void)
 
     MUST_OK_FP(voleith_rs_epoch_keygen(&cfg, master, NULL, &st, epoch_root));
 
-    cbuf = aes_cmac_gf8_witness_bytes(SB, 12);
+    cbuf = voleith_aes_cmac_norm_gf8_witness_bytes(SB, 12);
     cmac_tmp = calloc(cbuf, 1);
     MUST_OK_FP(voleith_rs_epoch_derive_sk(&st, 0, sk0));
     MUST_OK_FP(voleith_rs_epoch_derive_sk(&st, 1, sk1));
-    aes_cmac_gf8_build_witness(sk0, SB, scope, 12, cmac_tmp, T0);
-    aes_cmac_gf8_build_witness(sk0, SB, scope, 12, cmac_tmp, T0b);
-    aes_cmac_gf8_build_witness(sk1, SB, scope, 12, cmac_tmp, T1);
+    voleith_aes_cmac_norm_gf8_build_witness(sk0, SB, scope, 12, cmac_tmp, T0);
+    voleith_aes_cmac_norm_gf8_build_witness(sk0, SB, scope, 12, cmac_tmp, T0b);
+    voleith_aes_cmac_norm_gf8_build_witness(sk1, SB, scope, 12, cmac_tmp, T1);
     check("v6+v2: same epoch, same scope -> equal T", memcmp(T0, T0b, 16) == 0);
     check("v6+v2: adjacent epochs -> unequal T", memcmp(T0, T1, 16) != 0);
 
@@ -4014,7 +4445,8 @@ test_rs_v6_nullifier_epoch(void)
         voleith_rs_sig_t sig;
 
         MUST_OK_FP(voleith_rs_epoch_derive_sk(&st, 2, sk2));
-        aes_cmac_gf8_build_witness(sk2, SB, scope, 12, cmac_tmp, T2);
+        voleith_aes_cmac_norm_gf8_build_witness(sk2, SB, scope, 12, cmac_tmp,
+                                                T2);
         v6_build_ring4(vt, epoch_root, mroot, msibs);
 
         memset(&path, 0, sizeof(path));
@@ -4030,8 +4462,9 @@ test_rs_v6_nullifier_epoch(void)
 
         check("v6+v2: sign+verify roundtrip",
               voleith_rs_epoch_sign(&sig, &st, &cfg, params, NULL, &path, &pub,
-                                    NULL, 0) == 0 &&
-                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0) == 0);
+                                    NULL, 0, NULL, NULL) == 0 &&
+                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0, NULL) ==
+                      0);
         voleith_rs_sig_free(&sig);
     }
 
@@ -4048,13 +4481,19 @@ test_rs_v6_fs_seed(void)
     voleith_rs_public_t pub;
     uint8_t mroot[32];
     uint8_t fs1[VOLEITH_RS_FS_SEED_BYTES], fs2[VOLEITH_RS_FS_SEED_BYTES];
+    /* Re-pinned in 2.0.0 when the fixture moved from the frozen
+     * grostl-256-fixed vt to its norm twin; the absorb layout is unchanged. */
     static const uint8_t kat[VOLEITH_RS_FS_SEED_BYTES] = {
-        0x2c, 0xc3, 0x2e, 0x9d, 0x83, 0xd7, 0xbe, 0xa8,
-        0x0e, 0x02, 0x87, 0x57, 0x94, 0x5c, 0x38, 0x15};
+        0xa7, 0x73, 0xc9, 0x67, 0x77, 0x2c, 0xb9, 0x06, 0xd9, 0xf9, 0x01,
+        0x84, 0x50, 0x26, 0x76, 0x31, 0xb3, 0xcf, 0xdd, 0xfa, 0x86, 0xc7,
+        0xf2, 0x24, 0xa4, 0xc4, 0xf4, 0xa9, 0x36, 0xfb, 0xa6, 0x2e, 0xe9,
+        0xc7, 0x6b, 0x7e, 0xeb, 0x95, 0xec, 0x21, 0xdc, 0x7d, 0xb3, 0xc1,
+        0xce, 0x4b, 0xaf, 0x36, 0x12, 0xd2, 0xae, 0x0f, 0x8c, 0xdc, 0x53,
+        0xb8, 0x23, 0x1b, 0x30, 0x6c, 0xf0, 0xbe, 0xee, 0x77};
     const char *msg = "epoch fs";
 
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed;
+    cfg.membership.tree_hash = &voleith_node_hash_grostl256_fixed_norm;
     cfg.membership.depth_m = 3;
     cfg.membership.sk_bytes = 0;
     cfg.depth_e = 4;
@@ -4094,7 +4533,7 @@ test_rs_v6_layout_off(void)
     voleith_rs_layout_t L;
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
 
-    MUST_OK_FP(voleith_rs_build_circuit(c, &cfg, &L));
+    MUST_OK_FP(voleith_rs_build_circuit(c, &cfg, &voleith_params_em_128f, &L));
     check("v6-off: no epoch section in layout",
           L.depth_e == 0 && L.epoch_sk_off == 0 && L.epoch_sk_bytes == 0 &&
               L.salt_bytes == 0 && L.epoch_siblings_bytes == 0 &&
@@ -4110,7 +4549,7 @@ v6_aesdm_cfg(void)
 {
     voleith_rs_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.membership.tree_hash = &voleith_node_hash_aes_dm;
+    cfg.membership.tree_hash = &voleith_node_hash_aes_dm_norm;
     cfg.membership.depth_m = 2;
     cfg.membership.sk_bytes = 0;
     cfg.depth_e = 3;
@@ -4140,7 +4579,7 @@ mem_contains(const uint8_t *hay, size_t hay_len, const uint8_t *needle,
 static void
 test_rs_v6_forward_security(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const voleith_params_t *params = &voleith_params_em_128f;
     const char *msg = "v6 fs";
     size_t mlen = strlen(msg);
@@ -4180,9 +4619,10 @@ test_rs_v6_forward_security(void)
     memset(&sig0, 0, sizeof(sig0));
     check("v6 fs: sign@0 + verify",
           voleith_rs_epoch_sign(&sig0, &st, &cfg, params, NULL, &base_path,
-                                &pub0, (const uint8_t *)msg, mlen) == 0 &&
+                                &pub0, (const uint8_t *)msg, mlen, NULL,
+                                NULL) == 0 &&
               voleith_rs_verify(&sig0, &cfg, params, &pub0,
-                                (const uint8_t *)msg, mlen) == 0);
+                                (const uint8_t *)msg, mlen, NULL) == 0);
 
     /* Reload a fresh copy, advance to 3, sign@3. */
     MUST_OK_FP(voleith_rs_epoch_state_load(&st1, &cfg, buf, need));
@@ -4190,18 +4630,20 @@ test_rs_v6_forward_security(void)
     memset(&sig3, 0, sizeof(sig3));
     check("v6 fs: reload + advance, sign@3 + verify",
           voleith_rs_epoch_sign(&sig3, &st1, &cfg, params, NULL, &base_path,
-                                &pub3, (const uint8_t *)msg, mlen) == 0 &&
+                                &pub3, (const uint8_t *)msg, mlen, NULL,
+                                NULL) == 0 &&
               voleith_rs_verify(&sig3, &cfg, params, &pub3,
-                                (const uint8_t *)msg, mlen) == 0);
+                                (const uint8_t *)msg, mlen, NULL) == 0);
     check("v6 fs: earlier sig@0 still verifies",
           voleith_rs_verify(&sig0, &cfg, params, &pub0, (const uint8_t *)msg,
-                            mlen) == 0);
+                            mlen, NULL) == 0);
 
     /* Advance-past-then-sign refusal: st1 is at t=3, epoch 2 is retired. */
     memset(&sigx, 0, sizeof(sigx));
     check("v6 fs: advance-past sign refused",
           voleith_rs_epoch_sign(&sigx, &st1, &cfg, params, NULL, &base_path,
-                                &pub2, (const uint8_t *)msg, mlen) == -1);
+                                &pub2, (const uint8_t *)msg, mlen, NULL,
+                                NULL) == -1);
 
     /* Thief: forge epoch 2 with a future seed (sk_4) and epoch-2 siblings.
      * The epoch subtree yields the wrong h at position 2, so the epoch root
@@ -4215,7 +4657,7 @@ test_rs_v6_forward_security(void)
     memset(&sigt, 0, sizeof(sigt));
     check("v6 fs: thief wrong-seed sign fails",
           voleith_rs_sign(&sigt, &cfg, params, NULL, NULL, &thief, &pub2,
-                          (const uint8_t *)msg, mlen) == -1);
+                          (const uint8_t *)msg, mlen, NULL, NULL) == -1);
 
     voleith_rs_sig_free(&sig0);
     voleith_rs_sig_free(&sig3);
@@ -4234,7 +4676,7 @@ test_rs_v6_forward_security(void)
 static void
 test_rs_v6_composition(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const voleith_params_t *params = &voleith_params_em_128f;
     uint8_t master[16];
     for (size_t i = 0; i < 16; i++)
@@ -4279,8 +4721,9 @@ test_rs_v6_composition(void)
 
         check("v6+v4: sign + verify",
               voleith_rs_epoch_sign(&sig, &st, &cfg, params, NULL, &path, &pub,
-                                    NULL, 0) == 0 &&
-                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0) == 0);
+                                    NULL, 0, NULL, NULL) == 0 &&
+                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0, NULL) ==
+                      0);
         check("v6+v4: claim roundtrip",
               voleith_rs_claim_produce(&cfg, id, rand, &claim) == 0 &&
                   voleith_rs_claim_verify(&cfg, C, id, rand) == 0);
@@ -4316,7 +4759,8 @@ test_rs_v6_composition(void)
             voleith_rs_epoch_keygen(&cfg, master, salt, &st, epoch_root));
         memcpy(tail, attrs, 4);
         memcpy(tail + 4, salt, 8);
-        MUST_OK_FP(rs_leaf_gf8_hash(vt, epoch_root, 16, tail, 12, leaf0));
+        MUST_OK_FP(
+            voleith_rs_leaf_gf8_hash(vt, epoch_root, 16, tail, 12, leaf0));
         v6_build_ring4(vt, leaf0, mroot, msibs);
 
         memset(&path, 0, sizeof(path));
@@ -4328,8 +4772,9 @@ test_rs_v6_composition(void)
         memset(&sig, 0, sizeof(sig));
         check("v6+v3+salt: honest sign + verify",
               voleith_rs_epoch_sign(&sig, &st, &cfg, params, attrs, &path, &pub,
-                                    NULL, 0) == 0 &&
-                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0) == 0);
+                                    NULL, 0, NULL, NULL) == 0 &&
+                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0, NULL) ==
+                      0);
 
         /* Wrong salt via the explicit entry: the OWF leaf changes, so the
          * membership root assert fails and sign returns -1. */
@@ -4345,7 +4790,7 @@ test_rs_v6_composition(void)
         memset(&sigbad, 0, sizeof(sigbad));
         check("v6+v3+salt: wrong salt fails at sign",
               voleith_rs_sign(&sigbad, &cfg, params, NULL, attrs, &badpath,
-                              &pub, NULL, 0) == -1);
+                              &pub, NULL, 0, NULL, NULL) == -1);
 
         voleith_rs_sig_free(&sig);
         voleith_rs_epoch_state_clear(&st);
@@ -4390,8 +4835,9 @@ test_rs_v6_composition(void)
         memset(&sig, 0, sizeof(sig));
         check("v6+rev: non-revoked sign + verify",
               voleith_rs_epoch_sign(&sig, &st, &cfg, params, NULL, &path, &pub,
-                                    NULL, 0) == 0 &&
-                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0) == 0);
+                                    NULL, 0, NULL, NULL) == 0 &&
+                  voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0, NULL) ==
+                      0);
 
         /* Revoked: epoch_root is a member of the revocation set, so the
          * non-membership lookup fails and no signing witness exists. */
@@ -4418,7 +4864,7 @@ test_rs_v6_composition(void)
               voleith_imt_vt_lookup_nonmember(vt, qimt, 4, 16, 8, epoch_root,
                                               &q_adj, q_sib) == -1);
         check("v6+rev: pre-revocation signature still verifies",
-              voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0) == 0);
+              voleith_rs_verify(&sig, &cfg, params, &pub, NULL, 0, NULL) == 0);
 
         voleith_rs_sig_free(&sig);
         voleith_rs_epoch_state_clear(&st);
@@ -4434,7 +4880,7 @@ test_rs_v6_composition(void)
 static void
 test_rs_v6_anonymity(void)
 {
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     const voleith_params_t *params = &voleith_params_em_128f;
     const size_t W = 16;
     const char *msg = "anon";
@@ -4479,15 +4925,17 @@ test_rs_v6_anonymity(void)
     memset(&sigA, 0, sizeof(sigA));
     memset(&sigB, 0, sizeof(sigB));
     MUST_OK_FP(voleith_rs_epoch_sign(&sigA, &stA, &cfg, params, NULL, &pathA,
-                                     &pub, (const uint8_t *)msg, mlen));
+                                     &pub, (const uint8_t *)msg, mlen, NULL,
+                                     NULL));
     MUST_OK_FP(voleith_rs_epoch_sign(&sigB, &stB, &cfg, params, NULL, &pathB,
-                                     &pub, (const uint8_t *)msg, mlen));
+                                     &pub, (const uint8_t *)msg, mlen, NULL,
+                                     NULL));
 
     check("v6 anon: both verify under identical pub",
           voleith_rs_verify(&sigA, &cfg, params, &pub, (const uint8_t *)msg,
-                            mlen) == 0 &&
+                            mlen, NULL) == 0 &&
               voleith_rs_verify(&sigB, &cfg, params, &pub, (const uint8_t *)msg,
-                                mlen) == 0);
+                                mlen, NULL) == 0);
     check("v6 anon: equal-length proofs", sigA.len == sigB.len);
     check("v6 anon: proofs differ",
           sigA.len == sigB.len && memcmp(sigA.data, sigB.data, sigA.len) != 0);
@@ -4525,7 +4973,7 @@ opener_seal_cfg(voleith_rs_config_t *cfg, uint8_t **M_out, size_t *Mlen_out)
         M[i] = (uint8_t)(0x9eu * (unsigned)i + 0x37u);
 
     memset(cfg, 0, sizeof(*cfg));
-    cfg->membership.tree_hash = &voleith_node_hash_aes_dm;
+    cfg->membership.tree_hash = &voleith_node_hash_aes_dm_d7;
     cfg->membership.sk_bytes = 16;
     cfg->membership.depth_m = 2;
     cfg->enable_opener = 1;
@@ -4664,10 +5112,11 @@ done:
 /* OP.SIGN: fs_seed opener section binds s || tag_ct (bit 6 on) and is skipped
  * with the section absent when the opener is off (bit-6-off byte-identical).
  *
- * BOOTSTRAP KAT (vector 1): RS_OPENER_FS_KAT_PINNED starts at 0 so the first
- * build prints the opener-on fs_seed; copy the 16 bytes into opener_fs_kat and
- * flip to 1 to arm.  Same pattern as test_fingerprint_kat_pin. */
-#define RS_OPENER_FS_KAT_PINNED 0
+ * KAT (vector 1): the opener-on fs_seed, all VOLEITH_RS_FS_SEED_BYTES bytes.
+ * To re-pin after a deliberate change, set RS_OPENER_FS_KAT_PINNED to 0, copy
+ * the printed bytes into opener_fs_kat and set it back to 1.  Same pattern as
+ * test_fingerprint_kat_pin. */
+#define RS_OPENER_FS_KAT_PINNED 1
 static void
 test_rs_opener_fs_seed(void)
 {
@@ -4716,8 +5165,12 @@ test_rs_opener_fs_seed(void)
      * s/tag_ct/message.  Captured before seed0 is reused below. */
     {
         static const uint8_t opener_fs_kat[VOLEITH_RS_FS_SEED_BYTES] = {
-            0x0e, 0x76, 0xed, 0x57, 0x48, 0x0a, 0xeb, 0xd6,
-            0x68, 0xa1, 0x53, 0x04, 0x01, 0x12, 0x92, 0x8c};
+            0xac, 0x51, 0xdc, 0x30, 0xbf, 0xc0, 0x16, 0x3f, 0x69, 0x79, 0x1d,
+            0xf3, 0x46, 0x1c, 0x16, 0x17, 0xd1, 0x83, 0x33, 0x29, 0xa4, 0x96,
+            0xf0, 0xcc, 0x03, 0xf7, 0x10, 0x0d, 0xdb, 0x85, 0xea, 0x40, 0xea,
+            0x80, 0xef, 0xef, 0xb1, 0xcc, 0x07, 0xaf, 0x0d, 0x79, 0xab, 0xb5,
+            0xff, 0x19, 0x82, 0xfb, 0x7f, 0x21, 0xec, 0xae, 0x32, 0x12, 0x5d,
+            0x33, 0x56, 0x65, 0xb2, 0x2a, 0xf6, 0x70, 0xe4, 0xf2};
         printf("  RS.OPENER fs_seed (opener-on):");
         for (i = 0; i < sizeof(seed0); i++)
             printf(" %02x", seed0[i]);
@@ -4773,7 +5226,7 @@ static void
 test_rs_ring_builder_stream(void)
 {
     voleith_rs_config_t cfg;
-    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm;
+    const voleith_node_hash_vt *vt = &voleith_node_hash_aes_dm_norm;
     uint8_t sks[4 * 16];
     uint8_t root_a[16], root_b[16];
     uint8_t sib_a[4 * 2 * 16], sib_b[4 * 2 * 16];
@@ -4870,49 +5323,47 @@ test_rs_ser_v2(void)
     pub.opener_s = s_buf;
     pub.opener_tag_ct = tag_buf;
 
-    /* Legacy pack (v1) for the byte-identity comparison. */
+    /* One-shot pack (a proof and nothing else) for the byte-identity
+     * comparison. */
     legacy_len = voleith_rs_sig_packed_len(&sig);
     legacy = calloc(legacy_len, 1);
     if (legacy == NULL) {
-        check("ser2: alloc legacy", 0);
+        check("ser2: alloc one-shot", 0);
         goto done;
     }
-    check("ser2: legacy pack ok",
+    check("ser2: one-shot pack ok",
           voleith_rs_sig_pack(legacy, legacy_len, &written, &sig, &cfg,
                               &params) == 0 &&
               written == legacy_len);
 
-    /* Builder in V1 with only a proof == legacy bytes. */
+    /* Builder with only a proof == one-shot bytes. */
     {
         uint8_t *b1;
         size_t b1_len;
 
-        MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg, &params,
-                                            VOLEITH_RS_SIG_FORMAT_V1));
+        MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg, &params));
         MUST_OK_FP(voleith_rs_sig_pack_proof(b, &sig));
         b1_len = voleith_rs_sig_pack_len(b);
-        check("ser2: builder v1 len == legacy", b1_len == legacy_len);
+        check("ser2: builder proof-only len == one-shot", b1_len == legacy_len);
         b1 = calloc(b1_len ? b1_len : 1, 1);
         MUST_OK_FP(voleith_rs_sig_pack_final(b, b1, b1_len, NULL));
         b = NULL;
-        check("ser2: builder v1 byte-identical to legacy",
-              memcmp(b1, legacy, legacy_len) == 0);
+        check("ser2: builder proof-only byte-identical to one-shot",
+              b1_len == legacy_len && memcmp(b1, legacy, legacy_len) == 0);
         free(b1);
     }
 
-    /* V1 must reject an opener section (openability opt-down guard). */
-    MUST_OK_FP(
-        voleith_rs_sig_pack_init(&b, &cfg, &params, VOLEITH_RS_SIG_FORMAT_V1));
-    MUST_OK_FP(voleith_rs_sig_pack_proof(b, &sig));
+    /* No PROOF section -> no length, final rejects. */
+    MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg, &params));
     MUST_OK_FP(voleith_rs_sig_pack_opener(b, &pub));
-    check("ser2: v1 + opener -> pack_len 0", voleith_rs_sig_pack_len(b) == 0);
-    check("ser2: v1 + opener -> final rejects",
+    check("ser2: opener without proof -> pack_len 0",
+          voleith_rs_sig_pack_len(b) == 0);
+    check("ser2: opener without proof -> final rejects",
           voleith_rs_sig_pack_final(b, legacy, legacy_len, NULL) == -1);
     b = NULL; /* final frees on failure */
 
-    /* AUTO with an opener section -> v2. */
-    MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg, &params,
-                                        VOLEITH_RS_SIG_FORMAT_AUTO));
+    /* Proof and opener sections. */
+    MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg, &params));
     MUST_OK_FP(voleith_rs_sig_pack_proof(b, &sig));
     MUST_OK_FP(voleith_rs_sig_pack_opener(b, &pub));
     v2_len = voleith_rs_sig_pack_len(b);
@@ -4929,16 +5380,17 @@ test_rs_ser_v2(void)
     MUST_OK_FP(voleith_rs_sig_pack_final(b, v2, v2_len, &written));
     b = NULL;
     check("ser2: v2 written == len", written == v2_len);
-    check("ser2: v2 version byte == 2", v2[4] == 2u);
+    check("ser2: version byte == 3",
+          v2[4] == 3u && v2[4] == (uint8_t)VOLEITH_RS_SIG_FORMAT_VERSION);
 
     /* KAT (vector 4): SHA3-256 digest of the full v2 envelope, locking the exact
      * wire layout (section tags, lengths, ordering) for the frozen format. */
     {
         uint8_t dg[32];
         static const uint8_t ser_v2_kat[32] = {
-            0xe3, 0xcb, 0x8b, 0xe7, 0x62, 0xb6, 0x23, 0x96, 0x01, 0x4e, 0xdb,
-            0x1a, 0x5b, 0x8a, 0x9a, 0xb7, 0x03, 0x40, 0x36, 0x7a, 0x61, 0x5c,
-            0xcc, 0x3c, 0x23, 0x9e, 0x85, 0x36, 0x46, 0xf8, 0xad, 0x49};
+            0xef, 0x2e, 0x0f, 0xf6, 0xa8, 0xde, 0xb8, 0x88, 0xde, 0xd6, 0xc2,
+            0x99, 0x55, 0xef, 0xdf, 0x47, 0x14, 0xca, 0x80, 0xf2, 0x60, 0x98,
+            0x27, 0x4e, 0x50, 0xbf, 0xb9, 0x6a, 0xff, 0xc8, 0x9d, 0x81};
         ichor_sha3_256(dg, v2, v2_len);
         printf("  RS.SER v2 envelope digest:");
         for (i = 0; i < sizeof(dg); i++)
@@ -4980,8 +5432,9 @@ test_rs_ser_v2(void)
     voleith_rs_sig_unpack_free(u);
     u = NULL;
 
-    /* Legacy one-shot unpack reads a v2 blob and returns the proof. */
-    check("ser2: legacy unpack reads v2 proof",
+    /* One-shot unpack reads a blob with an opener section and returns the
+     * proof. */
+    check("ser2: one-shot unpack returns the proof",
           voleith_rs_sig_unpack(&sig2, v2, v2_len, &cfg, &params) == 0 &&
               sig2.len == sig.len && memcmp(sig2.data, sig.data, sig.len) == 0);
     voleith_rs_sig_free(&sig2);
@@ -5009,6 +5462,15 @@ test_rs_ser_v2(void)
         }
     }
 
+    /* The 1.x format versions are rejected on the version byte. */
+    v2[4] = 1u;
+    check("ser2: 1.x version 1 rejected",
+          voleith_rs_sig_unpack_init(&u, v2, v2_len, &cfg, &params) == -1);
+    v2[4] = 2u;
+    check("ser2: 1.x version 2 rejected",
+          voleith_rs_sig_unpack_init(&u, v2, v2_len, &cfg, &params) == -1);
+    v2[4] = (uint8_t)VOLEITH_RS_SIG_FORMAT_VERSION;
+
     /* Truncated buffer (drop the last payload byte) -> reject. */
     check("ser2: truncation rejected",
           voleith_rs_sig_unpack_init(&u, v2, v2_len - 1, &cfg, &params) == -1);
@@ -5035,6 +5497,112 @@ test_rs_ser_v2(void)
             u = NULL;
         }
         v2[opener_tag_off] ^= 0x01;
+    }
+
+    /*
+     * The OPENER payload is hash_id || s || tag_ct.  The proof binds s and
+     * tag_ct; the reader is what checks the first byte and the length.
+     */
+    {
+        size_t payload_off = 37u + 5u + sig.len + 5u;
+        size_t len_off = payload_off - 4u;
+        size_t payload_len = 1u + op->block_bytes + op->key_bytes;
+        unsigned int refused = 0, v;
+        uint8_t *alt;
+
+        for (v = 0; v < 256u; v++) {
+            if (v == op->prim_default)
+                continue;
+            v2[payload_off] = (uint8_t)v;
+            if (voleith_rs_sig_unpack_init(&u, v2, v2_len, &cfg, &params) ==
+                    -1 &&
+                u == NULL)
+                refused++;
+            voleith_rs_sig_unpack_free(u);
+            u = NULL;
+        }
+        v2[payload_off] = op->prim_default;
+        check("ser2: the 255 other hash_id bytes are rejected by unpack_init",
+              refused == 255u);
+        check("ser2: one-shot unpack rejects another hash_id byte",
+              (v2[payload_off] ^= 0x01u,
+               voleith_rs_sig_unpack(&sig2, v2, v2_len, &cfg, &params)) == -1 &&
+                  sig2.data == NULL);
+        voleith_rs_sig_free(&sig2);
+        v2[payload_off] ^= 0x01u;
+        check("ser2: the restored blob unpacks",
+              voleith_rs_sig_unpack_init(&u, v2, v2_len, &cfg, &params) == 0);
+        voleith_rs_sig_unpack_free(u);
+        u = NULL;
+
+        /* The section one byte short and one byte long (it is the last one,
+         * so the framing stays well formed). */
+        alt = calloc(v2_len + 1u, 1);
+        if (alt == NULL) {
+            check("ser2: alloc alt", 0);
+            goto done;
+        }
+        memcpy(alt, v2, v2_len);
+        check("ser2: opener section length field is where the test writes it",
+              alt[len_off] == (uint8_t)(payload_len >> 24) &&
+                  alt[len_off + 1] == (uint8_t)(payload_len >> 16) &&
+                  alt[len_off + 2] == (uint8_t)(payload_len >> 8) &&
+                  alt[len_off + 3] == (uint8_t)payload_len);
+        alt[len_off + 2] = (uint8_t)((payload_len - 1u) >> 8);
+        alt[len_off + 3] = (uint8_t)(payload_len - 1u);
+        check("ser2: opener section one byte short rejected",
+              voleith_rs_sig_unpack_init(&u, alt, v2_len - 1u, &cfg, &params) ==
+                  -1);
+        alt[len_off + 2] = (uint8_t)((payload_len + 1u) >> 8);
+        alt[len_off + 3] = (uint8_t)(payload_len + 1u);
+        check("ser2: opener section one byte long rejected",
+              voleith_rs_sig_unpack_init(&u, alt, v2_len + 1u, &cfg, &params) ==
+                  -1);
+        free(alt);
+    }
+
+    /*
+     * An OPENER section under a configuration without the opener: the packer
+     * refuses to write one, so the blob is built by hand from a proof-only
+     * blob of that configuration and the section bytes of the blob above.
+     */
+    {
+        voleith_rs_config_t cfg_off = cfg;
+        size_t sec_off = 37u + 5u + sig.len;
+        size_t sec_len = v2_len - sec_off;
+        uint8_t *p1, *mixed;
+        size_t p1_len;
+
+        cfg_off.enable_opener = 0;
+        cfg_off.opener_pk = NULL;
+        cfg_off.opener_pk_bytes = 0;
+        MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg_off, &params));
+        check("ser2: pack_opener refuses a configuration without the opener",
+              voleith_rs_sig_pack_opener(b, &pub) == -1);
+        MUST_OK_FP(voleith_rs_sig_pack_proof(b, &sig));
+        p1_len = voleith_rs_sig_pack_len(b);
+        p1 = calloc(p1_len ? p1_len : 1, 1);
+        mixed = calloc(p1_len + sec_len, 1);
+        if (p1 == NULL || mixed == NULL) {
+            free(p1);
+            free(mixed);
+            check("ser2: alloc mixed", 0);
+            goto done;
+        }
+        MUST_OK_FP(voleith_rs_sig_pack_final(b, p1, p1_len, NULL));
+        b = NULL;
+        check("ser2: proof-only blob of the opener-off configuration unpacks",
+              voleith_rs_sig_unpack_init(&u, p1, p1_len, &cfg_off, &params) ==
+                  0);
+        voleith_rs_sig_unpack_free(u);
+        u = NULL;
+        memcpy(mixed, p1, p1_len);
+        memcpy(mixed + p1_len, v2 + sec_off, sec_len);
+        check("ser2: opener section under an opener-off configuration rejected",
+              voleith_rs_sig_unpack_init(&u, mixed, p1_len + sec_len, &cfg_off,
+                                         &params) == -1);
+        free(p1);
+        free(mixed);
     }
 
     /* Tamper the proof section tag -> no proof -> init rejects. */
@@ -5068,8 +5636,7 @@ test_rs_ser_v2(void)
         const uint8_t *got = NULL;
         size_t got_len = 0;
 
-        MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg, &params,
-                                            VOLEITH_RS_SIG_FORMAT_V2));
+        MUST_OK_FP(voleith_rs_sig_pack_init(&b, &cfg, &params));
         MUST_OK_FP(voleith_rs_sig_pack_proof(b, &sig));
         MUST_OK_FP(voleith_rs_sig_pack_section(b, 0x10u, extra, sizeof(extra)));
         check("ser2: generic pack rejects reserved tag",
@@ -5131,8 +5698,10 @@ main(void)
     test_rs_v6_anonymity();
     test_rs_v6_layout_off();
     test_rs_leaf();
-    test_rs_nullifier();
-    test_rs_nullifier_wide();
+    test_rs_nullifier(&voleith_params_em_128f, "em_128f");
+    test_rs_nullifier(&voleith_params_em_128f_v3, "em_128f_v3");
+    test_rs_nullifier_wide(&voleith_params_em_256f, "em_256f");
+    test_rs_nullifier_wide(&voleith_params_em_256f_v3, "em_256f_v3");
     test_rs_nullifier_disabled_matches_v1();
     test_rs_spent();
     test_rs_spent_wide();
@@ -5142,8 +5711,12 @@ main(void)
     test_rs_revoked();
     test_rs_ring_members();
     test_rs_fs();
+    test_rs_fs_opener();
     test_rs_sign_membership();
-    test_rs_sign_wide_nullifier();
+    test_rs_sign_nullifier(&voleith_params_em_128f, "em_128f");
+    test_rs_sign_nullifier(&voleith_params_em_128f_v3, "em_128f_v3");
+    test_rs_sign_wide_nullifier(&voleith_params_em_128f, "em_128f");
+    test_rs_sign_wide_nullifier(&voleith_params_em_128f_v3, "em_128f_v3");
     test_rs_sign_composite();
     test_rs_ser();
     test_rs_ser_v2();

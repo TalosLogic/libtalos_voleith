@@ -29,7 +29,7 @@
 #include "indexed_merkle_bit_vt_circuit.h"
 #include "node_hash_bit_vt.h"
 #include "keccak_sponge_circuit.h"
-#include "keccak_circuit.h" /* KECCAK_STATE_BYTES, KECCAK_PERM_WITNESS_BYTES */
+#include "keccak_circuit.h" /* VOLEITH_KECCAK_STATE_BYTES, VOLEITH_KECCAK_PERM_WITNESS_BYTES */
 #include "circuit.h"
 #include "proof.h"
 
@@ -110,8 +110,9 @@ sponge_circuit_digest(voleith_keccak_fn_t fn, const uint8_t *msg,
     voleith_circuit_t *c = voleith_circuit_new();
     size_t msg_bits = msg_len * 8u;
     size_t out_bits = out_len * 8u;
-    wire_id *msg_w = msg_bits ? malloc(msg_bits * sizeof(wire_id)) : NULL;
-    wire_id *out_w = malloc(out_bits * sizeof(wire_id));
+    voleith_wire_id *msg_w =
+        msg_bits ? malloc(msg_bits * sizeof(voleith_wire_id)) : NULL;
+    voleith_wire_id *out_w = malloc(out_bits * sizeof(voleith_wire_id));
     size_t wbytes = voleith_keccak_sponge_witness_bytes(fn, msg_bits, out_bits);
     uint8_t *witness = calloc(wbytes ? wbytes : 1u, 1);
     uint8_t *wire_vals = NULL;
@@ -135,7 +136,7 @@ sponge_circuit_digest(voleith_keccak_fn_t fn, const uint8_t *msg,
 
     memset(out, 0, out_len);
     for (b = 0; b < out_bits; b++) {
-        wire_id w = out_w[b];
+        voleith_wire_id w = out_w[b];
         unsigned int bit = (wire_vals[w >> 3] >> (w & 7u)) & 1u;
         out[b >> 3] |= (uint8_t)(bit << (b & 7u));
     }
@@ -220,8 +221,8 @@ test_node_circuit(const voleith_node_hash_bit_vt *h, int is_inode)
     uint8_t *inst = calloc(W, 1);
     uint8_t *wire_vals = NULL;
     uint8_t expect[64];
-    wire_id *in_w = malloc(in_bytes * 8u * sizeof(wire_id));
-    wire_id node[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id *in_w = malloc(in_bytes * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id node[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
     voleith_proof_t p = {0};
     uint8_t fs[16];
     size_t wc, i, out_off;
@@ -247,7 +248,7 @@ test_node_circuit(const voleith_node_hash_bit_vt *h, int is_inode)
 
     /* bind oracle output as instance, assert equality wire by wire. */
     for (i = 0; i < nbits; i++) {
-        wire_id iv = voleith_circuit_add_instance(c);
+        voleith_wire_id iv = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, node[i], iv);
     }
     if (!voleith_circuit_ok(c)) {
@@ -285,16 +286,16 @@ test_node_circuit(const voleith_node_hash_bit_vt *h, int is_inode)
      * Binding: corrupt the committed OUTPUT state and confirm eval
      * rejects.  The node wires alias the LAST permutation's st24 rate bits,
      * so a flip there breaks the assert_equal against the oracle output.
-     * (voleith_circuit_eval checks only boolean gates and asserts, NOT the
-     * Keccak degree-16 round-match, which is a QuickSilver high-degree sink;
-     * the round-match tamper is exercised below at the prover level.)  The
+     * (Since 2.0.0 voleith_circuit_eval also checks the Keccak degree-16
+     * round-match, so it would refuse this flip for that reason as well; a
+     * flip the output wires do not see is exercised below.)  The
      * output st24 is the 4th committed state of the last of (states /
-     * KECCAK_PERM_WITNESS_BYTES) permutations - SHA3-512's inode spans two.
+     * VOLEITH_KECCAK_PERM_WITNESS_BYTES) permutations - SHA3-512's inode spans two.
      */
     out_off = in_bytes +
-              (states / (size_t)KECCAK_PERM_WITNESS_BYTES - 1u) *
-                  (size_t)KECCAK_PERM_WITNESS_BYTES +
-              3u * (size_t)KECCAK_STATE_BYTES;
+              (states / (size_t)VOLEITH_KECCAK_PERM_WITNESS_BYTES - 1u) *
+                  (size_t)VOLEITH_KECCAK_PERM_WITNESS_BYTES +
+              3u * (size_t)VOLEITH_KECCAK_STATE_BYTES;
     witness[out_off] ^= 0x01u;
     snprintf(name, sizeof(name), "%s %s rejects tampered output state", h->name,
              is_inode ? "inode" : "leaf");
@@ -302,14 +303,17 @@ test_node_circuit(const voleith_node_hash_bit_vt *h, int is_inode)
     witness[out_off] ^= 0x01u;
 
     /* Prover-level round trip under the v3 base prover. */
-    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness, inst, fs,
-                       sizeof(fs));
+    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness,
+                       voleith_circuit_witness_byte_len(c), inst,
+                       voleith_circuit_instance_byte_len(c), fs, sizeof(fs),
+                       NULL, NULL);
     snprintf(name, sizeof(name), "%s %s prove (v3)", h->name,
              is_inode ? "inode" : "leaf");
     check(name, pr == 0);
     if (pr == 0) {
-        vr = voleith_verify(&p, &voleith_params_em_128f_v3, c, inst, fs,
-                            sizeof(fs));
+        vr = voleith_verify(&p, &voleith_params_em_128f_v3, c, inst,
+                            voleith_circuit_instance_byte_len(c), fs,
+                            sizeof(fs), NULL);
         snprintf(name, sizeof(name), "%s %s verify (v3)", h->name,
                  is_inode ? "inode" : "leaf");
         check(name, vr == 0);
@@ -320,23 +324,24 @@ test_node_circuit(const voleith_node_hash_bit_vt *h, int is_inode)
      * Round-match soundness: flip an INTERMEDIATE committed state (st6,
      * byte 0 - the input-side committed state) and confirm the prover /
      * verifier rejects.  Unlike the output-state flip above, this leaves
-     * every output wire correct, so eval cannot see it; only the Keccak
-     * degree-16 round-match (a QuickSilver high-degree sink) catches it.
-     * A tampering prover may still emit a proof, so the rejection is on
-     * verify (or on prove, if it refuses outright).
+     * every output wire correct; only the Keccak degree-16 round-match (a
+     * QuickSilver high-degree sink) catches it.  Since 2.0.0 the evaluator
+     * checks the round-match, so the library's prover refuses this witness
+     * before it commits, and that refusal is what is required here.  The
+     * verifier's own rejection of a proof made from such a witness is in
+     * test_keccak_proof.c (the unchecked prover).
      */
     witness[in_bytes] ^= 0x01u;
     {
         voleith_proof_t pt = {0};
         int ptr = voleith_prove(&pt, &voleith_params_em_128f_v3, c, witness,
-                                inst, fs, sizeof(fs));
-        int rejected =
-            (ptr != 0) || (voleith_verify(&pt, &voleith_params_em_128f_v3, c,
-                                          inst, fs, sizeof(fs)) != 0);
+                                voleith_circuit_witness_byte_len(c), inst,
+                                voleith_circuit_instance_byte_len(c), fs,
+                                sizeof(fs), NULL, NULL);
         snprintf(name, sizeof(name),
                  "%s %s prover rejects tampered intermediate state", h->name,
                  is_inode ? "inode" : "leaf");
-        check(name, rejected);
+        check(name, ptr != 0);
         voleith_proof_free(&pt);
     }
     witness[in_bytes] ^= 0x01u;
@@ -353,7 +358,7 @@ out:
 /* ---- 4: Merkle membership path ----
  *
  * Build a depth-D tree in the clear (public direction = leaf-index bits),
- * then prove membership with merkle_bit_vt_path_circuit under the v3 base
+ * then prove membership with voleith_merkle_bit_vt_path_circuit under the v3 base
  * prover.  Also evaluate a secret-dir walk at a byte-aligned depth so the
  * committed states stay byte-aligned in the packed witness.
  */
@@ -408,9 +413,9 @@ test_membership(const voleith_node_hash_bit_vt *h, int do_prove)
     uint8_t *inode_states = malloc(depth * istate);
     uint8_t path_dirs[4];
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id *leaf_w = malloc(leaf_bytes * 8u * sizeof(wire_id));
-    wire_id *node_w = malloc(depth * W * 8u * sizeof(wire_id));
-    wire_id rootw[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id *leaf_w = malloc(leaf_bytes * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id *node_w = malloc(depth * W * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id rootw[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
     uint8_t *witness = NULL;
     uint8_t *instance = NULL;
     uint8_t fs[16];
@@ -438,12 +443,12 @@ test_membership(const voleith_node_hash_bit_vt *h, int do_prove)
     for (i = 0; i < depth * W * 8u; i++)
         node_w[i] = voleith_circuit_add_witness(c);
 
-    rc = merkle_bit_vt_path_circuit(c, h, NULL, leaf_w, leaf_bytes * 8u, node_w,
-                                    path_dirs, depth, rootw);
+    rc = voleith_merkle_bit_vt_path_circuit(c, h, NULL, leaf_w, leaf_bytes * 8u,
+                                            node_w, path_dirs, depth, rootw);
     check("membership path_circuit built", rc == 0);
 
     for (i = 0; i < W * 8u; i++) {
-        wire_id iv = voleith_circuit_add_instance(c);
+        voleith_wire_id iv = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, rootw[i], iv);
     }
     if (rc != 0 || !voleith_circuit_ok(c)) {
@@ -485,19 +490,23 @@ test_membership(const voleith_node_hash_bit_vt *h, int do_prove)
     /* v3 base prover round trip (run once; a Keccak tree is expensive). */
     if (!do_prove)
         goto out;
-    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness, instance, fs,
-                       sizeof(fs));
+    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness,
+                       voleith_circuit_witness_byte_len(c), instance,
+                       voleith_circuit_instance_byte_len(c), fs, sizeof(fs),
+                       NULL, NULL);
     snprintf(name, sizeof(name), "%s membership prove (v3)", h->name);
     check(name, pr == 0);
     if (pr == 0) {
-        vr = voleith_verify(&p, &voleith_params_em_128f_v3, c, instance, fs,
-                            sizeof(fs));
+        vr = voleith_verify(&p, &voleith_params_em_128f_v3, c, instance,
+                            voleith_circuit_instance_byte_len(c), fs,
+                            sizeof(fs), NULL);
         snprintf(name, sizeof(name), "%s membership verify (v3)", h->name);
         check(name, vr == 0);
 
         instance[0] ^= 0x01u; /* wrong root */
-        vr = voleith_verify(&p, &voleith_params_em_128f_v3, c, instance, fs,
-                            sizeof(fs));
+        vr = voleith_verify(&p, &voleith_params_em_128f_v3, c, instance,
+                            voleith_circuit_instance_byte_len(c), fs,
+                            sizeof(fs), NULL);
         snprintf(name, sizeof(name), "%s membership rejects wrong root",
                  h->name);
         check(name, vr != 0);
@@ -506,26 +515,27 @@ test_membership(const voleith_node_hash_bit_vt *h, int do_prove)
         /*
          * Round-match soundness on the composed tree: flip an intermediate
          * committed state (st6, byte 0 of the leaf permutation, the first
-         * byte of the committed-states region) and confirm the prover /
-         * verifier rejects.  This leaves every node output - and the root -
-         * correct, so eval and the root binding cannot see it; only the
-         * Keccak degree-16 round-match catches it.
+         * byte of the committed-states region) and confirm the prover
+         * refuses it.  This leaves every node output - and the root -
+         * correct, so the root binding cannot see it; only the Keccak
+         * degree-16 round-match catches it (at prove since 2.0.0: the
+         * evaluator checks the round-match).
          */
         {
             voleith_proof_t pt = {0};
             size_t toff = leaf_bytes + depth * W; /* start of leaf states */
-            int ptr, rejected;
+            int ptr;
 
             witness[toff] ^= 0x01u;
             ptr = voleith_prove(&pt, &voleith_params_em_128f_v3, c, witness,
-                                instance, fs, sizeof(fs));
-            rejected = (ptr != 0) ||
-                       (voleith_verify(&pt, &voleith_params_em_128f_v3, c,
-                                       instance, fs, sizeof(fs)) != 0);
+                                voleith_circuit_witness_byte_len(c), instance,
+                                voleith_circuit_instance_byte_len(c), fs,
+                                sizeof(fs), NULL, NULL);
             snprintf(name, sizeof(name),
-                     "%s membership rejects tampered intermediate state",
+                     "%s membership: prove refuses a tampered intermediate "
+                     "state",
                      h->name);
-            check(name, rejected);
+            check(name, ptr != 0);
             voleith_proof_free(&pt);
             witness[toff] ^= 0x01u;
         }
@@ -562,10 +572,10 @@ test_membership_secret_dir(const voleith_node_hash_bit_vt *h)
     uint8_t *leaf_states = malloc(lstate);
     uint8_t *inode_states = malloc(depth * istate);
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id *leaf_w = malloc(leaf_bytes * 8u * sizeof(wire_id));
-    wire_id *node_w = malloc(depth * W * 8u * sizeof(wire_id));
-    wire_id dir_w[8];
-    wire_id rootw[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id *leaf_w = malloc(leaf_bytes * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id *node_w = malloc(depth * W * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id dir_w[8];
+    voleith_wire_id rootw[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
     uint8_t *witness = NULL;
     uint8_t *instance = NULL;
     uint8_t *wire_vals = NULL;
@@ -590,10 +600,10 @@ test_membership_secret_dir(const voleith_node_hash_bit_vt *h)
     for (i = 0; i < depth; i++)
         dir_w[i] = voleith_circuit_add_witness(c);
 
-    rc = merkle_bit_vt_path_circuit_secret_dir(
+    rc = voleith_merkle_bit_vt_path_circuit_secret_dir(
         c, h, NULL, leaf_w, leaf_bytes * 8u, node_w, dir_w, depth, rootw);
     for (i = 0; i < W * 8u; i++) {
-        wire_id iv = voleith_circuit_add_instance(c);
+        voleith_wire_id iv = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, rootw[i], iv);
     }
     if (rc != 0 || !voleith_circuit_ok(c)) {
@@ -664,9 +674,9 @@ test_membership_mixed(void)
     uint8_t *inode_states = malloc(depth * istate);
     uint8_t path_dirs[4];
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id *leaf_w = malloc(leaf_bytes * 8u * sizeof(wire_id));
-    wire_id *node_w = malloc(depth * W * 8u * sizeof(wire_id));
-    wire_id rootw[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id *leaf_w = malloc(leaf_bytes * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id *node_w = malloc(depth * W * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id rootw[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
     uint8_t *witness = NULL;
     uint8_t *instance = NULL;
     uint8_t fs[16];
@@ -692,11 +702,12 @@ test_membership_mixed(void)
     for (i = 0; i < depth * W * 8u; i++)
         node_w[i] = voleith_circuit_add_witness(c);
 
-    rc = merkle_bit_vt_path_circuit(c, inode_h, leaf_h, leaf_w, leaf_bytes * 8u,
-                                    node_w, path_dirs, depth, rootw);
+    rc = voleith_merkle_bit_vt_path_circuit(c, inode_h, leaf_h, leaf_w,
+                                            leaf_bytes * 8u, node_w, path_dirs,
+                                            depth, rootw);
     check("mixed path_circuit built (sha3-512 leaf / shake256 inode)", rc == 0);
     for (i = 0; i < W * 8u; i++) {
-        wire_id iv = voleith_circuit_add_instance(c);
+        voleith_wire_id iv = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, rootw[i], iv);
     }
     if (rc != 0 || !voleith_circuit_ok(c)) {
@@ -720,13 +731,16 @@ test_membership_mixed(void)
     memcpy(witness + off, inode_states, depth * istate);
     memcpy(instance, root, W);
 
-    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness, instance, fs,
-                       sizeof(fs));
+    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness,
+                       voleith_circuit_witness_byte_len(c), instance,
+                       voleith_circuit_instance_byte_len(c), fs, sizeof(fs),
+                       NULL, NULL);
     check("mixed membership prove (v3)", pr == 0);
     if (pr == 0)
         check("mixed membership verify (v3)",
-              voleith_verify(&p, &voleith_params_em_128f_v3, c, instance, fs,
-                             sizeof(fs)) == 0);
+              voleith_verify(&p, &voleith_params_em_128f_v3, c, instance,
+                             voleith_circuit_instance_byte_len(c), fs,
+                             sizeof(fs), NULL) == 0);
 
 out:
     voleith_proof_free(&p);
@@ -775,9 +789,9 @@ test_imt_nonmember(void)
     uint8_t *inode_states = malloc(depth * istate);
     uint8_t path_dirs[3];
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id tgt_w[32], lv_w[32], ln_w[32], ni_w[16];
-    wire_id *node_w = malloc(depth * W * 8u * sizeof(wire_id));
-    wire_id rootw[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id tgt_w[32], lv_w[32], ln_w[32], ni_w[16];
+    voleith_wire_id *node_w = malloc(depth * W * 8u * sizeof(voleith_wire_id));
+    voleith_wire_id rootw[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
     uint8_t *witness = NULL;
     uint8_t *instance = NULL;
     uint8_t *wire_vals = NULL;
@@ -812,12 +826,12 @@ test_imt_nonmember(void)
     for (i = 0; i < depth * W * 8u; i++)
         node_w[i] = voleith_circuit_add_witness(c);
 
-    rc = indexed_merkle_bit_vt_nonmember_circuit(c, h, NULL, tgt_w, vbits, lv_w,
-                                                 ln_w, ni_w, ibits, node_w,
-                                                 path_dirs, depth, rootw);
+    rc = voleith_indexed_merkle_bit_vt_nonmember_circuit(
+        c, h, NULL, tgt_w, vbits, lv_w, ln_w, ni_w, ibits, node_w, path_dirs,
+        depth, rootw);
     check("imt nonmember_circuit built", rc == 0);
     for (i = 0; i < W * 8u; i++) {
-        wire_id iv = voleith_circuit_add_instance(c);
+        voleith_wire_id iv = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, rootw[i], iv);
     }
     if (rc != 0 || !voleith_circuit_ok(c)) {
@@ -854,13 +868,16 @@ test_imt_nonmember(void)
           voleith_circuit_eval(c, witness, instance, wire_vals) == 0);
     u32_le(witness, vbytes, target); /* restore */
 
-    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness, instance, fs,
-                       sizeof(fs));
+    pr = voleith_prove(&p, &voleith_params_em_128f_v3, c, witness,
+                       voleith_circuit_witness_byte_len(c), instance,
+                       voleith_circuit_instance_byte_len(c), fs, sizeof(fs),
+                       NULL, NULL);
     check("imt nonmember prove (v3)", pr == 0);
     if (pr == 0)
         check("imt nonmember verify (v3)",
-              voleith_verify(&p, &voleith_params_em_128f_v3, c, instance, fs,
-                             sizeof(fs)) == 0);
+              voleith_verify(&p, &voleith_params_em_128f_v3, c, instance,
+                             voleith_circuit_instance_byte_len(c), fs,
+                             sizeof(fs), NULL) == 0);
 
 out:
     voleith_proof_free(&p);

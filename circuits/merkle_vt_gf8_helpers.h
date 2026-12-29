@@ -73,6 +73,12 @@ int voleith_merkle_vt_build(const voleith_node_hash_vt *vt,
  * voleith_rs_membership_pack_witness implementation does this); the
  * paths produced here drop straight into that packer.
  *
+ * leaf_index is treated as a secret (it is one in a ring signature and in
+ * a secret-index chunk certificate): every node of every level is hashed
+ * and read whatever the index is, and each sibling is selected under a mask,
+ * so the call has no branch on the index and reads from no address the
+ * index chose.  An index out of range is refused before that.
+ *
  * vt           - node-hash vt providing inode_hash and node_bytes.
  * leaf_nodes   - n_leaves * vt->node_bytes bytes, leaf 0 first.
  * n_leaves     - count of leaves.  Same constraint as build.

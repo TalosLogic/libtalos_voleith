@@ -21,10 +21,10 @@
 #include <stdint.h>
 
 /* Permutation geometry (FIPS 202, Keccak-f[1600]). */
-#define KECCAK_F1600_ROUNDS 24u
-#define KECCAK_STATE_LANES 25u
-#define KECCAK_STATE_BITS 1600u
-#define KECCAK_STATE_BYTES 200u
+#define VOLEITH_KECCAK_F1600_ROUNDS 24u
+#define VOLEITH_KECCAK_STATE_LANES 25u
+#define VOLEITH_KECCAK_STATE_BITS 1600u
+#define VOLEITH_KECCAK_STATE_BYTES 200u
 
 /*
  * Degree-16 meet-in-the-middle geometry.
@@ -35,12 +35,12 @@
  *              Round^{-2}); FWD + BACK == SEGMENT.
  *   DEGREE   - the opening degree of the round-match (2^FWD).
  */
-#define KECCAK_D16_SEGMENT 6u
-#define KECCAK_D16_NSEG 4u
-#define KECCAK_D16_NSNAP 5u
-#define KECCAK_D16_FWD 4u
-#define KECCAK_D16_BACK 2u
-#define KECCAK_D16_DEGREE 16u
+#define VOLEITH_KECCAK_D16_SEGMENT 6u
+#define VOLEITH_KECCAK_D16_NSEG 4u
+#define VOLEITH_KECCAK_D16_NSNAP 5u
+#define VOLEITH_KECCAK_D16_FWD 4u
+#define VOLEITH_KECCAK_D16_BACK 2u
+#define VOLEITH_KECCAK_D16_DEGREE 16u
 
 /* FIPS 202 round constants (Section 3.2.5, Algorithm 6). */
 extern const uint64_t voleith_keccak_rc[24];

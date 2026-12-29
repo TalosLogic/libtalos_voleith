@@ -5,7 +5,19 @@
  * verifier.c - QuickSilver verifier (FAEST spec Section 6)
  *
  * Reconstructs a0_tilde from the verifier's VOLE Q matrix, the VOLE
- * correction d, the challenge delta, and the prover's a1_tilde, a2_tilde.
+ * correction d, the challenge delta, and the prover's opened coefficients
+ * (FAEST v2.0 Fig. 6.23, v3.0 Fig. 7.19).
+ *
+ * Every constraint contributes a polynomial in delta of one common degree D,
+ * the check degree, whose delta^D coefficient is the value of the constraint.
+ * The prover sends the hashed coefficients 1..D-1 and binds itself to
+ * coefficient 0 before delta is known; the delta^D coefficient is never
+ * sent.  The rebuilt a_0 therefore equals the prover's only if the hashed
+ * delta^D coefficient is zero, i.e. the constraints hold.  With d the
+ * circuit's degree: D = d on v3 parameter sets, D = d + 1 on v2 parameter
+ * sets (FAEST v2's degree 3 at d = 2).  A constraint of lower degree k is
+ * raised by delta^(D-k) (FAEST v3.0 Fig. 7.3, DegLift); without that its
+ * value would sit among the opened coefficients and would not be checked.
  *
  * Key[w] computation:
  *   For wire w with VOLE slot s:
@@ -19,14 +31,19 @@
  *   For CONST wire with bit v:
  *     key[w] = delta * v
  *
+ * Per-constraint contribution:
+ *   AND gate (a AND b = c):  (key[a]*key[b] + delta*key[c]) * delta^(D-2)
+ *   assert_zero(w):          key[w] * delta^(D-1)
+ *
  * Final check (verifier reconstructs a0_tilde):
- *   a0_tilde_out = q_tilde + delta*a1_tilde + delta^2*a2_tilde
+ *   a0_tilde_out = q_tilde + sum_{i=1..D-1} delta^i * a_i_tilde
  */
 
 #include "verifier.h"
 #include "circuit.h"
 #include "circuit_highdeg.h"
 #include "circuit_syndrome.h"
+#include "fiat_shamir.h"
 #include "keccak_roundmatch.h"
 #include "qs_degree.h"
 #include "qs_bitness.h"
@@ -149,6 +166,9 @@ typedef struct {
     uint8_t h1[32]; /* GF(2^lambda) accumulator (using t key) */
     uint8_t s[32];  /* GF(2^lambda) Horner key */
     uint8_t t[32];  /* GF(2^64) key, zero-padded to lambda_bytes */
+    /* Weight key of the collapsed syndrome accumulators
+     * (voleith_fs_syndrome_weight); independent of r0, r1, s, t. */
+    uint8_t sw[32];
     unsigned int lambda;
     size_t n_upd; /* number of update() calls, for the threaded fold */
 } zk_hash_ctx;
@@ -162,6 +182,7 @@ zk_hash_init(zk_hash_ctx *ctx, const uint8_t *chall_2, unsigned int lambda)
     memset(ctx->h0, 0, nb);
     memset(ctx->h1, 0, nb);
     memcpy(ctx->s, chall_2 + 2 * nb, nb);
+    voleith_fs_syndrome_weight(lambda, chall_2, ctx->sw);
     memset(ctx->t, 0, nb);
     unsigned int t_bytes = (nb < 8) ? nb : 8;
     memcpy(ctx->t, chall_2 + 3 * nb, t_bytes);
@@ -249,7 +270,7 @@ zk_hash_fold_v(zk_hash_ctx *m, const zk_hash_ctx *blk)
  * evaluate the single folded constraint at delta over the per-wire keys and
  * push one scalar
  *   G = sum_k sum_i R_i * E_i^{(k)}(delta) + delta^(w-1) * sum_j s^j key_{s_j}
- * with R_i = sum_{j:M[j,i]=1} s^j (s = bctx->s) and E_i^{(k)}(delta) = prod_b
+ * with R_i = sum_{j:M[j,i]=1} s^j (s = bctx->sw, the weight key sigma) and E_i^{(k)}(delta) = prod_b
  * factor_b, factor_b = bit? key_b : key_b ^ delta.  The public s_j enter via
  * their instance keys (key = emb(s_j)*delta) at the value position delta^w =
  * key_{s_j} * delta^(w-1).  Returns 0, -1 on OOM.
@@ -284,7 +305,7 @@ syndrome_demux_fold_v(unsigned int depth, unsigned int w, uint32_t prefix,
 struct syn_fold_shared_v {
     const uint8_t *keys;
     const uint8_t *delta;
-    const wire_id *idx;
+    const voleith_wire_id *idx;
     const uint8_t *R;
     unsigned int w, lambda, nb;
     uint32_t n;
@@ -296,12 +317,12 @@ struct syn_fold_shared_v {
 
 /* Set up the per-index factor lines for index k into facbuf (verifier form). */
 static void
-syn_setup_facbuf_v(uint8_t *facbuf, const wire_id *idx, uint32_t k,
+syn_setup_facbuf_v(uint8_t *facbuf, const voleith_wire_id *idx, uint32_t k,
                    unsigned int w, const uint8_t *keys, const uint8_t *delta,
                    unsigned int nb)
 {
     for (unsigned int b = 0; b < w; b++) {
-        wire_id wid = idx[(size_t)k * w + b];
+        voleith_wire_id wid = idx[(size_t)k * w + b];
         uint8_t *l1 = facbuf + ((size_t)(b * 2u + 1u)) * 32u;
         uint8_t *l0 = facbuf + ((size_t)(b * 2u + 0u)) * 32u;
 
@@ -333,19 +354,20 @@ syn_fold_job_v(size_t b, void *ud)
 
 static int
 syndrome_accumulate_v(zk_hash_ctx *bctx, const voleith_syndrome_entry_bit_t *sy,
-                      const wire_id *sbits, const uint8_t *keys,
+                      const voleith_wire_id *sbits, const uint8_t *keys,
                       const uint8_t *delta, unsigned int lambda,
-                      unsigned int nb, uint8_t *tmp1, uint8_t *tmp2,
-                      struct ichor_pool *pool)
+                      unsigned int nb, unsigned int deg, uint8_t *tmp1,
+                      uint8_t *tmp2, struct ichor_pool *pool)
 {
     unsigned int w = sy->idx_bits;
     uint32_t p = sy->p;
     uint32_t n = sy->n0 * p;
     size_t block_bytes = ((size_t)p + 7u) / 8u;
-    const wire_id *idx = sbits + sy->idx_off;
-    const wire_id *swires = sbits + sy->s_off;
+    const voleith_wire_id *idx = sbits + sy->idx_off;
+    const voleith_wire_id *swires = sbits + sy->s_off;
 
-    if (w > VOLEITH_QS_D_MAX - 1u)
+    /* The relation has degree w; deg is the check degree D. */
+    if (w > VOLEITH_QS_D_MAX - 1u || w > deg || w == 0)
         return -1;
 
     uint8_t dpow_w1[32]; /* delta^(w-1) */
@@ -369,7 +391,7 @@ syndrome_accumulate_v(zk_hash_ctx *bctx, const voleith_syndrome_entry_bit_t *sy,
     pow_s[0] = 0x01;
     for (uint32_t u = 1; u < p; u++)
         voleith_qs_gf_mul(pow_s + (size_t)u * nb, pow_s + (size_t)(u - 1) * nb,
-                          bctx->s, lambda);
+                          bctx->sw, lambda);
 
     {
         uint8_t *Rid = R + (size_t)(sy->n0 - 1u) * p * nb;
@@ -475,6 +497,12 @@ syndrome_accumulate_v(zk_hash_ctx *bctx, const voleith_syndrome_entry_bit_t *sy,
             G[m] ^= tmp2[m];
     }
 
+    /* Raise the degree-w evaluation to the check degree. */
+    for (unsigned int i = w; i < deg; i++) {
+        voleith_qs_gf_mul(tmp1, G, delta, lambda);
+        memcpy(G, tmp1, nb);
+    }
+
     zk_hash_update(bctx, G, tmp1, tmp2);
 
     free(pow_s);
@@ -492,18 +520,19 @@ syndrome_accumulate_v(zk_hash_ctx *bctx, const voleith_syndrome_entry_bit_t *sy,
 static int
 syndrome_accumulate_v_ref(zk_hash_ctx *bctx,
                           const voleith_syndrome_entry_bit_t *sy,
-                          const wire_id *sbits, const uint8_t *keys,
+                          const voleith_wire_id *sbits, const uint8_t *keys,
                           const uint8_t *delta, unsigned int lambda,
-                          unsigned int nb, uint8_t *tmp1, uint8_t *tmp2)
+                          unsigned int nb, unsigned int deg, uint8_t *tmp1,
+                          uint8_t *tmp2)
 {
     unsigned int w = sy->idx_bits;
     uint32_t p = sy->p;
     uint32_t n = sy->n0 * p;
     size_t block_bytes = ((size_t)p + 7u) / 8u;
-    const wire_id *idx = sbits + sy->idx_off;
-    const wire_id *swires = sbits + sy->s_off;
+    const voleith_wire_id *idx = sbits + sy->idx_off;
+    const voleith_wire_id *swires = sbits + sy->s_off;
 
-    if (w > VOLEITH_QS_D_MAX - 1u)
+    if (w > VOLEITH_QS_D_MAX - 1u || w > deg || w == 0)
         return -1;
 
     uint8_t dpow_w1[32];
@@ -576,6 +605,11 @@ syndrome_accumulate_v_ref(zk_hash_ctx *bctx,
         voleith_qs_gf_mul(tmp1, dpow_w1, keys + (size_t)swires[j] * nb, lambda);
         for (unsigned int m = 0; m < nb; m++)
             Gj[m] ^= tmp1[m];
+        /* Raise the degree-w evaluation to the check degree. */
+        for (unsigned int i = w; i < deg; i++) {
+            voleith_qs_gf_mul(tmp1, Gj, delta, lambda);
+            memcpy(Gj, tmp1, nb);
+        }
         zk_hash_update(bctx, Gj, tmp1, tmp2);
     }
 
@@ -585,23 +619,69 @@ syndrome_accumulate_v_ref(zk_hash_ctx *bctx,
 }
 
 /*
+ * The less-than polynomial of a VOLEITH_HIGHDEG_LT entry at delta, on the
+ * q-values: the mirror of lt_poly_p (prover.c), with key[x] in place of the
+ * line L_x and delta in place of X.  ws[0..w-1] are the bits of a and
+ * ws[w..2w-1] the bits of b, most significant first; dpow[i] = delta^i for
+ * i = 0..w-1.
+ *
+ *   G(delta) = sum_i delta^(w-1-i) * key[a_i] * (key[b_i] + delta) * pre_i
+ *              + delta * pre_w,     pre_i = prod_{j<i} (key[a_j] + key[b_j] + delta)
+ */
+static void
+lt_eval_v(uint8_t *out, const voleith_wire_id *ws, unsigned int w,
+          const uint8_t *keys, const uint8_t *delta, const uint8_t (*dpow)[32],
+          unsigned int lambda, unsigned int nb)
+{
+    uint8_t pre[32], g[32], nbv[32], eq[32], gt[32], t[32], u[32];
+
+    memset(g, 0, nb);
+    memset(pre, 0, nb);
+    pre[0] = 0x01; /* pre_0 = 1 */
+
+    for (unsigned int i = 0; i < w; i++) {
+        const uint8_t *ka = keys + (size_t)ws[i] * nb;
+        const uint8_t *kb = keys + (size_t)ws[w + i] * nb;
+
+        for (unsigned int k = 0; k < nb; k++) {
+            nbv[k] = kb[k] ^ delta[k];
+            eq[k] = ka[k] ^ kb[k] ^ delta[k];
+        }
+        /* g += delta^(w-1-i) * key[a_i] * (key[b_i] + delta) * pre_i */
+        gf_mul_v(gt, ka, nbv, lambda);
+        gf_mul_v(t, gt, pre, lambda);
+        gf_mul_v(u, t, dpow[w - 1u - i], lambda);
+        for (unsigned int k = 0; k < nb; k++)
+            g[k] ^= u[k];
+        /* pre_(i+1) = pre_i * (key[a_i] + key[b_i] + delta) */
+        gf_mul_v(t, pre, eq, lambda);
+        memcpy(pre, t, nb);
+    }
+    /* g += delta * pre_w */
+    gf_mul_v(t, pre, delta, lambda);
+    for (unsigned int k = 0; k < nb; k++)
+        out[k] = g[k] ^ t[k];
+}
+
+/*
  * Read-only view of the verifier accumulate, with the unified-item-index
  * boundaries (dual of the prover's accum_ctx; same five groups and order).
  */
 typedef struct {
-    const wire_entry_t *wires;
+    const voleith_wire_entry_t *wires;
     const uint8_t *keys;
     const uint8_t *Q_T;
     const uint8_t *d; /* correction bits (proof's d field) */
     const uint8_t *delta;
+    const uint8_t (*dpow)[32]; /* dpow[i] = delta^i, i = 0..cdeg */
     unsigned int lambda, nb, deg;
-    int v3;
-    const wire_id *and_wires;
-    const wire_id *zero_wa;
+    unsigned int cdeg; /* check degree D: deg on v3, deg + 1 on v2 */
+    const voleith_wire_id *and_wires;
+    const voleith_wire_id *zero_wa;
     const voleith_highdeg_entry_t *hd;
-    const wire_id *hdw;
+    const voleith_wire_id *hdw;
     const voleith_syndrome_entry_bit_t *sy;
-    const wire_id *sbits;
+    const voleith_wire_id *sbits;
     int syn_ref_mode;
     size_t c1, c2, c3, c4, c5;
 } accum_ctx_v;
@@ -613,6 +693,7 @@ accum_range_v(zk_hash_ctx *b, const accum_ctx_v *A, size_t g0, size_t g1)
 {
     unsigned int nb = A->nb;
     unsigned int deg = A->deg;
+    unsigned int cdeg = A->cdeg;
     unsigned int lambda = A->lambda;
     const uint8_t *keys = A->keys;
     const uint8_t *delta = A->delta;
@@ -633,37 +714,43 @@ accum_range_v(zk_hash_ctx *b, const accum_ctx_v *A, size_t g0, size_t g1)
             voleith_qs_bitness_verify(gz, gw, delta, deg, lambda);
             zk_hash_update(b, gz, tmp1, tmp2);
         } else if (g < A->c2) {
-            /* AND gate: key[a]*key[b] + (v3 ? delta*key[c] : key[c]). */
-            wire_id w = A->and_wires[g - A->c1];
-            const wire_entry_t *e = &A->wires[w];
+            /* AND gate: (key[a]*key[b] + delta*key[c]) * delta^(D-2). */
+            voleith_wire_id w = A->and_wires[g - A->c1];
+            const voleith_wire_entry_t *e = &A->wires[w];
             const uint8_t *ka = keys + (size_t)e->a * nb;
             const uint8_t *kb = keys + (size_t)e->b * nb;
             const uint8_t *kc = keys + (size_t)w * nb;
             uint8_t prod[32], contrib[32], dkc[32];
 
             gf_mul_v(prod, ka, kb, lambda);
-            if (A->v3) {
-                gf_mul_v(dkc, delta, kc, lambda);
-                for (unsigned int k = 0; k < nb; k++)
-                    contrib[k] = prod[k] ^ dkc[k];
-            } else {
-                for (unsigned int k = 0; k < nb; k++)
-                    contrib[k] = prod[k] ^ kc[k];
+            gf_mul_v(dkc, delta, kc, lambda);
+            for (unsigned int k = 0; k < nb; k++)
+                contrib[k] = prod[k] ^ dkc[k];
+            if (cdeg > 2u) {
+                gf_mul_v(prod, contrib, A->dpow[cdeg - 2u], lambda);
+                memcpy(contrib, prod, nb);
             }
             zk_hash_update(b, contrib, tmp1, tmp2);
         } else if (g < A->c3) {
-            /* assert_zero: key[w]. */
-            wire_id wa = A->zero_wa[g - A->c2];
-            zk_hash_update(b, keys + (size_t)wa * nb, tmp1, tmp2);
+            /* assert_zero: key[w] * delta^(D-1). */
+            voleith_wire_id wa = A->zero_wa[g - A->c2];
+            uint8_t contrib[32];
+
+            gf_mul_v(contrib, keys + (size_t)wa * nb, A->dpow[cdeg - 1u],
+                     lambda);
+            zk_hash_update(b, contrib, tmp1, tmp2);
         } else if (g < A->c4) {
             /* high-degree constraint on the q-values. */
             const voleith_highdeg_entry_t *en = &A->hd[g - A->c3];
-            const wire_id *ws = A->hdw + en->wires_off;
+            const voleith_wire_id *ws = A->hdw + en->wires_off;
             uint8_t prod[32], t[32];
-            unsigned int lift = deg - en->degree;
 
             if (en->relation == VOLEITH_HIGHDEG_KECCAK_ROUNDMATCH) {
                 size_t half = en->n_wires / 2u;
+                /* The round match has degree KECCAK_RM_COEFFS - 1. */
+                if (cdeg < KECCAK_RM_COEFFS - 1u)
+                    goto done;
+                unsigned int rm_lift = cdeg - (KECCAK_RM_COEFFS - 1u);
                 uint8_t(*qa)[KECCAK_RM_ROW] = calloc(half, sizeof(*qa));
                 uint8_t(*qb)[KECCAK_RM_ROW] = calloc(half, sizeof(*qb));
                 uint8_t(*ov)[KECCAK_RM_ROW] = calloc(half, sizeof(*ov));
@@ -680,23 +767,60 @@ accum_range_v(zk_hash_ctx *b, const accum_ctx_v *A, size_t g0, size_t g1)
                     memcpy(qa[pp], keys + (size_t)ws[pp] * nb, nb);
                     memcpy(qb[pp], keys + (size_t)ws[half + pp] * nb, nb);
                 }
-                voleith_keccak_rm_segment_field(qa, qb, delta, en->aux, ov,
-                                                lambda);
-                for (size_t pp = 0; pp < half; pp++)
+                /* The engine allocates; on failure it leaves ov untouched
+                 * (all zero here).  Hashing that would drop the segment's
+                 * constraints from the check, so fail instead. */
+                if (voleith_keccak_rm_segment_field(qa, qb, delta, en->aux, ov,
+                                                    lambda) != 0) {
+                    free(qa);
+                    free(qb);
+                    free(ov);
+                    goto done;
+                }
+                for (size_t pp = 0; pp < half; pp++) {
+                    if (rm_lift > 0u) {
+                        gf_mul_v(t, ov[pp], A->dpow[rm_lift], lambda);
+                        memcpy(ov[pp], t, nb);
+                    }
                     zk_hash_update(b, ov[pp], tmp1, tmp2);
+                }
                 free(qa);
                 free(qb);
                 free(ov);
                 continue;
             }
 
+            if (en->relation == VOLEITH_HIGHDEG_LT) {
+                unsigned int w = en->n_wires / 2u;
+
+                /* Two w-bit operands; the relation has degree w + 1, which
+                 * must be the entry's degree and at most deg.  One item,
+                 * raised by D - degree (dpow holds delta^0..delta^D). */
+                if (w == 0u || en->n_wires != 2u * w || en->degree != w + 1u ||
+                    en->degree > deg)
+                    goto done;
+                lt_eval_v(prod, ws, w, keys, delta, A->dpow, lambda, nb);
+                if (cdeg > en->degree) {
+                    gf_mul_v(t, prod, A->dpow[cdeg - en->degree], lambda);
+                    memcpy(prod, t, nb);
+                }
+                zk_hash_update(b, prod, tmp1, tmp2);
+                continue;
+            }
+
+            /* Monomial: the product of n_wires keys has degree n_wires,
+             * which must be the entry's degree and at most deg; raised by
+             * D - degree. */
+            if (en->n_wires == 0 || en->n_wires != en->degree ||
+                en->degree > deg)
+                goto done;
             memcpy(prod, keys + (size_t)ws[0] * nb, nb);
             for (uint32_t w = 1; w < en->n_wires; w++) {
                 voleith_qs_gf_mul(t, prod, keys + (size_t)ws[w] * nb, lambda);
                 memcpy(prod, t, nb);
             }
-            for (unsigned int i = 0; i < lift; i++) {
-                voleith_qs_gf_mul(t, prod, delta, lambda);
+            if (cdeg > en->degree) {
+                voleith_qs_gf_mul(t, prod, A->dpow[cdeg - en->degree], lambda);
                 memcpy(prod, t, nb);
             }
             zk_hash_update(b, prod, tmp1, tmp2);
@@ -708,9 +832,9 @@ accum_range_v(zk_hash_ctx *b, const accum_ctx_v *A, size_t g0, size_t g1)
             int r =
                 A->syn_ref_mode
                     ? syndrome_accumulate_v_ref(b, sy, A->sbits, keys, delta,
-                                                lambda, nb, tmp1, tmp2)
+                                                lambda, nb, cdeg, tmp1, tmp2)
                     : syndrome_accumulate_v(b, sy, A->sbits, keys, delta,
-                                            lambda, nb, tmp1, tmp2, NULL);
+                                            lambda, nb, cdeg, tmp1, tmp2, NULL);
             if (r != 0)
                 goto done;
         }
@@ -762,15 +886,15 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                unsigned int lambda, const uint8_t **Q, const uint8_t *d,
                const uint8_t *qbar, const uint8_t *delta,
                const uint8_t *chall_2, const uint8_t *const *a_in,
-               uint8_t *a0_tilde_out, struct ichor_pool *pool)
+               uint8_t *a0_tilde_out, struct ichor_pool *pool, size_t ell_pfx)
 {
     /* v3 (FAEST CRT): qbar are the nmask CRT mask q-shares from
      * VOLEReconstruct; non-NULL selects the v3 path (bit-ness constraints +
      * q_star sourced from the CRT masks instead of the Q correction columns).
-     * v2 passes NULL and is byte-identical to before.
+     * v2 passes NULL.
      *
      * a_in is the degree-generic opening vector (a_in[0] unused): a_in[i] = a_i
-     * for i = 1..open_deg. */
+     * for i = 1..open_deg.  Entries above open_deg are not read. */
     const int v3 = (qbar != NULL);
 
     if (!circuit || !instance || !Q || !d || !delta || !chall_2 || !a_in ||
@@ -781,42 +905,53 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
 
     unsigned int nb = lambda / 8;
 
-    /* deg = max constraint degree d (2 today; opener raises it): drives the
-     * bit-ness lift.  open_deg is the opening count: v2 opens a_1..a_d, v3
-     * (zero-form, dzk+3) opens a_1..a_{d-1} (the degree-d zero error dropped).
-     * open_deg drives the q_star mask count, Step-6, and the a_in check. */
+    /* deg = the circuit's degree d.  cdeg = the check degree D every
+     * constraint is raised to: d on v3, d + 1 on v2.  open_deg = D - 1 is the
+     * number of opened coefficients a_1..a_{D-1} and of mask pairs; the
+     * delta^D coefficient is never sent (FAEST v2.0 Fig. 6.23, v3.0
+     * Fig. 7.19).  open_deg drives the q_star mask count, Step-6, and the a_in
+     * check. */
     unsigned int deg = voleith_circuit_qs_degree(circuit);
-    if (deg > VOLEITH_QS_D_MAX)
+    if (deg < 2u || deg > VOLEITH_QS_D_MAX)
         return -1;
-    unsigned int open_deg = (v3 && deg > 0) ? deg - 1u : deg;
+    unsigned int cdeg = v3 ? deg : deg + 1u;
+    unsigned int open_deg = cdeg - 1u;
     for (unsigned int i = 1; i <= open_deg; i++)
         if (!a_in[i])
             return -1;
     size_t n_wires = voleith_circuit_wire_count(circuit);
     size_t n_witness = voleith_circuit_witness_count(circuit);
     size_t n_and = voleith_circuit_and_gate_count(circuit);
-    size_t ell = n_witness + n_and;
+    /* S8 (SEC-6): ell_pfx derived secret rows (= lambda on the v3 proof path,
+     * 0 for a prefix-free committed vector) are committed ahead of the
+     * circuit's witness as the free-XOR label offset; the circuit's committed
+     * slots shift up by ell_pfx, and bit-ness covers the prefix too (c1 = ell
+     * below).  The verifier never needs the prefix value: it reads the prefix
+     * rows' Q-tags and published d like any committed row.  The caller sizes Q
+     * and d for ell_pfx + the circuit's committed rows. */
+    size_t ell = ell_pfx + n_witness + n_and;
 
-    const wire_entry_t *wires = voleith_circuit_wires(circuit);
-    const constraint_entry_t *constraints =
+    const voleith_wire_entry_t *wires = voleith_circuit_wires(circuit);
+    const voleith_constraint_entry_t *constraints =
         voleith_circuit_constraints(circuit);
     size_t n_constraints = voleith_circuit_constraint_count(circuit);
 
     /* Allocate per-wire keys */
     uint8_t *keys = NULL;
     uint8_t *Q_T = NULL;
-    wire_id *and_wires = NULL;
-    wire_id *zero_wa = NULL;
+    voleith_wire_id *and_wires = NULL;
+    voleith_wire_id *zero_wa = NULL;
 
     keys = calloc(n_wires * nb, 1);
     if (!keys)
         goto oom;
 
     /* Q_T column c = lambda-bit q-tag of committed bit c.  v2 receives Q as
-     * lambda VOLE rows and transposes (ell + 2*lambda columns).  v3 sources
+     * lambda VOLE rows and transposes (ell + d*lambda columns: the committed
+     * bits and the d mask blocks).  v3 sources
      * masks from qbar, so Q carries only the ell witness+and bit-columns in the
      * Q_T-column orientation (CRT-lifted q-tags); gather instead of transpose. */
-    size_t qt_cols = v3 ? ell : (ell + 2 * (size_t)lambda);
+    size_t qt_cols = v3 ? ell : (ell + (size_t)open_deg * lambda);
     if (v3) {
         Q_T = calloc(qt_cols * nb, 1);
         if (!Q_T)
@@ -844,13 +979,14 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
 
         for (size_t w = 0; w < n_wires; w++) {
             uint8_t *key_w = keys + w * nb;
-            const wire_entry_t *e = &wires[w];
+            const voleith_wire_entry_t *e = &wires[w];
 
             switch (e->kind) {
-            case WIRE_KIND_WITNESS: {
-                /* key[w] = col_{witness_idx}_of_Q + delta * d[witness_idx] */
-                memcpy(key_w, Q_T + witness_idx * nb, nb);
-                if (get_bit_v(d, witness_idx)) {
+            case VOLEITH_WIRE_KIND_WITNESS: {
+                /* key[w] = col_{ell_pfx+witness_idx}_of_Q + delta * d[...] (S8) */
+                size_t slot = ell_pfx + witness_idx;
+                memcpy(key_w, Q_T + slot * nb, nb);
+                if (get_bit_v(d, slot)) {
                     /* XOR delta into key[w] */
                     for (unsigned int k = 0; k < nb; k++)
                         key_w[k] ^= delta[k];
@@ -858,7 +994,7 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                 witness_idx++;
                 break;
             }
-            case WIRE_KIND_INSTANCE: {
+            case VOLEITH_WIRE_KIND_INSTANCE: {
                 /* key[w] = delta * v  (v is the public instance bit) */
                 unsigned int v = get_bit_v(instance, instance_idx++);
                 if (v)
@@ -867,7 +1003,7 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                     memset(key_w, 0, nb);
                 break;
             }
-            case WIRE_KIND_CONST: {
+            case VOLEITH_WIRE_KIND_CONST: {
                 /* key[w] = delta * v */
                 if (e->const_bit)
                     memcpy(key_w, delta, nb);
@@ -875,7 +1011,7 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                     memset(key_w, 0, nb);
                 break;
             }
-            case WIRE_KIND_XOR: {
+            case VOLEITH_WIRE_KIND_XOR: {
                 /* key[out] = key[a] + key[b] */
                 const uint8_t *ka = keys + e->a * nb;
                 const uint8_t *kb = keys + e->b * nb;
@@ -883,9 +1019,9 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                     key_w[k] = ka[k] ^ kb[k];
                 break;
             }
-            case WIRE_KIND_AND: {
-                /* key[out] = col_{n_witness+and_idx}_of_Q + delta * d[...] */
-                size_t slot = n_witness + and_idx;
+            case VOLEITH_WIRE_KIND_AND: {
+                /* key[out] = col_{ell_pfx+n_witness+and_idx}_of_Q + d*delta (S8) */
+                size_t slot = ell_pfx + n_witness + and_idx;
                 memcpy(key_w, Q_T + slot * nb, nb);
                 if (get_bit_v(d, slot)) {
                     for (unsigned int k = 0; k < nb; k++)
@@ -894,7 +1030,7 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                 and_idx++;
                 break;
             }
-            case WIRE_KIND_NOT: {
+            case VOLEITH_WIRE_KIND_NOT: {
                 /* key[out] = key[a] + delta */
                 const uint8_t *ka = keys + e->a * nb;
                 for (unsigned int k = 0; k < nb; k++)
@@ -906,10 +1042,8 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
     }
 
     /* ------------------------------------------------------------------
-     * Step 2: Accumulate AND gate checks into zk_hash.
-     *
-     * For AND gate (a AND b = c):
-     *   contribute key[a]*key[b] + key[c]
+     * Step 2: Accumulate the constraints into zk_hash (accum_range_v; the
+     * contribution of each constraint kind is in the file header).
      * ------------------------------------------------------------------ */
     /* Precompute the item-index arrays (dual of the prover): AND output wires
      * in wire order, assert_zero constrained wires in constraint order. */
@@ -917,7 +1051,7 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
     size_t n_sy = voleith_circuit_syndrome_bit_count(circuit);
     size_t n_zero = 0;
     for (size_t ci = 0; ci < n_constraints; ci++)
-        if (constraints[ci].kind == CONSTRAINT_ZERO)
+        if (constraints[ci].kind == VOLEITH_CONSTRAINT_ZERO)
             n_zero++;
     if (n_and) {
         and_wires = calloc(n_and, sizeof(*and_wires));
@@ -932,15 +1066,22 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
     {
         size_t ai = 0, zi = 0;
         for (size_t w = 0; w < n_wires; w++)
-            if (wires[w].kind == WIRE_KIND_AND)
-                and_wires[ai++] = (wire_id)w;
+            if (wires[w].kind == VOLEITH_WIRE_KIND_AND)
+                and_wires[ai++] = (voleith_wire_id)w;
         for (size_t ci = 0; ci < n_constraints; ci++)
-            if (constraints[ci].kind == CONSTRAINT_ZERO)
+            if (constraints[ci].kind == VOLEITH_CONSTRAINT_ZERO)
                 zero_wa[zi++] = constraints[ci].a;
     }
 
     zk_hash_ctx bctx;
     zk_hash_init(&bctx, chall_2, lambda);
+
+    /* dpow[i] = delta^i for i = 0..cdeg: the raising factors. */
+    uint8_t dpow[VOLEITH_QS_COEFFS_MAX + 1u][32];
+    memset(dpow[0], 0, sizeof(dpow[0]));
+    dpow[0][0] = 0x01;
+    for (unsigned int i = 1; i <= cdeg; i++)
+        gf_mul_v(dpow[i], dpow[i - 1u], delta, lambda);
 
     accum_ctx_v A;
     A.wires = wires;
@@ -948,10 +1089,11 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
     A.Q_T = Q_T;
     A.d = d;
     A.delta = delta;
+    A.dpow = (const uint8_t(*)[32])dpow;
     A.lambda = lambda;
     A.nb = nb;
     A.deg = deg;
-    A.v3 = v3;
+    A.cdeg = cdeg;
     A.and_wires = and_wires;
     A.zero_wa = zero_wa;
     A.hd = voleith_circuit_highdeg_entries(circuit);
@@ -990,14 +1132,6 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                 free(offs);
                 goto oom;
             }
-
-            /*
-             * Build the Keccak round-match theta^{-1} table now, on this serial
-             * thread, so the lazy build inside the high-degree workers never
-             * runs concurrently (the pool dispatch below is a happens-before
-             * edge, so the workers only read the table).  No-op if unused.
-             */
-            voleith_keccak_rm_init();
 
             /* Partition only the light groups [0, c4); the syndrome group
              * [c4, c5) is a separate pooled phase below (its t-index loop
@@ -1043,10 +1177,10 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
                 int r = A.syn_ref_mode
                             ? syndrome_accumulate_v_ref(&bctx, sy, A.sbits,
                                                         A.keys, A.delta, lambda,
-                                                        nb, tmp1, tmp2)
+                                                        nb, A.cdeg, tmp1, tmp2)
                             : syndrome_accumulate_v(&bctx, sy, A.sbits, A.keys,
-                                                    A.delta, lambda, nb, tmp1,
-                                                    tmp2, pool);
+                                                    A.delta, lambda, nb, A.cdeg,
+                                                    tmp1, tmp2, pool);
                 if (r != 0)
                     goto oom;
             }
@@ -1054,10 +1188,10 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
     }
 
     /* ------------------------------------------------------------------
-     * Step 4: Compute the q_star correction from Q columns beyond ell over d
-     * mask blocks (QS_DEGREE_D_DESIGN section 11, verifier side):
-     *   q_star = sum_{j=0..d-1} delta^j * q_star_j,  q_star_j = sum_poly(block j)
-     * At d=2: q_star_0 + delta * q_star_1 (byte-identical to the prior form).
+     * Step 4: Compute the q_star correction from the D-1 mask pairs (v2: the
+     * Q columns beyond ell, one block of lambda columns per pair; v3: qbar):
+     *   q_star = sum_{j=0..D-2} delta^j * q_star_j,  q_star_j = sum_poly(block j)
+     * v2 at d=2: q_star_0 + delta * q_star_1.
      * ------------------------------------------------------------------ */
     uint8_t q_star[32];
     {
@@ -1065,7 +1199,7 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
 
         /* q_star_j: v2 folds the Q correction columns of block j; v3 reads the
          * CRT mask q-share qbar[j] directly.  j = 0 term (delta^0 = 1).  The
-         * number of blocks is the opening count (d for v2, d-1 for v3). */
+         * number of blocks is the opening count D-1 (d for v2, d-1 for v3). */
         if (v3)
             memcpy(q_star, qbar, nb);
         else
@@ -1095,8 +1229,9 @@ qs_verify_impl(const voleith_circuit_t *circuit, const uint8_t *instance,
     voleith_secure_zero(&bctx, sizeof(bctx));
 
     /* ------------------------------------------------------------------
-     * Step 6: a0_tilde_out = q_tilde + sum_{i=1..open_deg} delta^i * a_i_tilde.
-     * v2 at d=2: q_tilde + delta*a1 + delta^2*a2; v3 drops the degree-d term.
+     * Step 6: a0_tilde_out = q_tilde + sum_{i=1..D-1} delta^i * a_i_tilde.
+     * v2 at d=2: q_tilde + delta*a1 + delta^2*a2.  No delta^D term: that
+     * coefficient is never sent.
      * ------------------------------------------------------------------ */
     {
         uint8_t delta_pow[32], term[32];
@@ -1133,11 +1268,13 @@ voleith_qs_verify(const voleith_circuit_t *circuit, const uint8_t *instance,
                   const uint8_t *a1_tilde, const uint8_t *a2_tilde,
                   uint8_t *a0_tilde_out)
 {
-    /* v2 degree-2 public API preserved: adapt a1/a2 to the degree-generic
-     * a_in[] the impl now takes (a_in[0] unused). */
+    /* Degree-2 entry (v2 check degree 3): the proof carries a_1 and a_2.  A
+     * circuit of another degree needs the degree-generic entry. */
     const uint8_t *a_in[3] = {NULL, a1_tilde, a2_tilde};
+    if (!circuit || voleith_circuit_qs_degree(circuit) != 2u)
+        return -1;
     return qs_verify_impl(circuit, instance, lambda, Q, d, NULL, delta, chall_2,
-                          a_in, a0_tilde_out, NULL);
+                          a_in, a0_tilde_out, NULL, 0);
 }
 
 int
@@ -1148,14 +1285,16 @@ voleith_qs_verify_ex(const voleith_circuit_t *circuit, const uint8_t *instance,
                      uint8_t *a0_tilde_out, struct ichor_pool *pool)
 {
     const uint8_t *a_in[3] = {NULL, a1_tilde, a2_tilde};
+    if (!circuit || voleith_circuit_qs_degree(circuit) != 2u)
+        return -1;
     return qs_verify_impl(circuit, instance, lambda, Q, d, NULL, delta, chall_2,
-                          a_in, a0_tilde_out, pool);
+                          a_in, a0_tilde_out, pool, 0);
 }
 
 /*
  * FAEST v3 (CRT) QuickSilver verify (base GF(2)).  As voleith_qs_verify, but
  * q_star comes from the CRT mask q-shares qbar (the nmask masks from
- * VOLEReconstruct; zero-form: first d-1 response, last 4 consistency-check)
+ * VOLEReconstruct: first d-1 response, last 4 consistency-check)
  * rather than the Q correction columns, and the ell committed-bit bit-ness
  * constraints are prepended (spec Figs 7.18/7.19).  Q carries only the ell
  * witness+and bit-columns (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.
@@ -1171,7 +1310,7 @@ voleith_qs_verify_crt(const voleith_circuit_t *circuit, const uint8_t *instance,
     if (!qbar)
         return -1;
     return qs_verify_impl(circuit, instance, lambda, Q, d, qbar, delta, chall_2,
-                          a_in, a0_tilde_out, NULL);
+                          a_in, a0_tilde_out, NULL, 0);
 }
 
 int
@@ -1180,10 +1319,11 @@ voleith_qs_verify_crt_ex(const voleith_circuit_t *circuit,
                          const uint8_t **Q, const uint8_t *d,
                          const uint8_t *qbar, const uint8_t *delta,
                          const uint8_t *chall_2, const uint8_t *const *a_in,
-                         uint8_t *a0_tilde_out, struct ichor_pool *pool)
+                         uint8_t *a0_tilde_out, struct ichor_pool *pool,
+                         size_t ell_pfx)
 {
     if (!qbar)
         return -1;
     return qs_verify_impl(circuit, instance, lambda, Q, d, qbar, delta, chall_2,
-                          a_in, a0_tilde_out, pool);
+                          a_in, a0_tilde_out, pool, ell_pfx);
 }

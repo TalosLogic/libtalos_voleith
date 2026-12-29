@@ -52,12 +52,12 @@ check(const char *name, int cond)
 }
 
 /*
- * A minimal crypto-v1 circuit: one external witness byte (%a), one call to
+ * A minimal circuit: one external witness byte (%a), one call to
  * aes/sbox producing %b.  The sbox adds one internal inv-witness (slot 1).
  * Total witness count = 2; external count = 1.
  */
 #define SBOX_SRC                                                               \
-    ".shipshape 1\n"                                                           \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"                                                       \
     "WITNESS -> %a : byte\n"                                                   \
@@ -67,18 +67,18 @@ check(const char *name, int cond)
 #define SBOX_REGISTRY_IDX 0u
 
 /*
- * A small PARAMETRIC circuit: cmac/aes_128 with a 4-byte message.
+ * A small PARAMETRIC circuit: cmac/aes_128_norm with a 4-byte message.
  * Inputs: key byte[16] + msg byte[4] = 20 input wires total.
  * Used only to verify that n_inputs is recorded for PARAMETRIC entries.
  */
 #define CMAC_MSG_LEN 4
 #define CMAC_SRC                                                               \
-    ".shipshape 1\n"                                                           \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"                                                       \
     "WITNESS -> %key : byte[16]\n"                                             \
     "WITNESS -> %msg : byte[4]\n"                                              \
-    "stdlib/crypto/cmac/aes_128(%key, %msg) -> %tag\n"
+    "stdlib/crypto/cmac/aes_128_norm(%key, %msg) -> %tag\n"
 
 /* Static invocation counter and captured ext for the observable test backend. */
 static int s_backend_call_count = 0;
@@ -130,7 +130,7 @@ test_register_api(void)
                                             NULL) != 0);
 
     /* Valid registration returns 0. */
-    r = voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, hash);
+    r = voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, NULL, hash);
     check("register: body_hash lookup succeeds", r == 0);
     check("register: valid registration returns 0",
           voleith_shipshape_witgen_register("stdlib/crypto/aes/sbox", hash,
@@ -209,7 +209,7 @@ test_case_b_wrong_hash(void)
     check("case B: baseline witness_gen succeeded", 1);
 
     /* Obtain the correct hash and flip one byte to make it wrong. */
-    r = voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, hash);
+    r = voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, NULL, hash);
     check("case B: body_hash lookup succeeds", r == 0);
     hash[0] ^= 0xff; /* deliberate corruption */
 
@@ -277,7 +277,7 @@ test_case_a_correct_hash(void)
      * the registry freeze CI enforces; this test confirms they match
      * incidentally.
      */
-    r = voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, hash);
+    r = voleith_shipshape_registry_body_hash(SBOX_REGISTRY_IDX, 0, NULL, hash);
     check("case A: body_hash lookup succeeds", r == 0);
 
     voleith_shipshape_witgen_reset();
@@ -342,7 +342,7 @@ test_table_full(void)
 /* ================================================================
  * Group E: PARAMETRIC recording (W8.3a).
  *
- * cmac/aes_128(%key, %msg) with key=byte[16], msg=byte[4].
+ * cmac/aes_128_norm(%key, %msg) with key=byte[16], msg=byte[4].
  * n_inputs must be 16+4 = 20.  PARAMETRIC does not dispatch in W8.3a,
  * but inputs MUST be recorded by the parser.
  * ================================================================ */
@@ -354,14 +354,14 @@ test_parametric_inputs_recorded(void)
     int r;
 
     r = voleith_shipshape_parse_buffer(&p, CMAC_SRC, 0, NULL);
-    check("parametric: parse cmac/aes_128 circuit succeeds", r == 0);
+    check("parametric: parse cmac/aes_128_norm circuit succeeds", r == 0);
 
     if (r == 0) {
         check("parametric: region count is 1", p.n_regions == 1);
         check("parametric: inputs != NULL",
               p.n_regions >= 1 && p.regions[0].inputs != NULL);
         /*
-         * cmac/aes_128 signature: (key : byte[16], msg : byte[n]).
+         * cmac/aes_128_norm signature: (key : byte[16], msg : byte[n]).
          * With %key byte[16] and %msg byte[4], total inputs = 16 + 4 = 20.
          */
         check("parametric: n_inputs == 20 (16 key + 4 msg)",

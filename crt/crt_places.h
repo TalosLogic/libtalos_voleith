@@ -71,11 +71,11 @@ typedef struct {
 
 /*
  * Choose the extra-place portfolio for the parameter set described by
- * *t (which must already be built by vcrt_build, so its tree moduli are
+ * *t (which must already be built by voleith_vcrt_build, so its tree moduli are
  * available for exclusion).  Fills *pf in portfolio order.  Returns 0 on
  * success, -1 on a NULL argument or if no portfolio covers the deficit
  * within the search bounds (which does not happen for the shipped sets).
  */
-int vcrt_portfolio_build(const vcrt_tables_t *t, vcrt_portfolio_t *pf);
+int voleith_vcrt_portfolio_build(const vcrt_tables_t *t, vcrt_portfolio_t *pf);
 
 #endif /* VOLEITH_CRT_PLACES_H */

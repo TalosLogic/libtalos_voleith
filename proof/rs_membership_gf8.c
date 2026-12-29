@@ -17,12 +17,29 @@
 #include "rs_membership_gf8.h"
 
 #include "../circuits/merkle_vt_gf8_helpers.h"
+#include "../core/ct_mask.h"
 #include "../core/hash.h"
+#include "../core/stack_scrub.h"
 #include "../core/util.h"
 
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
+
+/*
+ * 1 when the leaf function of `vt` takes a preimage of `bytes` bytes: at
+ * most its block when it has one, exactly its fixed width when it has only
+ * that, any length for a variable-leaf vt.
+ */
+static int
+leaf_width_ok(const voleith_node_hash_vt *vt, size_t bytes)
+{
+    if (vt->leaf_block_bytes != 0)
+        return bytes <= vt->leaf_block_bytes;
+    if (vt->fixed_leaf_bytes != 0)
+        return bytes == vt->fixed_leaf_bytes;
+    return 1;
+}
 
 int
 voleith_rs_membership_validate_structural(
@@ -36,6 +53,18 @@ voleith_rs_membership_validate_structural(
     if (cfg->depth_m == 0 || cfg->depth_m > VOLEITH_RS_MEMBERSHIP_MAX_DEPTH)
         return -1;
     if (cfg->depth_r > VOLEITH_RS_MEMBERSHIP_MAX_DEPTH)
+        return -1;
+
+    /*
+     * The revocation leaf is tree_hash over the record
+     * value || next_value || next_index, 2 * node_bytes + index bytes.  A
+     * fixed-width leaf hash with a smaller block cannot hash it (leaf_hash
+     * returns -1 and the leaf circuit marks the circuit failed), so the
+     * configuration is rejected here.
+     */
+    if (cfg->depth_r > 0 &&
+        !leaf_width_ok(cfg->tree_hash, 2u * cfg->tree_hash->node_bytes +
+                                           VOLEITH_RSV1_REV_INDEX_BYTES))
         return -1;
 
     if (cfg->sk_bytes == 0)
@@ -119,18 +148,45 @@ voleith_rs_membership_absorb_canonical(
     (void)rc;
 }
 
-int
-voleith_rs_membership_pack_witness(
+/*
+ * One level of a path walk: the witness of the node hash over `current` and
+ * its sibling, and `current` replaced by that hash.  `dir` is a bit of a
+ * leaf index, which is the signer's secret (its own position, or that of
+ * its neighbour in the revocation set): the pair is ordered under a mask,
+ * with no branch on the bit and no address chosen by it (core/ct_mask.h).
+ */
+static int
+walk_level(const voleith_node_hash_vt *vt, uint8_t *current, const uint8_t *sib,
+           unsigned int dir, uint8_t *invin)
+{
+    uint8_t lr[2u * VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t next[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    size_t W = vt->node_bytes;
+    int rc = -1;
+
+    voleith_ct_order_pair(lr, current, sib, W, dir);
+    if (vt->inode_build_witness(lr, lr + W, invin) == 0 &&
+        vt->inode_hash(lr, lr + W, next) == 0) {
+        memcpy(current, next, W);
+        rc = 0;
+    }
+    voleith_secure_zero(lr, sizeof(lr));
+    voleith_secure_zero(next, sizeof(next));
+    return rc;
+}
+
+VOLEITH_SECRET_BODY static int
+voleith_rs_membership_pack_witness_body(
     const voleith_rs_membership_config_t *cfg,
     const voleith_rs_membership_layout_t *layout, const uint8_t *sk,
     const voleith_rs_membership_path_t *membership,
     const voleith_rs_membership_path_t *revocation, uint8_t *witness_out)
 {
+    voleith_builder_enter();
     const voleith_node_hash_vt *owf_vt;
     const voleith_node_hash_vt *tree_vt;
     size_t W;
-    uint8_t current[MERKLE_VT_MAX_NODE_BYTES];
-    uint8_t next[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t current[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
 
     if (cfg == NULL || layout == NULL || sk == NULL || membership == NULL ||
         membership->siblings == NULL || witness_out == NULL)
@@ -169,7 +225,7 @@ voleith_rs_membership_pack_witness(
     tree_vt = cfg->tree_hash;
     owf_vt = cfg->owf_hash ? cfg->owf_hash : cfg->tree_hash;
     W = tree_vt->node_bytes;
-    if (W > MERKLE_VT_MAX_NODE_BYTES)
+    if (W > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
 
     /* 1. sk */
@@ -197,23 +253,20 @@ voleith_rs_membership_pack_witness(
 
     for (size_t k = 0; k < layout->depth_m; k++) {
         const uint8_t *sib = membership->siblings + k * W;
-        uint8_t dir = (uint8_t)((membership->leaf_index >> k) & 1u);
-        const uint8_t *L = dir ? sib : current;
-        const uint8_t *R = dir ? current : sib;
+        unsigned int dir = (unsigned int)((membership->leaf_index >> k) & 1u);
         uint8_t *invin = witness_out + layout->path_invin_off +
                          k * layout->path_invin_per_level;
 
-        if (tree_vt->inode_build_witness(L, R, invin) != 0)
+        if (walk_level(tree_vt, current, sib, dir, invin) != 0) {
+            voleith_secure_zero(current, sizeof(current));
             return -1;
-        if (tree_vt->inode_hash(L, R, next) != 0)
-            return -1;
-        memcpy(current, next, W);
+        }
     }
 
     /* 6-10. Revocation slots. */
     if (cfg->depth_r > 0) {
         const size_t IDX = layout->rev_index_bytes;
-        uint8_t leaf_data[2 * MERKLE_VT_MAX_NODE_BYTES +
+        uint8_t leaf_data[2 * VOLEITH_MERKLE_VT_MAX_NODE_BYTES +
                           VOLEITH_RSV1_REV_INDEX_BYTES];
         size_t leaf_data_bytes = 2 * W + IDX;
 
@@ -243,7 +296,6 @@ voleith_rs_membership_pack_witness(
                                             layout->rev_leaf_invin_off) != 0) {
             voleith_secure_zero(leaf_data, sizeof(leaf_data));
             voleith_secure_zero(current, sizeof(current));
-            voleith_secure_zero(next, sizeof(next));
             return -1;
         }
 
@@ -251,37 +303,43 @@ voleith_rs_membership_pack_witness(
         if (tree_vt->leaf_hash(leaf_data, leaf_data_bytes, current) != 0) {
             voleith_secure_zero(leaf_data, sizeof(leaf_data));
             voleith_secure_zero(current, sizeof(current));
-            voleith_secure_zero(next, sizeof(next));
             return -1;
         }
 
         for (size_t k = 0; k < layout->depth_r; k++) {
             const uint8_t *sib = revocation->rev_siblings + k * W;
-            uint8_t dir = (uint8_t)((revocation->rev_adj_leaf_index >> k) & 1u);
-            const uint8_t *L = dir ? sib : current;
-            const uint8_t *R = dir ? current : sib;
+            unsigned int dir =
+                (unsigned int)((revocation->rev_adj_leaf_index >> k) & 1u);
             uint8_t *invin = witness_out + layout->rev_path_invin_off +
                              k * layout->rev_path_invin_per_level;
 
-            if (tree_vt->inode_build_witness(L, R, invin) != 0) {
+            if (walk_level(tree_vt, current, sib, dir, invin) != 0) {
                 voleith_secure_zero(leaf_data, sizeof(leaf_data));
                 voleith_secure_zero(current, sizeof(current));
-                voleith_secure_zero(next, sizeof(next));
                 return -1;
             }
-            if (tree_vt->inode_hash(L, R, next) != 0) {
-                voleith_secure_zero(leaf_data, sizeof(leaf_data));
-                voleith_secure_zero(current, sizeof(current));
-                voleith_secure_zero(next, sizeof(next));
-                return -1;
-            }
-            memcpy(current, next, W);
         }
 
         voleith_secure_zero(leaf_data, sizeof(leaf_data));
     }
 
     voleith_secure_zero(current, sizeof(current));
-    voleith_secure_zero(next, sizeof(next));
     return 0;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_membership_pack_witness(
+    const voleith_rs_membership_config_t *cfg,
+    const voleith_rs_membership_layout_t *layout, const uint8_t *sk,
+    const voleith_rs_membership_path_t *membership,
+    const voleith_rs_membership_path_t *revocation, uint8_t *witness_out)
+{
+    int rc;
+
+    rc = voleith_rs_membership_pack_witness_body(cfg, layout, sk, membership,
+                                                 revocation, witness_out);
+    voleith_builder_leave();
+    return rc;
 }

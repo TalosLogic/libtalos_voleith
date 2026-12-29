@@ -653,18 +653,13 @@ test_bavc_leaf_coms_distinct(void)
     uint8_t seed[16] = {0x42};
     uint8_t iv[16] = {0};
 
-    /* Use small tree for O(L^2) comparison: tau=2, w_grind=0, n_leafcom=2
-     * k = floor(128/2) + 1 = 65, tau1 = 0, tau0 = 2
-     * L = 2 * 2^64 - way too big! Use a custom small test instead.
-     */
-
-    /* Manually use small params: tau=16, w_grind=120 to get small L
-     * effective = 128-120 = 8, k = 8/16 + 1 = 1
-     * tau1 = 8 mod 16 = 8, tau0 = 8
-     * L = 8*2 + 8*1 = 24
+    /* EM-128f (L = 3,072; of the named tuples only that of EM-128f v3 has
+     * fewer leaves, 2,304): the comparison of all pairs is 4.7 million
+     * memcmp calls.
+     * voleith_vc_params_init takes the tuples of the named sets only.
      */
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, 128, 16, 8, 2, 112);
 
     voleith_bavc_t result;
     voleith_bavc_commit(&result, &p, seed, iv, NULL);
@@ -679,7 +674,7 @@ test_bavc_leaf_coms_distinct(void)
             }
         }
     }
-    check("bavc_commit: all leaf commitments are distinct (L=24)", ok);
+    check("bavc_commit: all leaf commitments are distinct (L=3072)", ok);
 
     voleith_bavc_free(&result);
 }
@@ -794,15 +789,15 @@ test_bavc_commit_threaded_parity(void)
  * ================================================================ */
 
 /*
- * Helper: commit with small params (L=24) and return challenge indices.
- * Uses tau=16, w_grind=120 so L = 8*2 + 8*1 = 24.
- * i_delta[i] = i % N_i (simple deterministic challenge).
+ * Helper: commit on EM-128f (tau = 16, L = 3,072) and return challenge
+ * indices.  i_delta[i] = i % N_i (a deterministic challenge; it opens 67
+ * nodes, below T_open = 112).
  */
 static void
 setup_small_commit(voleith_vc_params_t *p, voleith_bavc_t *result,
                    size_t *i_delta)
 {
-    voleith_vc_params_init(p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(p, 128, 16, 8, 2, 112);
 
     uint8_t seed[16];
     memset(seed, 0xAA, 16);
@@ -967,7 +962,7 @@ static void
 test_bavc_opening_size(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, 128, 16, 8, 2, 112);
 
     size_t sb = (size_t)p.lambda / 8;
     size_t expected =
@@ -1036,7 +1031,7 @@ static void
 test_bavc_open_varied_indices(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, 128, 16, 8, 2, 112);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xCC, 16);
@@ -1046,14 +1041,10 @@ test_bavc_open_varied_indices(void)
     voleith_bavc_commit(&result, &p, seed, iv, NULL);
 
     /*
-     * All-zeros challenge vs a "max index per vector" challenge.  With
-     * w_grind=120, tau=16 the params give k=1, tau1=8, so vectors
-     * 0..7 have N_i=2 and vectors 8..15 have N_i=1.  We can only vary
-     * the first 8 vectors; the rest are forced to 0 (their only legal
-     * value).  Earlier versions of this test set every delta_1[i]=1,
-     * which silently exercised an out-of-range PosInTree call; the
-     * V-12 bounds check in voleith_bavc_open now rejects that, so
-     * this test had to be corrected to stay within range.
+     * All-zeros challenge vs index 1 in every vector.  On EM-128f every
+     * vector has more than one leaf (256 or 128), so all sixteen indexes
+     * differ.  The N_i > 1 test stays: voleith_bavc_open refuses an index
+     * outside its vector (V-12).
      */
     size_t delta_0[16], delta_1[16];
     for (int i = 0; i < p.tau; i++) {
@@ -1080,7 +1071,7 @@ test_bavc_open_varied_indices(void)
  * ================================================================ */
 
 /*
- * Helper: commit, open, and reconstruct with small params.
+ * Helper: commit, open, and reconstruct on EM-128f.
  * Caller must free result, opening, and rec.
  */
 static void
@@ -1088,7 +1079,7 @@ setup_small_roundtrip(voleith_vc_params_t *p, voleith_bavc_t *result,
                       voleith_bavc_opening_t *opening,
                       voleith_bavc_reconstruct_t *rec, size_t *i_delta)
 {
-    voleith_vc_params_init(p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(p, 128, 16, 8, 2, 112);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xAA, 16);
@@ -1256,7 +1247,7 @@ static void
 test_bavc_reconstruct_different_challenge(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, 128, 16, 8, 2, 112);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xAA, 16);
@@ -1293,9 +1284,8 @@ static void
 test_bavc_reconstruct_lambda256(void)
 {
     voleith_vc_params_t p;
-    /* Use very small tree: tau=4, w_grind=252 → effective=4, k=2, tau1=0,
-     * tau0=4, L=4*2=8 */
-    voleith_vc_params_init(&p, 256, 4, 252, 2, 8);
+    /* EM-256f: tau = 32, k = 8, L = 7,168. */
+    voleith_vc_params_init(&p, 256, 32, 8, 2, 234);
 
     uint8_t seed[32], iv[16];
     memset(seed, 0x55, 32);
@@ -1304,7 +1294,9 @@ test_bavc_reconstruct_lambda256(void)
     voleith_bavc_t result;
     voleith_bavc_commit(&result, &p, seed, iv, NULL);
 
-    size_t i_delta[4] = {0, 1, 0, 1};
+    size_t i_delta[32];
+    for (int i = 0; i < p.tau; i++)
+        i_delta[i] = (size_t)(i & 1);
 
     voleith_bavc_opening_t opening;
     voleith_bavc_open(&opening, &result, &p, i_delta);
@@ -1332,7 +1324,7 @@ static void
 test_bavc_reconstruct_tampered_fails(void)
 {
     voleith_vc_params_t p;
-    voleith_vc_params_init(&p, 128, 16, 120, 2, 24);
+    voleith_vc_params_init(&p, 128, 16, 8, 2, 112);
 
     uint8_t seed[16], iv[16];
     memset(seed, 0xAA, 16);

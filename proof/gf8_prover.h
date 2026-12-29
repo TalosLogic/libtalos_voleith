@@ -48,7 +48,7 @@ size_t voleith_gf8_qs_ellhat(const voleith_gf8_circuit_t *circuit,
  * ellhat_bytes for the VOLE kind selected by `params`.  v2 (default):
  * voleith_gf8_qs_ellhat(circuit, params->lambda).  v3 (CRT): ell +
  * ceil(nmask*d0 / 8) (spec Fig 6.1), nmask = circuit QuickSilver degree + 3
- * (zero-form, d_zk + 3 = (d_zk - 1) response masks + 4 KOS-check masks, see
+ * (d_zk + 3 = (d_zk - 1) response masks + 4 KOS-check masks, see
  * FAEST_V3_MIGRATION_DESIGN.md 3c/3d), d0 = voleith_crt_d0(params).  The proof
  * layer calls this; the two-argument
  * form above stays the v2 sizing primitive the tests exercise directly.
@@ -93,12 +93,17 @@ int voleith_gf8_qs_prove(const voleith_gf8_circuit_t *circuit,
  * bit-columns (no correction region).  ubar/vbar are nmask*(lambda/8) bytes.
  * Serial (no threading) for now.
  */
+/* ell_pfx: S8 (SEC-6) derived-prefix elements prepended to the committed
+ * vector (lambda/8 = nb on the v3 proof path, 0 for a prefix-free committed
+ * vector); u / V / d must be sized for ell_pfx + the circuit's committed
+ * elements (V has 8*(ell_pfx + ell) bit-rows). */
 int voleith_gf8_qs_prove_crt(const voleith_gf8_circuit_t *circuit,
                              const uint8_t *witness, const uint8_t *instance,
                              unsigned int lambda, const uint8_t *u,
                              const uint8_t **V, const uint8_t *ubar,
                              const uint8_t *vbar, const uint8_t *chall_2,
-                             uint8_t *d_out, uint8_t *const *a_out);
+                             uint8_t *d_out, uint8_t *const *a_out,
+                             size_t ell_pfx);
 
 /*
  * As voleith_gf8_qs_prove, but threads the QuickSilver accumulate (Steps 4-5)
@@ -134,5 +139,14 @@ int voleith_gf8_qs_prove_ex(const voleith_gf8_circuit_t *circuit,
 int voleith_gf8_qs_compute_d(const voleith_gf8_circuit_t *circuit,
                              const uint8_t *witness, const uint8_t *instance,
                              const uint8_t *u, uint8_t *d_out);
+
+/* S8 (SEC-6): as voleith_gf8_qs_compute_d, prepending ell_pfx derived secret
+ * elements (prefix, ell_pfx bytes) as the first committed elements; the
+ * circuit's d bytes shift up by ell_pfx and d[0..ell_pfx) = prefix XOR u. */
+int voleith_gf8_qs_compute_d_crt(const voleith_gf8_circuit_t *circuit,
+                                 const uint8_t *witness,
+                                 const uint8_t *instance, const uint8_t *u,
+                                 uint8_t *d_out, size_t ell_pfx,
+                                 const uint8_t *prefix);
 
 #endif /* VOLEITH_GF8_PROVER_H */

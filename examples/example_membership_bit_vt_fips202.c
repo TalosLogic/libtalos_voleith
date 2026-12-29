@@ -45,11 +45,7 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC (via bench_util.h) */
 #define _POSIX_C_SOURCE 199309L
-
-#include "merkle_bit_vt_circuit.h"
-#include "node_hash_bit_vt.h"
-#include "circuit.h"
-#include "proof.h" /* v3 param globals */
+#include "voleith.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -84,19 +80,25 @@ bench_report(const char *label, const voleith_params_t *params,
 
     for (int w = 0; w < BENCH_WARMUP; w++) {
         voleith_proof_t p = {0};
-        if (voleith_prove(&p, params, c, witness, instance, label,
-                          strlen(label)) != 0) {
+        if (voleith_prove(&p, params, c, witness,
+                          voleith_circuit_witness_byte_len(c), instance,
+                          voleith_circuit_instance_byte_len(c), label,
+                          strlen(label), NULL, NULL) != 0) {
             fprintf(stderr, "prove failed (warmup) [%s]\n", label);
             return 1;
         }
-        voleith_verify(&p, params, c, instance, label, strlen(label));
+        voleith_verify(&p, params, c, instance,
+                       voleith_circuit_instance_byte_len(c), label,
+                       strlen(label), NULL);
         voleith_proof_free(&p);
     }
     for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
         voleith_proof_t p = {0};
         uint64_t t0 = bench_now_ns();
-        int rc = voleith_prove(&p, params, c, witness, instance, label,
-                               strlen(label));
+        int rc = voleith_prove(&p, params, c, witness,
+                               voleith_circuit_witness_byte_len(c), instance,
+                               voleith_circuit_instance_byte_len(c), label,
+                               strlen(label), NULL, NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0) {
             fprintf(stderr, "prove failed [%s]\n", label);
@@ -110,8 +112,9 @@ bench_report(const char *label, const voleith_params_t *params,
     }
     for (int i = 0; i < BENCH_VERIFY_ITERS; i++) {
         uint64_t t0 = bench_now_ns();
-        int rc =
-            voleith_verify(&kept, params, c, instance, label, strlen(label));
+        int rc = voleith_verify(&kept, params, c, instance,
+                                voleith_circuit_instance_byte_len(c), label,
+                                strlen(label), NULL);
         uint64_t t1 = bench_now_ns();
         if (rc != 0)
             verify_ok = 0;
@@ -152,9 +155,11 @@ run_config(const char *label, const voleith_params_t *params,
     uint8_t *inode_states = calloc((size_t)DEPTH * istate, 1);
     uint8_t path_dirs[DEPTH];
     voleith_circuit_t *c = voleith_circuit_new();
-    wire_id *leaf_w = calloc((size_t)LEAF_BYTES * 8u, sizeof(wire_id));
-    wire_id *node_w = calloc((size_t)DEPTH * W * 8u, sizeof(wire_id));
-    wire_id rootw[NODE_HASH_BIT_VT_MAX_NODE_BITS];
+    voleith_wire_id *leaf_w =
+        calloc((size_t)LEAF_BYTES * 8u, sizeof(voleith_wire_id));
+    voleith_wire_id *node_w =
+        calloc((size_t)DEPTH * W * 8u, sizeof(voleith_wire_id));
+    voleith_wire_id rootw[VOLEITH_NODE_HASH_BIT_VT_MAX_NODE_BITS];
     uint8_t *witness = NULL, *instance = NULL;
     size_t off, i, level;
     int rc = 1;
@@ -193,14 +198,14 @@ run_config(const char *label, const voleith_params_t *params,
         leaf_w[i] = voleith_circuit_add_witness(c);
     for (i = 0; i < (size_t)DEPTH * W * 8u; i++)
         node_w[i] = voleith_circuit_add_witness(c);
-    if (merkle_bit_vt_path_circuit(c, inode_h, leaf_h, leaf_w,
-                                   (size_t)LEAF_BYTES * 8u, node_w, path_dirs,
-                                   DEPTH, rootw) != 0) {
+    if (voleith_merkle_bit_vt_path_circuit(c, inode_h, leaf_h, leaf_w,
+                                           (size_t)LEAF_BYTES * 8u, node_w,
+                                           path_dirs, DEPTH, rootw) != 0) {
         fprintf(stderr, "%s: path_circuit rejected\n", label);
         goto done;
     }
     for (i = 0; i < W * 8u; i++) {
-        wire_id iv = voleith_circuit_add_instance(c);
+        voleith_wire_id iv = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, rootw[i], iv);
     }
     if (!voleith_circuit_ok(c))

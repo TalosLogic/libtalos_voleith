@@ -4,22 +4,19 @@
  *
  * example_grostl_fixed_merkle.c - ZK proof of Merkle path membership
  * using the fixed-input single-compression Grøstl-256 node-hash vt
- * (voleith_node_hash_grostl256_fixed) through the generic vt-driven
+ * (voleith_node_hash_grostl256_fixed_norm) through the generic vt-driven
  * Merkle path circuit (circuits/merkle_vt_gf8_circuit).
  *
  * Counterpart to example_merkle_hirose_gf8.c (Hirose-AES-256, 32-byte
- * nodes, 2^128 CR) and example_merkle_grostl_gf8.c (the older full-hash
- * wide-node Grøstl variants).  The fixed-input construction is
+ * nodes, 2^128 CR).  The fixed-input construction is
  * H = Omega(f(IV, block)): one Grøstl compression of a single block
  * (no Merkle-Damgaard padding), leaf vs inode separated by distinct
- * chaining values IV.  That delivers FULL 2^128 collision resistance at
- * the same per-inode S-box cost as the truncated grostl256_t27 variant
- * (1,920 S-boxes), and 40% under the full-hash grostl256 (3,200):
+ * chaining values IV.  Witness bytes per inode, norm form (the form for
+ * the v2 parameter set used here):
  *
- *   AES-DM             : 16-byte nodes, 2^64  CR,   ~200 S-boxes / inode
- *   Hirose-AES-256     : 32-byte nodes, 2^128 CR, ~1,000 S-boxes / inode
- *   Grostl-256-fixed   : 32-byte nodes, 2^128 CR, ~1,920 S-boxes / inode (this)
- *   Grostl-256 (full)  : 32-byte nodes, 2^128 CR, ~3,200 S-boxes / inode
+ *   AES-DM             : 16-byte nodes, 2^64  CR,   160 bytes / inode
+ *   Hirose-AES-256     : 32-byte nodes, 2^128 CR,   776 bytes / inode
+ *   Grostl-256-fixed   : 32-byte nodes, 2^128 CR, 1,440 bytes / inode (this)
  *
  * Tree: depth 4 (16 leaves), 32-byte fixed leaf, 32-byte nodes
  * (2^128 CR), public leaf index.
@@ -28,11 +25,7 @@
  * Private (witness):  leaf data + sibling hashes along the path +
  *                     Grostl inv_in (leaf and inode).
  */
-
-#include "gf8_circuit.h"
-#include "gf8_proof.h"
-#include "merkle_vt_gf8_circuit.h"
-#include "node_hash_vt.h"
+#include "voleith_gf8.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +39,7 @@
 int
 main(void)
 {
-    const voleith_node_hash_vt *h = &voleith_node_hash_grostl256_fixed;
+    const voleith_node_hash_vt *h = &voleith_node_hash_grostl256_fixed_norm;
 
     printf(
         "=== Merkle path ZK proof (vt-driven, Grostl-256 fixed-input) ===\n");
@@ -99,7 +92,7 @@ main(void)
      * Build the circuit.  Declaration order fixes the witness layout:
      *   (1) leaf data wires,
      *   (2) sibling wires,
-     *   (3) merkle_vt_gf8_path_circuit, which appends leaf inv_in then
+     *   (3) voleith_merkle_vt_gf8_path_circuit, which appends leaf inv_in then
      *       per-level inode inv_in internally.
      * ================================================================ */
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
@@ -108,26 +101,26 @@ main(void)
         return 1;
     }
 
-    gf8_wire_id leaf_wires[LEAF_DATA_BYTES];
+    voleith_gf8_wire_id leaf_wires[LEAF_DATA_BYTES];
     for (int i = 0; i < LEAF_DATA_BYTES; i++)
         leaf_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *node_wires =
+    voleith_gf8_wire_id *node_wires =
         malloc((size_t)DEPTH * NODE_BYTES * sizeof(*node_wires));
     for (size_t i = 0; i < (size_t)DEPTH * NODE_BYTES; i++)
         node_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id root_computed[NODE_BYTES];
-    if (merkle_vt_gf8_path_circuit(c, h, leaf_wires, LEAF_DATA_BYTES,
-                                   node_wires, path_dirs, DEPTH,
-                                   root_computed) != 0) {
-        fprintf(stderr, "merkle_vt_gf8_path_circuit failed\n");
+    voleith_gf8_wire_id root_computed[NODE_BYTES];
+    if (voleith_merkle_vt_gf8_path_circuit(c, h, leaf_wires, LEAF_DATA_BYTES,
+                                           node_wires, path_dirs, DEPTH,
+                                           root_computed) != 0) {
+        fprintf(stderr, "voleith_merkle_vt_gf8_path_circuit failed\n");
         return 1;
     }
 
     /* Root: NODE_BYTES public instance wires; assert equal. */
     for (int i = 0; i < NODE_BYTES; i++) {
-        gf8_wire_id root_inst = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id root_inst = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, root_computed[i], root_inst);
     }
 
@@ -136,7 +129,7 @@ main(void)
 
     size_t ell = voleith_gf8_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_gf8_proof_byte_size(params, ell);
+    size_t proof_bytes = voleith_gf8_proof_byte_size(params, c);
 
     printf("Circuit statistics:\n");
     printf("  mul gates:       %zu (S-box uses assert_product, not add_mul)\n",
@@ -152,7 +145,7 @@ main(void)
     printf("  Expected proof:  %zu bytes\n\n", proof_bytes);
 
     /* ================================================================
-     * Assemble the witness in declaration order.  merkle_vt_gf8_path_circuit
+     * Assemble the witness in declaration order.  voleith_merkle_vt_gf8_path_circuit
      * calls h->leaf_circuit before walking the path, so leaf inv_in
      * precedes the per-level inode inv_in.
      *
@@ -201,18 +194,18 @@ main(void)
         "example_grostl_fixed_merkle:depth4-grostl256-fixed-leaf11";
 
     voleith_proof_t proof = {0};
-    if (voleith_gf8_prove_v2(&proof, params, c, witness,
-                             voleith_gf8_circuit_witness_byte_len(c), instance,
-                             voleith_gf8_circuit_instance_byte_len(c), ds,
-                             strlen(ds)) != 0) {
-        fprintf(stderr, "voleith_gf8_prove_v2 failed\n");
+    if (voleith_gf8_prove(&proof, params, c, witness,
+                          voleith_gf8_circuit_witness_byte_len(c), instance,
+                          voleith_gf8_circuit_instance_byte_len(c), ds,
+                          strlen(ds), NULL, NULL) != 0) {
+        fprintf(stderr, "voleith_gf8_prove failed\n");
         return 1;
     }
 
     int verify_ok =
-        (voleith_gf8_verify_v2(&proof, params, c, instance,
-                               voleith_gf8_circuit_instance_byte_len(c), ds,
-                               strlen(ds)) == 0);
+        (voleith_gf8_verify(&proof, params, c, instance,
+                            voleith_gf8_circuit_instance_byte_len(c), ds,
+                            strlen(ds), NULL) == 0);
 
     printf("Proof size:   %zu bytes\n", proof.len);
     printf("Verification: %s\n", verify_ok ? "PASS" : "FAIL");

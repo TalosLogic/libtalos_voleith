@@ -17,7 +17,7 @@
  * owns the two outer envelopes that wrap them on the wire:
  *
  *   descriptor   = merkle_root (32 or 64 B) || canonical_serialize(metadata)
- *   chunk_header = header_version (1 B, 0x01)
+ *   chunk_header = header_version (1 B, 0x02)
  *               || header_flags   (1 B; bit0 = possession_tag present)
  *               || R              (32 or 64 B, width from cr_profile)
  *               || certificate    (4-byte BE length L_c, then L_c cert bytes)

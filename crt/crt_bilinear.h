@@ -63,14 +63,14 @@ typedef struct {
  * -1 if no supported construction reaches width n (degrees needing the
  * CRT-over-places or F4-tower constructions are not yet built here).
  */
-int vcrt_bilin_full(unsigned int n, vcrt_bilin_t *out);
+int voleith_vcrt_bilin_full(unsigned int n, vcrt_bilin_t *out);
 
 /*
  * Build the minimum-gate short product of two width-n inputs (n output
  * coordinates, the product modulo x^n).  Returns 0 on success, -1 if no
  * supported construction reaches width n.
  */
-int vcrt_bilin_short(unsigned int n, vcrt_bilin_t *out);
+int voleith_vcrt_bilin_short(unsigned int n, vcrt_bilin_t *out);
 
 /*
  * Build the F4-tower residue algorithm for the degree-d monic irreducible
@@ -79,6 +79,7 @@ int vcrt_bilin_short(unsigned int n, vcrt_bilin_t *out);
  * degree 6 and 24 at degree 8 (cost(q) in crt_places.c).  Returns 0 on
  * success, -1 on an unsupported degree or a non-field modulus.
  */
-int vcrt_bilin_residue_f4(uint32_t q, unsigned int d, vcrt_bilin_t *out);
+int voleith_vcrt_bilin_residue_f4(uint32_t q, unsigned int d,
+                                  vcrt_bilin_t *out);
 
 #endif /* VOLEITH_CRT_BILINEAR_H */

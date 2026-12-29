@@ -19,12 +19,16 @@
  * This test pins that contract:
  *   - a norm circuit proves + verifies under v2 (unchanged, still supported);
  *   - the same circuit is rejected (nonzero return, no proof emitted) by the v3
- *     prover AND by the v3 verifier.
+ *     prover AND by the v3 verifier;
+ *   - the same three checks for a circuit whose only norm-family member is
+ *     one three-factor product (voleith_gf8_assert_product3) with no
+ *     round-pair entry, the form a Shipshape ASSERT_PRODUCT3 lowers to.
  * If v3-norm support is ever added (norm family converted to zero-form), this
  * test should be updated to assert acceptance + a tamper round trip instead.
  */
 
 #include "aes_norm_gf8_circuit.h"
+#include "field.h"
 #include "gf8_circuit.h"
 #include "gf8_proof.h"
 #include "proof.h"
@@ -54,11 +58,11 @@ static const uint8_t PT[16] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
  * as a public instance.  Returns the circuit; fills witness (176 B) + the
  * 32-byte instance (PT || CT). */
 static voleith_gf8_circuit_t *
-build_norm_circuit(uint8_t witness[AES128_NORM_GF8_WITNESS_BYTES],
+build_norm_circuit(uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES],
                    uint8_t instance[32])
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16], pt[16], out[16];
+    voleith_gf8_wire_id key[16], pt[16], out[16];
     uint8_t ct[16];
 
     if (c == NULL)
@@ -67,22 +71,106 @@ build_norm_circuit(uint8_t witness[AES128_NORM_GF8_WITNESS_BYTES],
         key[i] = voleith_gf8_add_witness(c);
     for (int i = 0; i < 16; i++)
         pt[i] = voleith_gf8_add_instance(c);
-    aes128_norm_gf8_circuit(c, key, pt, out);
+    voleith_aes128_norm_gf8_circuit(c, key, pt, out);
     for (int i = 0; i < 16; i++) {
-        gf8_wire_id iv = voleith_gf8_add_instance(c);
+        voleith_gf8_wire_id iv = voleith_gf8_add_instance(c);
         voleith_gf8_assert_equal(c, out[i], iv);
     }
 
-    aes128_norm_gf8_build_witness(KEY, PT, witness, ct);
+    voleith_aes128_norm_gf8_build_witness(KEY, PT, witness, ct);
     memcpy(instance, PT, 16);
     memcpy(instance + 16, ct, 16);
     return c;
 }
 
+/* a * b * c == d over four witness wires, and nothing else: one PRODUCT3
+ * constraint, no norm round-pair entry.  Fills the 4-byte witness. */
+static voleith_gf8_circuit_t *
+build_product3_circuit(uint8_t witness[4])
+{
+    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
+    voleith_gf8_wire_id w[4];
+
+    if (c == NULL)
+        return NULL;
+    for (int i = 0; i < 4; i++)
+        w[i] = voleith_gf8_add_witness(c);
+    voleith_gf8_assert_product3(c, w[0], w[1], w[2], w[3]);
+
+    witness[0] = 0x53;
+    witness[1] = 0x9c;
+    witness[2] = 0x07;
+    witness[3] = voleith_gf8_mul(voleith_gf8_mul(0x53, 0x9c), 0x07);
+    return c;
+}
+
+/* The three checks of main() for the lone three-factor product.  The witness
+ * is 4 bytes, far below lambda bits, so the proofs are seeded (SEC-5). */
+static void
+test_product3_alone(const uint8_t *fs, size_t fs_len)
+{
+    uint8_t witness[4];
+    uint8_t rho[32];
+
+    memset(rho, 0x3d, sizeof(rho));
+
+    printf("=== lone three-factor product x v3 rejection ===\n");
+
+    {
+        voleith_gf8_circuit_t *c = build_product3_circuit(witness);
+        CHECK(c != NULL, "product3 circuit built");
+        CHECK(c && voleith_gf8_circuit_norm_count(c) == 0 &&
+                  voleith_gf8_circuit_grostl_norm_count(c) == 0 &&
+                  voleith_gf8_circuit_constraint_count(c) == 1,
+              "circuit carries one PRODUCT3 and no round-pair entry");
+        if (c)
+            voleith_gf8_circuit_free(c);
+    }
+
+    /* v2: proves and verifies. */
+    {
+        voleith_gf8_circuit_t *c = build_product3_circuit(witness);
+        voleith_proof_t p = {0};
+        int pr = c ? voleith_gf8_prove(&p, &voleith_params_em_128f, c, witness,
+                                       sizeof(witness), NULL, 0, fs, fs_len,
+                                       NULL, rho)
+                   : -1;
+        CHECK(pr == 0, "v2 prove accepts a lone PRODUCT3");
+        int vr = (pr == 0) ? voleith_gf8_verify(&p, &voleith_params_em_128f, c,
+                                                NULL, 0, fs, fs_len, NULL)
+                           : -1;
+        CHECK(vr == 0, "v2 verify accepts the PRODUCT3 proof");
+
+        /* v3 verify: rejected at the guard, whatever the proof bytes. */
+        vr = (pr == 0) ? voleith_gf8_verify(&p, &voleith_params_em_128f_v3, c,
+                                            NULL, 0, fs, fs_len, NULL)
+                       : 0;
+        CHECK(vr != 0, "v3 verify rejects a lone PRODUCT3");
+        voleith_proof_free(&p);
+        if (c)
+            voleith_gf8_circuit_free(c);
+    }
+
+    /* v3 prove: rejected, no proof emitted. */
+    {
+        voleith_gf8_circuit_t *c = build_product3_circuit(witness);
+        voleith_proof_t p = {0};
+        int pr = c ? voleith_gf8_prove(&p, &voleith_params_em_128f_v3, c,
+                                       witness, sizeof(witness), NULL, 0, fs,
+                                       fs_len, NULL, rho)
+                   : 0;
+        CHECK(pr != 0, "v3 prove rejects a lone PRODUCT3");
+        CHECK(p.data == NULL && p.len == 0, "v3 prove emitted no proof");
+        voleith_proof_free(&p);
+        if (c)
+            voleith_gf8_circuit_free(c);
+    }
+}
+
 int
 main(void)
 {
-    uint8_t witness[AES128_NORM_GF8_WITNESS_BYTES];
+    uint8_t witness[VOLEITH_AES128_NORM_GF8_WITNESS_BYTES];
     uint8_t instance[32];
     uint8_t fs[16];
     memset(fs, 0x5c, sizeof(fs));
@@ -104,12 +192,18 @@ main(void)
         voleith_gf8_circuit_t *c = build_norm_circuit(witness, instance);
         voleith_proof_t p = {0};
         int pr = c ? voleith_gf8_prove(&p, &voleith_params_em_128f, c, witness,
-                                       instance, fs, sizeof(fs))
+                                       voleith_gf8_circuit_witness_byte_len(c),
+                                       instance,
+                                       voleith_gf8_circuit_instance_byte_len(c),
+                                       fs, sizeof(fs), NULL, NULL)
                    : -1;
         CHECK(pr == 0, "v2 prove accepts norm circuit");
-        int vr = (pr == 0) ? voleith_gf8_verify(&p, &voleith_params_em_128f, c,
-                                                instance, fs, sizeof(fs))
-                           : -1;
+        int vr =
+            (pr == 0)
+                ? voleith_gf8_verify(&p, &voleith_params_em_128f, c, instance,
+                                     voleith_gf8_circuit_instance_byte_len(c),
+                                     fs, sizeof(fs), NULL)
+                : -1;
         CHECK(vr == 0, "v2 verify accepts norm proof");
         voleith_proof_free(&p);
         if (c)
@@ -120,8 +214,11 @@ main(void)
     {
         voleith_gf8_circuit_t *c = build_norm_circuit(witness, instance);
         voleith_proof_t p = {0};
-        int pr = c ? voleith_gf8_prove(&p, &voleith_params_em_128f_v3, c,
-                                       witness, instance, fs, sizeof(fs))
+        int pr = c ? voleith_gf8_prove(
+                         &p, &voleith_params_em_128f_v3, c, witness,
+                         voleith_gf8_circuit_witness_byte_len(c), instance,
+                         voleith_gf8_circuit_instance_byte_len(c), fs,
+                         sizeof(fs), NULL, NULL)
                    : 0;
         CHECK(pr != 0, "v3 prove rejects norm circuit");
         CHECK(p.data == NULL && p.len == 0, "v3 prove emitted no proof");
@@ -138,17 +235,24 @@ main(void)
         voleith_gf8_circuit_t *c = build_norm_circuit(witness, instance);
         voleith_proof_t p = {0};
         int pr = c ? voleith_gf8_prove(&p, &voleith_params_em_128f, c, witness,
-                                       instance, fs, sizeof(fs))
+                                       voleith_gf8_circuit_witness_byte_len(c),
+                                       instance,
+                                       voleith_gf8_circuit_instance_byte_len(c),
+                                       fs, sizeof(fs), NULL, NULL)
                    : -1;
         CHECK(pr == 0, "v2 prove ok (for the v3-verify-reject check)");
-        int vr = (pr == 0) ? voleith_gf8_verify(&p, &voleith_params_em_128f_v3,
-                                                c, instance, fs, sizeof(fs))
+        int vr = (pr == 0) ? voleith_gf8_verify(
+                                 &p, &voleith_params_em_128f_v3, c, instance,
+                                 voleith_gf8_circuit_instance_byte_len(c), fs,
+                                 sizeof(fs), NULL)
                            : 0;
         CHECK(vr != 0, "v3 verify rejects a norm circuit");
         voleith_proof_free(&p);
         if (c)
             voleith_gf8_circuit_free(c);
     }
+
+    test_product3_alone(fs, sizeof(fs));
 
     printf("%s\n", failures == 0 ? "PASS" : "FAIL");
     return failures == 0 ? 0 : 1;

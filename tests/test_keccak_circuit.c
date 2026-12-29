@@ -65,7 +65,7 @@ static void
 test_snapshots(void)
 {
     uint64_t in[25];
-    uint64_t snaps[KECCAK_D16_NSNAP][25];
+    uint64_t snaps[VOLEITH_KECCAK_D16_NSNAP][25];
     uint64_t full[25];
 
     /* A non-trivial, deterministic input. */
@@ -80,15 +80,15 @@ test_snapshots(void)
     memcpy(full, in, sizeof(full));
     voleith_keccak_f1600(full);
     check("snapshots: st24 equals the full permutation output",
-          memcmp(snaps[KECCAK_D16_NSEG], full, sizeof(full)) == 0);
+          memcmp(snaps[VOLEITH_KECCAK_D16_NSEG], full, sizeof(full)) == 0);
 
     /* Each committed state equals 6 rounds applied to the previous one. */
     int seg_ok = 1;
-    for (unsigned int seg = 0; seg < KECCAK_D16_NSEG; seg++) {
+    for (unsigned int seg = 0; seg < VOLEITH_KECCAK_D16_NSEG; seg++) {
         uint64_t s[25];
         memcpy(s, snaps[seg], sizeof(s));
-        for (unsigned int k = 0; k < KECCAK_D16_SEGMENT; k++)
-            voleith_keccak_f1600_round(s, seg * KECCAK_D16_SEGMENT + k);
+        for (unsigned int k = 0; k < VOLEITH_KECCAK_D16_SEGMENT; k++)
+            voleith_keccak_f1600_round(s, seg * VOLEITH_KECCAK_D16_SEGMENT + k);
         if (memcmp(s, snaps[seg + 1u], sizeof(s)) != 0)
             seg_ok = 0;
     }
@@ -124,27 +124,27 @@ test_circuit_shape(void)
 
     check("circuit: committed-state witness wire count",
           voleith_circuit_witness_count(c) ==
-              (size_t)KECCAK_D16_NSNAP * KECCAK_STATE_BITS);
+              (size_t)VOLEITH_KECCAK_D16_NSNAP * VOLEITH_KECCAK_STATE_BITS);
     check("circuit: one round-match per segment",
-          voleith_circuit_highdeg_count(c) == KECCAK_D16_NSEG);
+          voleith_circuit_highdeg_count(c) == VOLEITH_KECCAK_D16_NSEG);
     check("circuit: qs_degree == 16", voleith_circuit_qs_degree(c) == 16u);
     check("circuit: builder did not fail", voleith_circuit_ok(c));
     voleith_circuit_free(c);
 
     /* build_witness serializes the committed states in snapshot order. */
-    uint64_t in[25], snaps[KECCAK_D16_NSNAP][25];
+    uint64_t in[25], snaps[VOLEITH_KECCAK_D16_NSNAP][25];
     for (unsigned int l = 0; l < 25; l++)
         in[l] = 0x0706050403020100ULL ^ ((uint64_t)(l + 1u) << 32);
     voleith_keccak_f1600_snapshots(in, snaps);
 
-    uint8_t witness[KECCAK_CIRCUIT_WITNESS_BYTES];
+    uint8_t witness[VOLEITH_KECCAK_CIRCUIT_WITNESS_BYTES];
     voleith_keccak_f1600_build_witness(in, witness);
 
     int layout_ok = 1;
-    for (unsigned int s = 0; s < KECCAK_D16_NSNAP; s++) {
+    for (unsigned int s = 0; s < VOLEITH_KECCAK_D16_NSNAP; s++) {
         uint64_t got[25];
-        voleith_keccak_bytes_to_lanes(witness + (size_t)s * KECCAK_STATE_BYTES,
-                                      got);
+        voleith_keccak_bytes_to_lanes(
+            witness + (size_t)s * VOLEITH_KECCAK_STATE_BYTES, got);
         if (memcmp(got, snaps[s], sizeof(got)) != 0)
             layout_ok = 0;
     }
@@ -172,7 +172,7 @@ test_bit_round(void)
     lanes_to_bits(lanes, bits);
 
     int ok = 1;
-    for (unsigned int r = 0; r < KECCAK_F1600_ROUNDS; r++) {
+    for (unsigned int r = 0; r < VOLEITH_KECCAK_F1600_ROUNDS; r++) {
         voleith_keccak_f1600_round(lanes, r);
         voleith_keccak_f1600_round_bits(bits, obits, r);
         memcpy(bits, obits, sizeof(bits));

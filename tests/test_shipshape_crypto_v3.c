@@ -2,20 +2,21 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_shipshape_crypto_v3.c - conformance for the crypto-v3 stdlib version
- * (the Shipshape spec 7.8): the norm S-box standalone entries and node-hash
- * types.
+ * test_shipshape_crypto_v3.c - conformance for the norm and d7 constructions
+ * of format major 2 (the Shipshape spec 7): the standalone entries and the
+ * node-hash types, and the absence of the format major 1 names.
  *
  * Checks:
- *   - A crypto-v3 file calling a norm node-hash bracket
- *     (merkle/path_secret[aes_dm_norm]) parses and names its region.
- *   - A crypto-v3 file calling a norm standalone entry
- *     (aes/encrypt_128_norm) parses.
- *   - crypto-v3 is additive: a crypto-v1 kernel and a crypto-v2 bracket
- *     both parse under crypto-v3.
- *   - A norm node-hash type under crypto-v2 is ERR_REGISTRY.
- *   - A norm standalone entry under crypto-v2 and crypto-v1 is ERR_REGISTRY.
- *   - An unknown stdlib version (crypto-v5) is ERR_HEADER.
+ *   - A file calling a norm node-hash bracket
+ *     (merkle/path_secret[aes_dm_norm]) parses and names its region; the
+ *     same for the d7 bracket (merkle/path_secret[aes_dm_d7]).
+ *   - A file calling a norm standalone entry (aes/encrypt_128_norm) and a
+ *     d7 standalone entry (aes/encrypt_128_d7) parses.
+ *   - A node-hash type name of format major 1 that has no major 2 type
+ *     (aes_dm, grostl_256, aes_cmac_128_norm) is ERR_REGISTRY.
+ *   - A standalone entry name of format major 1 that has no major 2 entry
+ *     (aes/encrypt_128) is ERR_REGISTRY.
+ *   - The stdlib lines crypto-v2, crypto-v3 and crypto-v4 are ERR_HEADER.
  */
 
 #include "shipshape.h"
@@ -38,20 +39,10 @@ check(const char *name, int cond)
     }
 }
 
-#define HDR_V1                                                                 \
-    ".shipshape 1\n"                                                           \
+#define HDR                                                                    \
+    ".shipshape 2\n"                                                           \
     "field GF(2^8) irreducible 0x11B\n"                                        \
     "stdlib crypto-v1\n"
-
-#define HDR_V2                                                                 \
-    ".shipshape 1\n"                                                           \
-    "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v2\n"
-
-#define HDR_V3                                                                 \
-    ".shipshape 1\n"                                                           \
-    "field GF(2^8) irreducible 0x11B\n"                                        \
-    "stdlib crypto-v3\n"
 
 static int
 parse_into(const char *buf, voleith_shipshape_parsed_t *p)
@@ -71,112 +62,133 @@ parse_str(const char *buf)
 }
 
 /*
- * merkle/path_secret[aes_dm_norm] under crypto-v3.
- * aes_dm_norm node_bytes=16 (variable leaf).  depth=2, L=16:
- *   leaf byte[16], siblings byte[32], dirs byte[2].
+ * merkle/path_secret[<type>] for the two AES Davies-Meyer types.  Both have
+ * node_bytes=16 and a variable leaf.  depth=2, L=16: leaf byte[16],
+ * siblings byte[32], dirs byte[2].
  */
 static void
-test_smoke_norm_bracket(void)
+smoke_bracket(const char *type)
 {
-    static const char src[] =
-        HDR_V3 "WITNESS  -> %leaf : byte[16]\n"
-               "WITNESS  -> %sib  : byte[32]\n"
-               "WITNESS  -> %dirs : byte[2]\n"
-               "stdlib/crypto/merkle/path_secret[aes_dm_norm]"
-               "(%leaf, %sib, %dirs) -> %root\n";
     voleith_shipshape_parsed_t p;
+    char src[512], want[128], label[160];
     int r;
 
+    snprintf(src, sizeof(src),
+             HDR "WITNESS  -> %%leaf : byte[16]\n"
+                 "WITNESS  -> %%sib  : byte[32]\n"
+                 "WITNESS  -> %%dirs : byte[2]\n"
+                 "stdlib/crypto/merkle/path_secret[%s]"
+                 "(%%leaf, %%sib, %%dirs) -> %%root\n",
+             type);
+    snprintf(want, sizeof(want), "stdlib/crypto/merkle/path_secret[%s]", type);
+
     r = parse_into(src, &p);
-    check("smoke: path_secret[aes_dm_norm] parses under crypto-v3", r == 0);
-    check("smoke: one region", r == 0 && p.n_regions == 1);
-    check("smoke: region name is path_secret[aes_dm_norm]",
-          r == 0 && p.n_regions == 1 &&
-              strcmp(p.regions[0].name,
-                     "stdlib/crypto/merkle/path_secret[aes_dm_norm]") == 0);
+    snprintf(label, sizeof(label), "smoke: path_secret[%s] parses", type);
+    check(label, r == 0);
+    snprintf(label, sizeof(label), "smoke: path_secret[%s] one region", type);
+    check(label, r == 0 && p.n_regions == 1);
+    snprintf(label, sizeof(label), "smoke: path_secret[%s] region name", type);
+    check(label,
+          r == 0 && p.n_regions == 1 && strcmp(p.regions[0].name, want) == 0);
     voleith_shipshape_parsed_free(&p);
 }
 
+static void
+test_smoke_brackets(void)
+{
+    smoke_bracket("aes_dm_norm");
+    smoke_bracket("aes_dm_d7");
+}
+
 /*
- * aes/encrypt_128_norm standalone entry under crypto-v3.
+ * aes/encrypt_128_norm and aes/encrypt_128_d7 standalone entries.
  * Signature: (key : byte[16], pt : byte[16]) -> (ct : byte[16]).
  */
 static void
-test_smoke_norm_standalone(void)
-{
-    static const char src[] =
-        HDR_V3 "WITNESS  -> %key : byte[16]\n"
-               "WITNESS  -> %pt  : byte[16]\n"
-               "stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct\n";
-    int r = parse_str(src);
-
-    check("smoke: aes/encrypt_128_norm parses under crypto-v3", r == 0);
-}
-
-/*
- * crypto-v3 is additive: a crypto-v1 kernel and a crypto-v2 bracket both
- * remain callable under crypto-v3.
- */
-static void
-test_additive(void)
+test_smoke_standalone(void)
 {
     int r;
 
-    r = parse_str(HDR_V3 "WITNESS -> %key : byte[16]\n"
-                         "WITNESS -> %pt  : byte[16]\n"
-                         "stdlib/crypto/aes/encrypt_128(%key, %pt) -> %ct\n");
-    check("additive: crypto-v1 kernel under crypto-v3 parses", r == 0);
+    r = parse_str(HDR "WITNESS  -> %key : byte[16]\n"
+                      "WITNESS  -> %pt  : byte[16]\n"
+                      "stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct\n");
+    check("smoke: aes/encrypt_128_norm parses", r == 0);
 
-    r = parse_str(HDR_V3 "WITNESS  -> %leaf : byte[32]\n"
-                         "WITNESS  -> %sib  : byte[64]\n"
-                         "WITNESS  -> %dirs : byte[2]\n"
-                         "stdlib/crypto/merkle/path_secret[grostl_256]"
-                         "(%leaf, %sib, %dirs) -> %root\n");
-    check("additive: crypto-v2 bracket under crypto-v3 parses", r == 0);
+    r = parse_str(HDR "WITNESS  -> %key : byte[16]\n"
+                      "WITNESS  -> %pt  : byte[16]\n"
+                      "stdlib/crypto/aes/encrypt_128_d7(%key, %pt) -> %ct\n");
+    check("smoke: aes/encrypt_128_d7 parses", r == 0);
+}
+
+/* A path_secret call under a type name, returning the parse result. */
+static int
+bracket_result(const char *type, unsigned int leaf, unsigned int sib)
+{
+    char src[512];
+
+    snprintf(src, sizeof(src),
+             HDR "WITNESS  -> %%leaf : byte[%u]\n"
+                 "WITNESS  -> %%sib  : byte[%u]\n"
+                 "WITNESS  -> %%dirs : byte[2]\n"
+                 "stdlib/crypto/merkle/path_secret[%s]"
+                 "(%%leaf, %%sib, %%dirs) -> %%root\n",
+             leaf, sib, type);
+    return parse_str(src);
 }
 
 /*
- * Gating: norm constructions are absent from crypto-v1 / crypto-v2.
+ * The names of format major 1 that have no format major 2 counterpart are
+ * unknown names, and the three later stdlib lines are not accepted.
  */
 static void
-test_gating(void)
+test_removed(void)
 {
+    static const char *const versions[] = {"crypto-v2", "crypto-v3",
+                                           "crypto-v4"};
     int r;
 
-    /* Norm node-hash type under crypto-v2: ERR_REGISTRY. */
-    r = parse_str(HDR_V2 "WITNESS  -> %leaf : byte[16]\n"
-                         "WITNESS  -> %sib  : byte[32]\n"
-                         "WITNESS  -> %dirs : byte[2]\n"
-                         "stdlib/crypto/merkle/path_secret[aes_dm_norm]"
-                         "(%leaf, %sib, %dirs) -> %root\n");
-    check("gating: norm node-hash type under crypto-v2 => ERR_REGISTRY",
+    /* Frozen-form node-hash type names. */
+    check("removed: node-hash type aes_dm => ERR_REGISTRY",
+          bracket_result("aes_dm", 16, 32) == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+    check("removed: node-hash type hirose => ERR_REGISTRY",
+          bracket_result("hirose", 32, 64) == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+    /* The four Merkle-Damgard Grostl types. */
+    check("removed: node-hash type grostl_256 => ERR_REGISTRY",
+          bracket_result("grostl_256", 32, 64) ==
+              VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+    check("removed: node-hash type grostl_512_norm => ERR_REGISTRY",
+          bracket_result("grostl_512_norm", 64, 128) ==
+              VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+    /* The CMAC types. */
+    check("removed: node-hash type aes_cmac_128 => ERR_REGISTRY",
+          bracket_result("aes_cmac_128", 16, 32) ==
+              VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+    check("removed: node-hash type aes_cmac_128_norm => ERR_REGISTRY",
+          bracket_result("aes_cmac_128_norm", 16, 32) ==
+              VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+
+    /* The frozen-form standalone entry. */
+    r = parse_str(HDR "WITNESS -> %key : byte[16]\n"
+                      "WITNESS -> %pt  : byte[16]\n"
+                      "stdlib/crypto/aes/encrypt_128(%key, %pt) -> %ct\n");
+    check("removed: aes/encrypt_128 => ERR_REGISTRY",
           r == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
 
-    /* Norm standalone entry under crypto-v2: ERR_REGISTRY. */
-    r = parse_str(HDR_V2
-                  "WITNESS -> %key : byte[16]\n"
-                  "WITNESS -> %pt  : byte[16]\n"
-                  "stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct\n");
-    check("gating: norm standalone under crypto-v2 => ERR_REGISTRY",
-          r == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
+    /* The stdlib lines of format major 1 above crypto-v1. */
+    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
+        char src[256], label[96];
 
-    /* Norm standalone entry under crypto-v1: ERR_REGISTRY. */
-    r = parse_str(HDR_V1
-                  "WITNESS -> %key : byte[16]\n"
-                  "WITNESS -> %pt  : byte[16]\n"
-                  "stdlib/crypto/aes/encrypt_128_norm(%key, %pt) -> %ct\n");
-    check("gating: norm standalone under crypto-v1 => ERR_REGISTRY",
-          r == VOLEITH_SHIPSHAPE_ERR_REGISTRY);
-
-    /* Unknown stdlib version: ERR_HEADER (crypto-v5 is undefined; crypto-v4
-     * is now a valid version, so it is no longer the rejection example). */
-    r = parse_str(".shipshape 1\n"
-                  "field GF(2^8) irreducible 0x11B\n"
-                  "stdlib crypto-v5\n"
-                  "WITNESS -> %a : byte\n"
-                  "stdlib/crypto/aes/sbox(%a) -> %b\n");
-    check("gating: unknown stdlib crypto-v5 => ERR_HEADER",
-          r == VOLEITH_SHIPSHAPE_ERR_HEADER);
+        snprintf(src, sizeof(src),
+                 ".shipshape 2\n"
+                 "field GF(2^8) irreducible 0x11B\n"
+                 "stdlib %s\n"
+                 "WITNESS -> %%a : byte\n"
+                 "stdlib/crypto/aes/sbox(%%a) -> %%b\n",
+                 versions[i]);
+        snprintf(label, sizeof(label), "removed: stdlib %s => ERR_HEADER",
+                 versions[i]);
+        check(label, parse_str(src) == VOLEITH_SHIPSHAPE_ERR_HEADER);
+    }
 }
 
 int
@@ -184,10 +196,9 @@ main(void)
 {
     printf("test_shipshape_crypto_v3\n");
 
-    test_smoke_norm_bracket();
-    test_smoke_norm_standalone();
-    test_additive();
-    test_gating();
+    test_smoke_brackets();
+    test_smoke_standalone();
+    test_removed();
 
     printf("%d/%d tests passed\n", pass_count, test_count);
     return pass_count == test_count ? 0 : 1;

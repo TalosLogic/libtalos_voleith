@@ -97,19 +97,19 @@ enum_irreds(const vcrt_tables_t *t, unsigned int d, gf2x_t *out, size_t maxout)
     gf2x_t all[64];
     size_t n, k;
 
-    n = gf2x_irreducibles(d, all, sizeof(all) / sizeof(all[0]),
-                          VCRT_IRRED_ORDER);
+    n = voleith_gf2x_irreducibles(d, all, sizeof(all) / sizeof(all[0]),
+                                  VCRT_IRRED_ORDER);
     k = 0;
     for (size_t i = 0; i < n && k < maxout; i++) {
         int is_tree = 0;
         for (unsigned int j = 0; j < t->tau; j++) {
-            if (t->di[j] == d && gf2x_equal(&all[i], &t->Mi[j])) {
+            if (t->di[j] == d && voleith_gf2x_equal(&all[i], &t->Mi[j])) {
                 is_tree = 1;
                 break;
             }
         }
         if (!is_tree)
-            gf2x_copy(&out[k++], &all[i]);
+            voleith_gf2x_copy(&out[k++], &all[i]);
     }
     return k;
 }
@@ -205,14 +205,14 @@ add_place(vcrt_place_t *p, unsigned int *n, vcrt_place_kind_t kind,
     e->degree = (kind == VCRT_PLACE_INFINITY) ? mult : mult * qdeg;
     e->cost = cost;
     if (q != NULL)
-        gf2x_copy(&e->q, q);
+        voleith_gf2x_copy(&e->q, q);
     else
-        gf2x_zero(&e->q);
+        voleith_gf2x_zero(&e->q);
     (*n)++;
 }
 
 int
-vcrt_portfolio_build(const vcrt_tables_t *t, vcrt_portfolio_t *pf)
+voleith_vcrt_portfolio_build(const vcrt_tables_t *t, vcrt_portfolio_t *pf)
 {
     unsigned int supply[VCRT_DEG_MAX + 1];
     unsigned int chosen[G_COUNT];
@@ -230,15 +230,15 @@ vcrt_portfolio_build(const vcrt_tables_t *t, vcrt_portfolio_t *pf)
     D = t->lambda - 1;
 
     /* The three distinguished small polynomials. */
-    gf2x_zero(&x);
-    gf2x_setbit(&x, 1); /* x */
-    gf2x_zero(&xp1);
-    gf2x_setbit(&xp1, 0);
-    gf2x_setbit(&xp1, 1); /* x + 1 */
-    gf2x_zero(&x2);
-    gf2x_setbit(&x2, 0);
-    gf2x_setbit(&x2, 1);
-    gf2x_setbit(&x2, 2); /* x^2 + x + 1 */
+    voleith_gf2x_zero(&x);
+    voleith_gf2x_setbit(&x, 1); /* x */
+    voleith_gf2x_zero(&xp1);
+    voleith_gf2x_setbit(&xp1, 0);
+    voleith_gf2x_setbit(&xp1, 1); /* x + 1 */
+    voleith_gf2x_zero(&x2);
+    voleith_gf2x_setbit(&x2, 0);
+    voleith_gf2x_setbit(&x2, 1);
+    voleith_gf2x_setbit(&x2, 2); /* x^2 + x + 1 */
 
     /* Available-irreducible counts per degree (tree moduli excluded). */
     for (unsigned int d = 0; d <= VCRT_DEG_MAX; d++)

@@ -12,7 +12,7 @@
  * Circuit:
  *   128 witness wires  (key bits, LSB-first per byte)
  *   128 instance wires (plaintext bits)
- *   → aes128_circuit()
+ *   → voleith_aes128_circuit()
  *   → 128 output wires compared to 128 instance wires (ciphertext)
  *
  * Test vector: FIPS 197 Appendix B
@@ -20,11 +20,7 @@
  *   Plaintext:  00 11 22 33 44 55 66 77  88 99 aa bb cc dd ee ff
  *   Ciphertext: 69 c4 e0 d8 6a 7b 04 30  d8 cd b7 80 70 b4 c5 5a
  */
-
-#include "circuit.h"
-#include "proof.h"
-#include "prover.h"
-#include "aes_circuit.h"
+#include "voleith.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -58,31 +54,31 @@ main(void)
     }
 
     /* Key: 128 private witness wires (bit 0 = LSB of byte 0, etc.) */
-    wire_id key_wires[128];
+    voleith_wire_id key_wires[128];
     for (int i = 0; i < 128; i++)
         key_wires[i] = voleith_circuit_add_witness(c);
 
     /* Plaintext: 128 public instance wires */
-    wire_id pt_wires[128];
+    voleith_wire_id pt_wires[128];
     for (int i = 0; i < 128; i++)
         pt_wires[i] = voleith_circuit_add_instance(c);
 
     /* AES-128 encryption circuit */
-    wire_id ct_computed[128];
-    aes128_circuit(c, key_wires, pt_wires, ct_computed);
+    voleith_wire_id ct_computed[128];
+    voleith_aes128_circuit(c, key_wires, pt_wires, ct_computed);
 
     /* Expected ciphertext: 128 public instance wires; assert equal */
     for (int i = 0; i < 128; i++) {
-        wire_id ct_inst = voleith_circuit_add_instance(c);
+        voleith_wire_id ct_inst = voleith_circuit_add_instance(c);
         voleith_circuit_assert_equal(c, ct_computed[i], ct_inst);
     }
 
     size_t ell = voleith_qs_ell(c);
     const voleith_params_t *params = &voleith_params_em_128f;
-    size_t proof_bytes = voleith_proof_byte_size(params, ell);
+    size_t proof_bytes = voleith_proof_byte_size(params, c);
 
     printf("Circuit statistics:\n");
-    printf("  AND gates:       %zu (200 S-boxes x 36)\n",
+    printf("  AND gates:       %zu (200 S-boxes x 32)\n",
            voleith_circuit_and_gate_count(c));
     printf("  Witness wires:   %zu (128 key bits)\n",
            voleith_circuit_witness_count(c));
@@ -106,12 +102,12 @@ main(void)
     /* 3. Prove                                                             */
     /* ------------------------------------------------------------------ */
     voleith_proof_t proof = {0};
-    int rc = voleith_prove_v2(&proof, params, c, witness,
-                              voleith_circuit_witness_byte_len(c), instance,
-                              voleith_circuit_instance_byte_len(c), FS_SEED,
-                              sizeof(FS_SEED) - 1);
+    int rc = voleith_prove(&proof, params, c, witness,
+                           voleith_circuit_witness_byte_len(c), instance,
+                           voleith_circuit_instance_byte_len(c), FS_SEED,
+                           sizeof(FS_SEED) - 1, NULL, NULL);
     if (rc != 0) {
-        fprintf(stderr, "voleith_prove_v2 failed\n");
+        fprintf(stderr, "voleith_prove failed\n");
         voleith_circuit_free(c);
         return 1;
     }
@@ -120,9 +116,9 @@ main(void)
     /* ------------------------------------------------------------------ */
     /* 4. Verify                                                            */
     /* ------------------------------------------------------------------ */
-    rc = voleith_verify_v2(&proof, params, c, instance,
-                           voleith_circuit_instance_byte_len(c), FS_SEED,
-                           sizeof(FS_SEED) - 1);
+    rc = voleith_verify(&proof, params, c, instance,
+                        voleith_circuit_instance_byte_len(c), FS_SEED,
+                        sizeof(FS_SEED) - 1, NULL);
     if (rc == 0) {
         printf("Verification: PASS\n");
     } else {

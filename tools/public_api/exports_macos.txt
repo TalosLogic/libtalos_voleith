@@ -1,0 +1,5 @@
+# Symbols the shared library exports (Apple ld -exported_symbols_list).
+# Same set as exports.map.
+_voleith_*
+_VOLEITH_*
+_ichor_*

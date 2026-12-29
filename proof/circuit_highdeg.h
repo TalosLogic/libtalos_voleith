@@ -30,7 +30,8 @@
 enum {
     VOLEITH_HIGHDEG_TEST_MONOMIAL = 1u, /* scaffold: product of wires == 0 */
     VOLEITH_HIGHDEG_KECCAK_ROUNDMATCH =
-        2u, /* Round^4(st_i) == Round^{-2}(st_{i+6}) */
+        2u,                  /* Round^4(st_i) == Round^{-2}(st_{i+6}) */
+    VOLEITH_HIGHDEG_LT = 3u, /* a < b, two w-bit operands; degree w + 1 */
 };
 
 /* One high-degree constraint: a relation over `n_wires` committed wires found at
@@ -51,8 +52,29 @@ typedef struct {
  * alloc_ok flag is cleared (callers check voleith_circuit_ok()).
  */
 void voleith_circuit_add_highdeg(voleith_circuit_t *c, uint32_t relation,
-                                 const wire_id *wires, uint32_t n_wires,
+                                 const voleith_wire_id *wires, uint32_t n_wires,
                                  uint32_t degree, uint32_t aux);
+
+/*
+ * Assert a < b as unsigned width-bit integers, with no VOLE slot (no AND
+ * gate): one VOLEITH_HIGHDEG_LT entry of degree width + 1.  a_bits and b_bits
+ * are `width` bit wires each, most significant bit first; any wire kind
+ * (witness, instance, constant, XOR / NOT of those).  The entry's wire list is
+ * a_bits followed by b_bits.  Raises the circuit's qs_degree to width + 1.
+ *
+ * The base-GF(2) counterpart of voleith_gf8_assert_lt, and the same
+ * polynomial (prover.c, lt_poly_p).  The evaluator checks it, so
+ * voleith_circuit_eval returns 0 and voleith_prove fails for a witness with
+ * a >= b.  voleith_assert_lt_bit (circuits/compare_bit.h) proves the same
+ * statement with 3 AND gates per bit and no rise in degree.
+ *
+ * On a NULL argument, width == 0, width + 1 > VOLEITH_QS_D_MAX or an
+ * allocation failure nothing is added and the circuit's ok flag is cleared.
+ */
+void voleith_assert_lt_highdeg_bit(voleith_circuit_t *c,
+                                   const voleith_wire_id *a_bits,
+                                   const voleith_wire_id *b_bits,
+                                   uint32_t width);
 
 /* Number of high-degree constraints. */
 size_t voleith_circuit_highdeg_count(const voleith_circuit_t *c);
@@ -62,6 +84,7 @@ const voleith_highdeg_entry_t *
 voleith_circuit_highdeg_entries(const voleith_circuit_t *c);
 
 /* The shared wire-id pool each entry's wires_off indexes into. */
-const wire_id *voleith_circuit_highdeg_wires(const voleith_circuit_t *c);
+const voleith_wire_id *
+voleith_circuit_highdeg_wires(const voleith_circuit_t *c);
 
 #endif /* VOLEITH_CIRCUIT_HIGHDEG_H */

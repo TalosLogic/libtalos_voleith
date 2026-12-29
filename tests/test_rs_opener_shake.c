@@ -170,7 +170,7 @@ part_b(void)
 
     voleith_circuit_t *c = voleith_circuit_new();
     size_t nib = (size_t)t * idx_bits; /* 16 */
-    wire_id idx_w[16], id_w[32], ct_w[32];
+    voleith_wire_id idx_w[16], id_w[32], ct_w[32];
     for (size_t i = 0; i < nib; i++)
         idx_w[i] = voleith_circuit_add_witness(c);
     for (size_t i = 0; i < id_len * 8u; i++)

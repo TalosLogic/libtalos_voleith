@@ -155,7 +155,8 @@ main(void)
         char name[80];
 
         snprintf(name, sizeof(name), "%s build", tg->name);
-        if (vcrt_build(t, tg->set) != 0 || vcrt_portfolio_build(t, pf) != 0) {
+        if (voleith_vcrt_build(t, tg->set) != 0 ||
+            voleith_vcrt_portfolio_build(t, pf) != 0) {
             check(name, 0);
             continue;
         }

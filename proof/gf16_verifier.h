@@ -53,12 +53,16 @@ int voleith_gf16_qs_verify(const voleith_gf16_circuit_t *circuit,
  * prepended (spec Figs 7.18/7.19).  Q carries only the ell*16 witness+mul
  * bit-columns (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.
  */
+/* ell_pfx: S8 (SEC-6) derived-prefix elements prepended to the committed
+ * vector (lambda/16 on the v3 proof path, 0 for a prefix-free committed
+ * vector); Q (16*ell bit-rows) and d are sized for ell_pfx + the circuit's
+ * committed elements.  The verifier never needs the prefix value. */
 int voleith_gf16_qs_verify_crt(const voleith_gf16_circuit_t *circuit,
                                const voleith_gf16_t *instance,
                                unsigned int lambda, const uint8_t **Q,
                                const uint8_t *d, const uint8_t *qbar,
                                const uint8_t *delta, const uint8_t *chall_2,
                                const uint8_t *const *a_in,
-                               uint8_t *a0_tilde_out);
+                               uint8_t *a0_tilde_out, size_t ell_pfx);
 
 #endif /* VOLEITH_GF16_VERIFIER_H */

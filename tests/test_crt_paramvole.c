@@ -8,8 +8,8 @@
  * crt_tables_data.c) is emitted offline by tools/crt_emit from the clean-room
  * engine.  This test is the guard that the emitter round-trips the engine
  * faithfully: for every FAEST-EM set it rebuilds the moduli + layout
- * (vcrt_build) and the assembled gate tables (vcrt_portfolio_build +
- * vcrt_assemble_build) and compares, field by field over the full fixed-size
+ * (voleith_vcrt_build) and the assembled gate tables (voleith_vcrt_portfolio_build +
+ * voleith_vcrt_assemble_build) and compares, field by field over the full fixed-size
  * arrays (so a bad zero-fill is caught too), against vcrt_paramvole_get(set).
  * Byte-exact table values are pinned separately by tests/test_crt_bytexact.c;
  * this test pins the compiled-in copy.
@@ -64,8 +64,9 @@ check_set(vcrt_set_t set, const char *name, vcrt_tables_t *t,
     pa = &pv->assembled;
 
     snprintf(buf, sizeof(buf), "%s build", name);
-    check(buf, vcrt_build(t, set) == 0 && vcrt_portfolio_build(t, pf) == 0 &&
-                   vcrt_assemble_build(t, pf, as) == 0);
+    check(buf, voleith_vcrt_build(t, set) == 0 &&
+                   voleith_vcrt_portfolio_build(t, pf) == 0 &&
+                   voleith_vcrt_assemble_build(t, pf, as) == 0);
 
     /* Tables: moduli + layout. */
     snprintf(buf, sizeof(buf), "%s scalars", name);
@@ -82,17 +83,17 @@ check_set(vcrt_set_t set, const char *name, vcrt_tables_t *t,
 
     ok = 1;
     for (unsigned int i = 0; i < VCRT_TAU_MAX; i++)
-        if (!gf2x_equal(&pt->Mi[i], &t->Mi[i]))
+        if (!voleith_gf2x_equal(&pt->Mi[i], &t->Mi[i]))
             ok = 0;
     snprintf(buf, sizeof(buf), "%s Mi", name);
     check(buf, ok);
 
     snprintf(buf, sizeof(buf), "%s Mtree", name);
-    check(buf, gf2x_equal(&pt->Mtree, &t->Mtree));
+    check(buf, voleith_gf2x_equal(&pt->Mtree, &t->Mtree));
 
     ok = 1;
     for (unsigned int j = 0; j < VCRT_NDELTA_MAX; j++)
-        if (!gf2x_equal(&pt->wcrt[j], &t->wcrt[j]))
+        if (!voleith_gf2x_equal(&pt->wcrt[j], &t->wcrt[j]))
             ok = 0;
     snprintf(buf, sizeof(buf), "%s wcrt", name);
     check(buf, ok);
@@ -105,15 +106,15 @@ check_set(vcrt_set_t set, const char *name, vcrt_tables_t *t,
 
     ok = 1;
     for (unsigned int e = 0; e < VCRT_NMULT_MAX; e++)
-        if (!gf2x_equal(&pa->F[e], &as->F[e]) ||
-            !gf2x_equal(&pa->G[e], &as->G[e]))
+        if (!voleith_gf2x_equal(&pa->F[e], &as->F[e]) ||
+            !voleith_gf2x_equal(&pa->G[e], &as->G[e]))
             ok = 0;
     snprintf(buf, sizeof(buf), "%s F/G", name);
     check(buf, ok);
 
     ok = 1;
     for (unsigned int r = 0; r < VCRT_LAMBDA_MAX; r++)
-        if (!gf2x_equal(&pa->Wtree[r], &as->Wtree[r]) ||
+        if (!voleith_gf2x_equal(&pa->Wtree[r], &as->Wtree[r]) ||
             !gatemask_eq(&pa->Wgate[r], &as->Wgate[r]))
             ok = 0;
     snprintf(buf, sizeof(buf), "%s Wtree/Wgate", name);

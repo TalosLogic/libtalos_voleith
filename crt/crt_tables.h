@@ -83,7 +83,7 @@ typedef struct {
  * k, tau1, di, start) into *t.  Does not build moduli or Wcrt.  Returns
  * 0 on success, -1 on an out-of-range set.
  */
-int vcrt_set_params(vcrt_tables_t *t, vcrt_set_t set);
+int voleith_vcrt_set_params(vcrt_tables_t *t, vcrt_set_t set);
 
 /*
  * Build the moduli M_i, Mtree, and the Wcrt columns for `set` into *t
@@ -95,7 +95,7 @@ int vcrt_set_params(vcrt_tables_t *t, vcrt_set_t set);
  * irreducibles of a needed degree, or a non-invertible Q_i (none of
  * which occur for the shipped sets).
  */
-int vcrt_build(vcrt_tables_t *t, vcrt_set_t set);
+int voleith_vcrt_build(vcrt_tables_t *t, vcrt_set_t set);
 
 /*
  * Compute ToField(Wcrt * delta_prime, lambda).  Reads the low n_delta
@@ -104,7 +104,7 @@ int vcrt_build(vcrt_tables_t *t, vcrt_set_t set);
  * result little-endian into `out`.  `out_len` must equal lambda/8.
  * Returns 0 on success, -1 on a NULL argument or wrong out_len.
  */
-int vcrt_apply_wcrt(const vcrt_tables_t *t, const uint8_t *delta_prime,
-                    uint8_t *out, size_t out_len);
+int voleith_vcrt_apply_wcrt(const vcrt_tables_t *t, const uint8_t *delta_prime,
+                            uint8_t *out, size_t out_len);
 
 #endif /* VOLEITH_CRT_TABLES_H */

@@ -8,7 +8,8 @@
  * correction d from the prover, the challenge delta, and the prover's
  * a1_tilde and a2_tilde.
  *
- * Verification check:
+ * Verification check (degree-2 circuit on a v2 set; every constraint is
+ * raised to degree 3 and its delta^3 coefficient, the value, is never sent):
  *   a0_tilde_out = q_tilde + delta*a1_tilde + delta^2*a2_tilde
  *
  * The caller then checks a0_tilde_out == a0_tilde (from the prover's proof).
@@ -79,7 +80,7 @@ int voleith_qs_verify_ex(const voleith_circuit_t *circuit,
 /*
  * FAEST v3 (CRT) QuickSilver verify (base GF(2)).  As voleith_qs_verify, but
  * q_star comes from the CRT mask q-shares qbar (the nmask masks from
- * VOLEReconstruct; zero-form: first d-1 response, last 4 consistency-check)
+ * VOLEReconstruct: first d-1 response, last 4 consistency-check)
  * rather than the Q correction columns, and the ell committed-bit bit-ness
  * constraints are prepended (spec Figs 7.18/7.19).  Q carries only the ell
  * witness+and bit-columns (CRT-lifted q-tags).  qbar is nmask*(lambda/8) bytes.
@@ -93,12 +94,17 @@ int voleith_qs_verify_crt(const voleith_circuit_t *circuit,
                           uint8_t *a0_tilde_out);
 
 /* As voleith_qs_verify_crt, threading the accumulate across `pool` (NULL /
- * single worker = serial).  Reconstructs the identical a0_tilde at any count. */
+ * single worker = serial).  Reconstructs the identical a0_tilde at any count.
+ * ell_pfx: S8 (SEC-6) derived-prefix rows prepended to the committed vector
+ * (lambda on the v3 proof path, 0 for a prefix-free committed vector); Q and d
+ * must be sized for ell_pfx + the circuit's committed rows.  The verifier
+ * never needs the prefix value. */
 int voleith_qs_verify_crt_ex(const voleith_circuit_t *circuit,
                              const uint8_t *instance, unsigned int lambda,
                              const uint8_t **Q, const uint8_t *d,
                              const uint8_t *qbar, const uint8_t *delta,
                              const uint8_t *chall_2, const uint8_t *const *a_in,
-                             uint8_t *a0_tilde_out, struct ichor_pool *pool);
+                             uint8_t *a0_tilde_out, struct ichor_pool *pool,
+                             size_t ell_pfx);
 
 #endif /* VOLEITH_VERIFIER_H */

@@ -6,8 +6,8 @@
  * membership certificate (design section 6.1 / 6.6).
  *
  * The leaf and internal-node hashes route through the grostl fixed-input
- * node-hash vt (grostl256_fixed / grostl512_fixed by CR profile), the same
- * vt the certificate circuit binds, and the tree walk reuses the shared
+ * node-hash vt (Grøstl-256 / Grøstl-512 by CR profile), the same hash the
+ * certificate circuit binds, and the tree walk reuses the shared
  * voleith_merkle_vt_* software helpers.  So the merkle_root / sibling path /
  * leaf node produced here are byte-identical to what the circuit proves
  * (cross-checked in plan T6.3).
@@ -22,6 +22,7 @@
 
 #include "hash.h"
 #include "merkle_vt_gf8_helpers.h"
+#include "stack_scrub.h"
 #include "util.h"
 
 /* ========================================================================
@@ -64,14 +65,23 @@ profile_hash(voleith_rs_cr_profile_t cr, const uint8_t *data, size_t len,
  * Per-profile node-hash vt
  * ======================================================================== */
 
+/*
+ * The default follows the prover: norm on a v2 set, d7 on a v3 set.  With
+ * no parameter set the caller only hashes, and the two forms hash alike.
+ */
 const voleith_node_hash_vt *
-voleith_rs_chunk_node_vt(voleith_rs_cr_profile_t cr)
+voleith_rs_chunk_node_vt(voleith_rs_cr_profile_t cr,
+                         const voleith_params_t *params)
 {
+    int d7 = params != NULL && params->vole_kind == VOLEITH_VOLE_V3_CRT;
+
     switch (cr) {
     case VOLEITH_RS_CR_128:
-        return &voleith_node_hash_grostl256_fixed;
+        return d7 ? &voleith_node_hash_grostl256_fixed_d7
+                  : &voleith_node_hash_grostl256_fixed_norm;
     case VOLEITH_RS_CR_256:
-        return &voleith_node_hash_grostl512_fixed;
+        return d7 ? &voleith_node_hash_grostl512_fixed_d7
+                  : &voleith_node_hash_grostl512_fixed_norm;
     default:
         return NULL;
     }
@@ -86,12 +96,13 @@ profile_strength_bits(voleith_rs_cr_profile_t cr)
 
 const voleith_node_hash_vt *
 voleith_rs_chunk_node_vt_resolve(voleith_rs_cr_profile_t cr,
-                                 const voleith_node_hash_vt *node_vt)
+                                 const voleith_node_hash_vt *node_vt,
+                                 const voleith_params_t *params)
 {
     size_t w;
 
     if (node_vt == NULL)
-        return voleith_rs_chunk_node_vt(cr);
+        return voleith_rs_chunk_node_vt(cr, params);
 
     /* Conformance: the node width must equal the profile's node/digest width,
      * and the vt's collision resistance must meet the profile strength. */
@@ -157,19 +168,38 @@ leaf_hash_with_vt(voleith_rs_cr_profile_t cr, const voleith_node_hash_vt *vt,
     return (rc == 0) ? VOLEITH_EC_OK : VOLEITH_EC_ERR_NOMEM;
 }
 
+VOLEITH_SECRET_BODY static int
+voleith_rs_leaf_hash_body(voleith_rs_cr_profile_t cr,
+                          const voleith_node_hash_vt *node_vt,
+                          const uint8_t *fwk, const uint8_t *chunk_digest,
+                          size_t index, size_t index_bytes, uint8_t *out,
+                          size_t out_cap)
+{
+    voleith_builder_enter();
+    /* Hash only: the S-box form does not matter (NULL params). */
+    const voleith_node_hash_vt *vt =
+        voleith_rs_chunk_node_vt_resolve(cr, node_vt, NULL);
+
+    if (vt == NULL)
+        return VOLEITH_EC_ERR_FIELD;
+    return leaf_hash_with_vt(cr, vt, fwk, chunk_digest, index, index_bytes, out,
+                             out_cap);
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 int
 voleith_rs_leaf_hash(voleith_rs_cr_profile_t cr,
                      const voleith_node_hash_vt *node_vt, const uint8_t *fwk,
                      const uint8_t *chunk_digest, size_t index,
                      size_t index_bytes, uint8_t *out, size_t out_cap)
 {
-    const voleith_node_hash_vt *vt =
-        voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    int rc;
 
-    if (vt == NULL)
-        return VOLEITH_EC_ERR_FIELD;
-    return leaf_hash_with_vt(cr, vt, fwk, chunk_digest, index, index_bytes, out,
-                             out_cap);
+    rc = voleith_rs_leaf_hash_body(cr, node_vt, fwk, chunk_digest, index,
+                                   index_bytes, out, out_cap);
+    voleith_builder_leave();
+    return rc;
 }
 
 /* ========================================================================
@@ -217,7 +247,7 @@ voleith_rs_tree_root(voleith_rs_cr_profile_t cr,
     if (n_chunks == 0 || n_chunks > VOLEITH_RS_TREE_MAX_CAPACITY)
         return VOLEITH_EC_ERR_PARAM;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, NULL);
     if (vt == NULL)
         return VOLEITH_EC_ERR_FIELD;
     W = vt->node_bytes;
@@ -268,7 +298,7 @@ voleith_rs_tree_sibling_path(voleith_rs_cr_profile_t cr,
     if (index >= n_chunks)
         return VOLEITH_EC_ERR_PARAM;
 
-    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt);
+    vt = voleith_rs_chunk_node_vt_resolve(cr, node_vt, NULL);
     if (vt == NULL)
         return VOLEITH_EC_ERR_FIELD;
     W = vt->node_bytes;

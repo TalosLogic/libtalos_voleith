@@ -15,15 +15,13 @@
  *      at VOLEITH_BRISTOL_ERR_ROLE_MISMATCH before the gate parser.  We peek
  *      that count from the header and present a matching role array.
  *
- *   2. It has no resource-limit struct: the header counts n_wires and
- *      n_output_values each drive an unbounded calloc (parsers/bristol.c
- *      lines 307 and 218), so a header declaring billions of wires requests
- *      a multi-gigabyte buffer.  That is out-of-scope-by-policy for the
- *      parser (the caller must impose limits, see
- *      the 1.5.0 security review); the caller here is this harness, so it
- *      caps those header dimensions.  Without the cap the fuzzer trivially
- *      finds a giant-header input and reports a spurious OOM instead of
- *      exercising the parser.
+ *   2. The parser bounds what a header can make it allocate: the gate,
+ *      wire and output-value counts against the length of the input, and
+ *      the wire count against cfg.max_wires (bristol.h, "Untrusted files").
+ *      The harness sets max_wires to FUZZ_BRISTOL_MAX_WIRES so that an
+ *      accepted header costs a few MB, and no longer inspects the header
+ *      counts itself: a header that makes the parser allocate without bound
+ *      is a finding (out of memory), not a spurious report.
  *
  * Build with -DVOLEITH_FUZZ=ON (Clang); see fuzz/README.md.
  */
@@ -39,11 +37,11 @@
 #define FUZZ_BRISTOL_MAX_ROLES 4096
 
 /*
- * Cap on the allocation-driving header dimensions (n_wires, n_output_values).
- * 2^20 keeps the largest transient buffer at a few MB while admitting every
- * realistic circuit (AES-256 is ~37k wires).
+ * The parser's wire limit for this harness.  2^20 keeps the wire map and the
+ * circuit of an accepted header at a few MB while admitting every realistic
+ * circuit (AES-256 is about 51k wires).
  */
-#define FUZZ_BRISTOL_MAX_DIM (1u << 20)
+#define FUZZ_BRISTOL_MAX_WIRES ((size_t)1 << 20)
 
 /* Advance past the next newline, stopping at the NUL terminator. */
 static const char *
@@ -102,28 +100,6 @@ peek_input_count(const char *s)
     return v;
 }
 
-/*
- * True unless a well-formed header declares an allocation dimension over the
- * cap.  A malformed header passes (returns true): the parser rejects it
- * before reaching the corresponding calloc, so there is nothing to bound.
- */
-static int
-header_dims_ok(const char *s)
-{
-    const char *p;
-    uint32_t n_gates, n_wires, n_out;
-
-    if (!line_uint(s, &n_gates, &p) || !line_uint(p, &n_wires, NULL))
-        return 1; /* line 1 malformed: parse_header_line1 rejects it */
-    if (n_gates > FUZZ_BRISTOL_MAX_DIM || n_wires > FUZZ_BRISTOL_MAX_DIM)
-        return 0;
-    s = next_line(s); /* to line 2 (inputs; bounded by the role clamp) */
-    s = next_line(s); /* to line 3 (outputs) */
-    if (line_uint(s, &n_out, NULL) && n_out > FUZZ_BRISTOL_MAX_DIM)
-        return 0;
-    return 1;
-}
-
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -145,16 +121,12 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memcpy(copy, data, size);
     copy[size] = '\0';
 
-    if (!header_dims_ok(copy)) {
-        free(copy);
-        return 0;
-    }
-
     n_roles = peek_input_count(copy);
     for (size_t i = 0; i < n_roles; i++)
         roles[i] = (i & 1) ? VOLEITH_BRISTOL_INSTANCE : VOLEITH_BRISTOL_WITNESS;
     cfg.input_roles = roles;
     cfg.n_input_roles = n_roles;
+    cfg.max_wires = FUZZ_BRISTOL_MAX_WIRES;
 
     if (voleith_bristol_parse_buffer(&p, copy, size, &cfg) == 0)
         voleith_bristol_parsed_free(&p);

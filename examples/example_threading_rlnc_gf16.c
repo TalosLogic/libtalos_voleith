@@ -23,13 +23,9 @@
 
 /* POSIX.1b for clock_gettime / CLOCK_MONOTONIC, and snprintf on macOS. */
 #define _POSIX_C_SOURCE 200112L
-
-#include "rlnc_gf16_circuit.h"
-#include "rlnc.h"
-#include "gf16_circuit.h"
-#include "gf16_proof.h"
-#include "field16.h"
-#include "proof.h"
+#include "voleith.h"
+#include "voleith_gf8.h"
+#include "voleith_gf16.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,7 +98,7 @@ main(void)
         fprintf(stderr, "circuit_new failed\n");
         return 1;
     }
-    gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
+    voleith_gf16_wire_id src_wires[K * ELEMS], y_wires[ELEMS];
     for (size_t i = 0; i < (size_t)K * ELEMS; i++)
         src_wires[i] = voleith_gf16_add_witness(c);
     for (size_t e = 0; e < ELEMS; e++)
@@ -123,7 +119,7 @@ main(void)
            "proof %zu B\n",
            K, ELEMS, voleith_gf16_circuit_mul_count(c),
            voleith_gf16_circuit_witness_count(c),
-           voleith_gf16_proof_byte_size(params, ell));
+           voleith_gf16_proof_byte_size(params, c));
     printf("    %-10s %10s %10s %9s\n", "workers", "min(ms)", "median(ms)",
            "speedup");
 
@@ -139,9 +135,10 @@ main(void)
 
         for (int w = 0; w < BENCH_WARMUP; w++) {
             voleith_proof_t p = {0};
-            if (voleith_gf16_prove_ex(&p, params, c, witness, y,
-                                      (const uint8_t *)ds, strlen(ds),
-                                      &opts) != 0) {
+            if (voleith_gf16_prove(
+                    &p, params, c, witness, voleith_gf16_circuit_witness_len(c),
+                    y, voleith_gf16_circuit_instance_len(c),
+                    (const uint8_t *)ds, strlen(ds), &opts, NULL) != 0) {
                 fprintf(stderr, "prove failed (warmup, n=%u)\n", nt);
                 rc = 1;
                 goto done;
@@ -151,9 +148,10 @@ main(void)
         for (int i = 0; i < BENCH_PROVE_ITERS; i++) {
             voleith_proof_t p = {0};
             uint64_t t0 = bench_now_ns();
-            int pr =
-                voleith_gf16_prove_ex(&p, params, c, witness, y,
-                                      (const uint8_t *)ds, strlen(ds), &opts);
+            int pr = voleith_gf16_prove(
+                &p, params, c, witness, voleith_gf16_circuit_witness_len(c), y,
+                voleith_gf16_circuit_instance_len(c), (const uint8_t *)ds,
+                strlen(ds), &opts, NULL);
             uint64_t t1 = bench_now_ns();
             if (pr != 0) {
                 fprintf(stderr, "prove failed (n=%u)\n", nt);
@@ -162,8 +160,9 @@ main(void)
             }
             samples[i] = (double)(t1 - t0) / 1e6;
             if (i == BENCH_PROVE_ITERS - 1 &&
-                voleith_gf16_verify(&p, params, c, y, (const uint8_t *)ds,
-                                    strlen(ds)) != 0)
+                voleith_gf16_verify(&p, params, c, y,
+                                    voleith_gf16_circuit_instance_len(c),
+                                    (const uint8_t *)ds, strlen(ds), NULL) != 0)
                 verify_ok = 0;
             voleith_proof_free(&p);
         }

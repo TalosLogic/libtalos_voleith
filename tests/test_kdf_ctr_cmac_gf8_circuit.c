@@ -2,7 +2,8 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_kdf_ctr_cmac_gf8_circuit.c - Tests for the GF(2⁸) KDF-CTR-CMAC circuit
+ * test_kdf_ctr_cmac_gf8_circuit.c - Tests for the GF(2⁸) KDF-CTR-CMAC circuit,
+ * norm form.  The d7 form is tested in test_aes_cmac_kdf_d7_gf8.c.
  *
  * Tests:
  *   1-4: NIST CAVS 14.4 known-answer vectors (SP 800-108 Counter Mode,
@@ -12,7 +13,6 @@
  *   8-9: Circuit output matches software reference (AES-128 and AES-256)
  */
 
-#include "kdf_ctr_cmac_gf8_circuit.h"
 #include "kdf_ctr_cmac_norm_gf8_circuit.h"
 #include "gf8_circuit.h"
 #include "gf8_circuit_fingerprint.h"
@@ -23,21 +23,21 @@
 #include <stdint.h>
 
 /*
- * Golden fingerprints of the norm S-box KDF circuits (new twins).  Capture once
- * from a build of this commit: run the test, copy the bytes printed under the
- * matching "... norm circuit fingerprint:" line, and replace the placeholder.
+ * Golden fingerprints of the norm S-box KDF circuits.  To re-pin: run the
+ * test, copy the bytes printed under the matching "... norm circuit
+ * fingerprint:" line, and replace the list.
  * Pinned circuits: AES-128 / 60-byte fixed input / 16-byte output, and AES-256
  * / 60-byte fixed input / 32-byte output.
  */
 #ifndef KDF_AES128_NORM_GF8_FP_GOLDEN_BYTES
 #define KDF_AES128_NORM_GF8_FP_GOLDEN_BYTES                                    \
-    0xec, 0x9d, 0x3f, 0xcf, 0x09, 0xc1, 0x52, 0xee, 0xb3, 0xf9, 0x2c, 0x7b,    \
-        0x99, 0x68, 0x66, 0xc8
+    0xb7, 0x19, 0xe2, 0x78, 0x22, 0xfd, 0x08, 0x69, 0x72, 0x7e, 0xa4, 0x53,    \
+        0xc8, 0xa8, 0xf0, 0x46
 #endif
 #ifndef KDF_AES256_NORM_GF8_FP_GOLDEN_BYTES
 #define KDF_AES256_NORM_GF8_FP_GOLDEN_BYTES                                    \
-    0xc1, 0x80, 0xce, 0x7a, 0xf6, 0x66, 0x3e, 0x1e, 0x99, 0x41, 0x62, 0xd8,    \
-        0x29, 0xa6, 0xef, 0x27
+    0x76, 0x5f, 0x89, 0x24, 0x9f, 0xb5, 0xfc, 0x49, 0x76, 0x24, 0xed, 0x91,    \
+        0x23, 0x2d, 0x8b, 0xfb
 #endif
 
 static int test_count = 0;
@@ -156,74 +156,18 @@ kdf_ref(const uint8_t *key, int key_bits, const uint8_t *fixed_input,
  * Key bytes are witness wires; fixed_input bytes are instance wires.
  * ================================================================ */
 
+static int eval_kdf_norm_gf8_circuit(const uint8_t *, size_t, const uint8_t *,
+                                     size_t, uint8_t *, size_t);
+
+/* Evaluate the norm circuit; an all-zero output marks a failure. */
 static void
 eval_kdf_gf8_circuit(const uint8_t *key, size_t key_bytes,
                      const uint8_t *fixed_input, size_t fixed_input_bytes,
                      uint8_t *output, size_t output_bytes)
 {
-    voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    if (!c) {
+    if (!eval_kdf_norm_gf8_circuit(key, key_bytes, fixed_input,
+                                   fixed_input_bytes, output, output_bytes))
         memset(output, 0, output_bytes);
-        return;
-    }
-
-    gf8_wire_id key_wires[32];
-    for (size_t i = 0; i < key_bytes; i++)
-        key_wires[i] = voleith_gf8_add_witness(c);
-
-    gf8_wire_id *fi_wires = NULL;
-    if (fixed_input_bytes > 0) {
-        fi_wires = calloc(fixed_input_bytes, sizeof(gf8_wire_id));
-        if (!fi_wires) {
-            voleith_gf8_circuit_free(c);
-            memset(output, 0, output_bytes);
-            return;
-        }
-        for (size_t i = 0; i < fixed_input_bytes; i++)
-            fi_wires[i] = voleith_gf8_add_instance(c);
-    }
-
-    gf8_wire_id *out_wires = calloc(output_bytes, sizeof(gf8_wire_id));
-    if (!out_wires) {
-        free(fi_wires);
-        voleith_gf8_circuit_free(c);
-        memset(output, 0, output_bytes);
-        return;
-    }
-
-    kdf_ctr_cmac_gf8_circuit(c, key_wires, key_bytes, fi_wires,
-                             fixed_input_bytes, out_wires, output_bytes);
-
-    size_t n_wires = voleith_gf8_circuit_wire_count(c);
-    uint8_t *vals = calloc(n_wires, 1);
-    size_t w_bytes = kdf_ctr_cmac_gf8_witness_bytes(key_bytes, output_bytes,
-                                                    fixed_input_bytes);
-    uint8_t *witness = calloc(w_bytes, 1);
-    if (!vals || !witness) {
-        free(vals);
-        free(witness);
-        free(out_wires);
-        free(fi_wires);
-        voleith_gf8_circuit_free(c);
-        memset(output, 0, output_bytes);
-        return;
-    }
-
-    kdf_ctr_cmac_gf8_build_witness(key, key_bytes, fixed_input,
-                                   fixed_input_bytes, output_bytes, witness,
-                                   NULL);
-
-    voleith_gf8_circuit_eval(c, witness,
-                             fixed_input_bytes > 0 ? fixed_input : NULL, vals);
-
-    for (size_t b = 0; b < output_bytes; b++)
-        output[b] = vals[out_wires[b]];
-
-    free(witness);
-    free(vals);
-    free(out_wires);
-    free(fi_wires);
-    voleith_gf8_circuit_free(c);
 }
 
 /* ================================================================
@@ -327,65 +271,65 @@ test_cavs_aes256(void)
  *
  * witness_count = key_bytes + n_iterations × aes_calls_per_cmac × inv_per_call
  *
- * For AES-128 (inv_per_call=200):
- *   Case A: empty fixed_input, n=1 → msg=4B, n_aes=2, wits=16+1×2×200=416
- *   Case B: empty fixed_input, n=2 → msg=4B, n_aes=2, wits=16+2×2×200=816
- *   Case C: 28B fixed_input, n=1  → msg=32B, n_aes=3, wits=16+1×3×200=616
+ * For AES-128 (inv_per_call=160):
+ *   Case A: empty fixed_input, n=1 → msg=4B, n_aes=2, wits=16+1×2×160=336
+ *   Case B: empty fixed_input, n=2 → msg=4B, n_aes=2, wits=16+2×2×160=656
+ *   Case C: 28B fixed_input, n=1  → msg=32B, n_aes=3, wits=16+1×3×160=496
  * ================================================================ */
 
 static void
 test_witness_counts(void)
 {
-    /* Case A: empty fixed_input, output=16B (n=1): 16+2×200=416 */
+    /* Case A: empty fixed_input, output=16B (n=1): 16+2×160=336 */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id key[16];
+        voleith_gf8_wire_id key[16];
         for (int i = 0; i < 16; i++)
             key[i] = voleith_gf8_add_witness(c);
-        gf8_wire_id out[16];
-        kdf_ctr_cmac_gf8_circuit(c, key, 16, NULL, 0, out, 16);
+        voleith_gf8_wire_id out[16];
+        voleith_kdf_ctr_cmac_norm_gf8_circuit(c, key, 16, NULL, 0, out, 16);
         size_t got = voleith_gf8_circuit_witness_count(c);
-        check("KDF GF8 witness count: empty fixed_input, n=1: 16+2×200=416",
-              got == 416);
+        check("KDF GF8 witness count: empty fixed_input, n=1: 16+2×160=336",
+              got == 336);
         voleith_gf8_circuit_free(c);
     }
 
-    /* Case B: empty fixed_input, output=32B (n=2): 16+4×200=816 */
+    /* Case B: empty fixed_input, output=32B (n=2): 16+4×160=656 */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id key[16];
+        voleith_gf8_wire_id key[16];
         for (int i = 0; i < 16; i++)
             key[i] = voleith_gf8_add_witness(c);
-        gf8_wire_id out[32];
-        kdf_ctr_cmac_gf8_circuit(c, key, 16, NULL, 0, out, 32);
+        voleith_gf8_wire_id out[32];
+        voleith_kdf_ctr_cmac_norm_gf8_circuit(c, key, 16, NULL, 0, out, 32);
         size_t got = voleith_gf8_circuit_witness_count(c);
-        check("KDF GF8 witness count: empty fixed_input, n=2: 16+4×200=816",
-              got == 816);
+        check("KDF GF8 witness count: empty fixed_input, n=2: 16+4×160=656",
+              got == 656);
         voleith_gf8_circuit_free(c);
     }
 
-    /* Case C: 28B fixed_input, output=16B (n=1): msg=32B → n_aes=3, 16+3×200=616 */
+    /* Case C: 28B fixed_input, output=16B (n=1): msg=32B → n_aes=3, 16+3×160=496 */
     {
         voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-        gf8_wire_id key[16];
+        voleith_gf8_wire_id key[16];
         for (int i = 0; i < 16; i++)
             key[i] = voleith_gf8_add_witness(c);
-        gf8_wire_id fi[28];
+        voleith_gf8_wire_id fi[28];
         for (int i = 0; i < 28; i++)
             fi[i] = voleith_gf8_add_instance(c);
-        gf8_wire_id out[16];
-        kdf_ctr_cmac_gf8_circuit(c, key, 16, fi, 28, out, 16);
+        voleith_gf8_wire_id out[16];
+        voleith_kdf_ctr_cmac_norm_gf8_circuit(c, key, 16, fi, 28, out, 16);
         size_t got = voleith_gf8_circuit_witness_count(c);
-        check("KDF GF8 witness count: 28B fixed_input, n=1: 16+3×200=616",
-              got == 616);
+        check("KDF GF8 witness count: 28B fixed_input, n=1: 16+3×160=496",
+              got == 496);
         voleith_gf8_circuit_free(c);
     }
 }
 
 /* ================================================================
- * CIR-2 regression: kdf_ctr_cmac_gf8_circuit signals -1 when
+ * CIR-2 regression: voleith_kdf_ctr_cmac_norm_gf8_circuit signals -1 when
  * the per-iteration message length exceeds the internal stack-VLA
- * bound KDF_GF8_MSG_MAX_BYTES (= VOLEITH_STACK_BUF_MAX/sizeof(gf8_wire_id)
+ * bound KDF_GF8_MSG_MAX_BYTES (= VOLEITH_STACK_BUF_MAX/sizeof(voleith_gf8_wire_id)
  * = 4096/4 = 1024 with the current settings).  Previously this case
  * silently returned without building any circuit, leaving the caller
  * unaware.
@@ -397,18 +341,19 @@ test_cir2_stack_bound_signaled(void)
     /* fixed_input_bytes = 2048 → msg_bytes = 2052 > 1024 = bound. */
     const size_t HUGE_FI = 2048;
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key[16];
+    voleith_gf8_wire_id key[16];
     for (int i = 0; i < 16; i++)
         key[i] = voleith_gf8_add_witness(c);
     /* fixed_input pointer is never dereferenced (the bound check
      * fires before the wire-copy loop), but provide a non-NULL one
      * for hygiene with the documented "may be NULL when bytes==0"
      * contract. */
-    gf8_wire_id dummy_fi = voleith_gf8_add_instance(c);
-    gf8_wire_id out[16];
-    int rc = kdf_ctr_cmac_gf8_circuit(c, key, 16, &dummy_fi, HUGE_FI, out, 16);
-    check("CIR-2: kdf_ctr_cmac_gf8_circuit returns -1 on stack-VLA "
-          "bound violation",
+    voleith_gf8_wire_id dummy_fi = voleith_gf8_add_instance(c);
+    voleith_gf8_wire_id out[16];
+    int rc = voleith_kdf_ctr_cmac_norm_gf8_circuit(c, key, 16, &dummy_fi,
+                                                   HUGE_FI, out, 16);
+    check("CIR-2: voleith_kdf_ctr_cmac_norm_gf8_circuit returns -1 on "
+          "stack-VLA bound violation",
           rc == -1);
     voleith_gf8_circuit_free(c);
 }
@@ -449,7 +394,7 @@ test_software_reference(void)
 }
 
 /* ================================================================
- * Norm S-box KDF twin: same derived key material (NIST CAVS), smaller witness.
+ * Evaluator, witness-size formula, degree and fingerprint pins.
  * ================================================================ */
 
 static int
@@ -458,30 +403,31 @@ eval_kdf_norm_gf8_circuit(const uint8_t *key, size_t key_bytes,
                           uint8_t *output, size_t output_bytes)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key_wires[32];
+    voleith_gf8_wire_id key_wires[32];
     for (size_t i = 0; i < key_bytes; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
 
-    gf8_wire_id *fi_wires = NULL;
+    voleith_gf8_wire_id *fi_wires = NULL;
     if (fixed_input_bytes > 0) {
-        fi_wires = calloc(fixed_input_bytes, sizeof(gf8_wire_id));
+        fi_wires = calloc(fixed_input_bytes, sizeof(voleith_gf8_wire_id));
         for (size_t i = 0; i < fixed_input_bytes; i++)
             fi_wires[i] = voleith_gf8_add_instance(c);
     }
 
-    gf8_wire_id *out_wires = calloc(output_bytes, sizeof(gf8_wire_id));
-    int rc = kdf_ctr_cmac_norm_gf8_circuit(c, key_wires, key_bytes, fi_wires,
-                                           fixed_input_bytes, out_wires,
-                                           output_bytes);
+    voleith_gf8_wire_id *out_wires =
+        calloc(output_bytes, sizeof(voleith_gf8_wire_id));
+    int rc = voleith_kdf_ctr_cmac_norm_gf8_circuit(c, key_wires, key_bytes,
+                                                   fi_wires, fixed_input_bytes,
+                                                   out_wires, output_bytes);
 
     size_t n_wires = voleith_gf8_circuit_wire_count(c);
     uint8_t *vals = calloc(n_wires, 1);
-    size_t w_bytes = kdf_ctr_cmac_norm_gf8_witness_bytes(
+    size_t w_bytes = voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(
         key_bytes, output_bytes, fixed_input_bytes);
     uint8_t *witness = calloc(w_bytes, 1);
-    kdf_ctr_cmac_norm_gf8_build_witness(key, key_bytes, fixed_input,
-                                        fixed_input_bytes, output_bytes,
-                                        witness, NULL);
+    voleith_kdf_ctr_cmac_norm_gf8_build_witness(key, key_bytes, fixed_input,
+                                                fixed_input_bytes, output_bytes,
+                                                witness, NULL);
 
     int ev = voleith_gf8_circuit_eval(
         c, witness, fixed_input_bytes > 0 ? fixed_input : NULL, vals);
@@ -502,18 +448,19 @@ check_norm_fp(const char *name, const uint8_t *key, size_t key_bytes,
               const uint8_t golden[16])
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id key_wires[32];
+    voleith_gf8_wire_id key_wires[32];
     for (size_t i = 0; i < key_bytes; i++)
         key_wires[i] = voleith_gf8_add_witness(c);
-    gf8_wire_id *fi_wires = NULL;
+    voleith_gf8_wire_id *fi_wires = NULL;
     if (fi_bytes > 0) {
-        fi_wires = calloc(fi_bytes, sizeof(gf8_wire_id));
+        fi_wires = calloc(fi_bytes, sizeof(voleith_gf8_wire_id));
         for (size_t i = 0; i < fi_bytes; i++)
             fi_wires[i] = voleith_gf8_add_instance(c);
     }
-    gf8_wire_id *out_wires = calloc(output_bytes, sizeof(gf8_wire_id));
-    kdf_ctr_cmac_norm_gf8_circuit(c, key_wires, key_bytes, fi_wires, fi_bytes,
-                                  out_wires, output_bytes);
+    voleith_gf8_wire_id *out_wires =
+        calloc(output_bytes, sizeof(voleith_gf8_wire_id));
+    voleith_kdf_ctr_cmac_norm_gf8_circuit(c, key_wires, key_bytes, fi_wires,
+                                          fi_bytes, out_wires, output_bytes);
 
     uint8_t fp[VOLEITH_GF8_CIRCUIT_FINGERPRINT_BYTES];
     uint8_t zero[16] = {0};
@@ -579,25 +526,21 @@ test_kdf_norm(void)
               ok && memcmp(r, KO, 16) == 0);
     }
 
-    /* Parity vs software reference and the frozen circuit for a multi-block
-     * output (n=2) and an empty fixed input. */
+    /* Parity vs software reference for a multi-block output (n=2). */
     {
         static const uint8_t key[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae,
                                         0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88,
                                         0x09, 0xcf, 0x4f, 0x3c};
         static const uint8_t fi[8] = {0, 1, 2, 3, 4, 5, 6, 7};
-        uint8_t ref[32], frozen[32], norm[32];
+        uint8_t ref[32], norm[32];
         kdf_ref(key, 128, fi, 8, ref, 32);
-        eval_kdf_gf8_circuit(key, 16, fi, 8, frozen, 32);
         eval_kdf_norm_gf8_circuit(key, 16, fi, 8, norm, 32);
         check("KDF norm AES-128 8B fi 32B out == software ref",
               memcmp(norm, ref, 32) == 0);
-        check("KDF norm AES-128 8B fi 32B out == frozen circuit",
-              memcmp(norm, frozen, 32) == 0);
     }
 
-    /* Witness sizes: exact formula, matches qs_ell, smaller than frozen, zero
-     * mul gates, qs_degree 2. */
+    /* Witness sizes: exact formula, matches qs_ell, zero mul gates,
+     * qs_degree 2. */
     {
         int fail = 0;
         struct {
@@ -605,20 +548,21 @@ test_kdf_norm(void)
         } cases[] = {{16, 0, 16}, {16, 0, 32}, {16, 28, 16}, {32, 60, 32}};
         for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
             size_t kb = cases[i].kb, fib = cases[i].fib, ob = cases[i].ob;
-            size_t wn = kdf_ctr_cmac_norm_gf8_witness_bytes(kb, ob, fib);
-            size_t wf = kdf_ctr_cmac_gf8_witness_bytes(kb, ob, fib);
+            size_t wn =
+                voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(kb, ob, fib);
 
             voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-            gf8_wire_id kw[32];
+            voleith_gf8_wire_id kw[32];
             for (size_t j = 0; j < kb; j++)
                 kw[j] = voleith_gf8_add_witness(c);
-            gf8_wire_id *fw = fib ? calloc(fib, sizeof(gf8_wire_id)) : NULL;
+            voleith_gf8_wire_id *fw =
+                fib ? calloc(fib, sizeof(voleith_gf8_wire_id)) : NULL;
             for (size_t j = 0; j < fib; j++)
                 fw[j] = voleith_gf8_add_instance(c);
-            gf8_wire_id *ow = calloc(ob, sizeof(gf8_wire_id));
-            kdf_ctr_cmac_norm_gf8_circuit(c, kw, kb, fw, fib, ow, ob);
+            voleith_gf8_wire_id *ow = calloc(ob, sizeof(voleith_gf8_wire_id));
+            voleith_kdf_ctr_cmac_norm_gf8_circuit(c, kw, kb, fw, fib, ow, ob);
 
-            if (wn != voleith_gf8_qs_ell(c) || wn >= wf ||
+            if (wn != voleith_gf8_qs_ell(c) ||
                 voleith_gf8_circuit_witness_count(c) != wn ||
                 voleith_gf8_circuit_mul_count(c) != 0 ||
                 voleith_gf8_circuit_qs_degree(c) != 2)
@@ -627,7 +571,7 @@ test_kdf_norm(void)
             free(fw);
             voleith_gf8_circuit_free(c);
         }
-        check("KDF norm: witness == qs_ell, < frozen, 0 mul, deg 2", !fail);
+        check("KDF norm: witness == qs_ell, 0 mul, deg 2", !fail);
     }
 
     static const uint8_t K128[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae,

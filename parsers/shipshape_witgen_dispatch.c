@@ -11,9 +11,9 @@
  *   - Dispatch over PARAMETRIC entries by structural name keying (W8.3c):
  *     one backend serves every message length, authenticated implicitly by
  *     the compiled-in frozen registry.  The per-length body hash is advisory.
- *   - REG_HASH_PARAM (crypto-v2 hash-parametric) CONSTRUCTION entries dispatch
+ *   - REG_HASH_PARAM (hash-parametric) CONSTRUCTION entries dispatch
  *     by structural bracketed-name keying (W8.5a): a region whose name is the
- *     bracketed "fqn[type]" form and whose cv2_valid flag is set matches a
+ *     bracketed "fqn[type]" form and whose hash_valid flag is set matches a
  *     construction table entry registered under the exact bracketed name.  This
  *     file registers no construction backend, so by default these still fall
  *     through to the generic path.
@@ -50,7 +50,7 @@
  * `fqn` is a borrowed pointer (caller must ensure static lifetime).
  * `by_name` is the match-kind discriminator: 0 = HASH/FIXED (match on name
  *   AND exact body_hash), 1 = NAME/PARAMETRIC (match on name only, body_hash
- *   ignored), 2 = CONSTRUCTION (crypto-v2; match on the exact bracketed
+ *   ignored), 2 = CONSTRUCTION (match on the exact bracketed
  *   "fqn[type]" name only, body_hash ignored).
  * `body_hash` is a copied 16-byte fingerprint (HASH entries only; zeroed and
  *   ignored for NAME and CONSTRUCTION entries).
@@ -87,7 +87,7 @@ voleith_shipshape_witgen_register(
 
 /*
  * Resolve fqn to its registry entry kind.  Returns 0 and writes *kind on a
- * name match; returns -1 if the name is absent from the frozen crypto-v1
+ * name match; returns -1 if the name is absent from the frozen standalone
  * registry.
  */
 static int
@@ -136,7 +136,7 @@ voleith_shipshape_witgen_register_parametric(
 }
 
 /*
- * Validate that `fqn` is a well-formed known crypto-v2 bracketed construction
+ * Validate that `fqn` is a well-formed known bracketed construction
  * name "<entry>[<type>]": <entry> equals some voleith_shipshape_reg_hash[].fqn,
  * <type> resolves via voleith_shipshape_node_hash_type_by_name() to a known
  * node-hash type, and the name ends with ']'.  Returns 0 if valid, -1 if not.
@@ -193,7 +193,7 @@ voleith_shipshape_witgen_register_construction(
         return -1;
 
     /*
-     * Structural keying requires the name to be a well-formed known crypto-v2
+     * Structural keying requires the name to be a well-formed known
      * bracketed construction name.  A malformed or unknown name is rejected so
      * a typo cannot silently register a backend that never fires.
      */
@@ -216,7 +216,7 @@ voleith_shipshape_witgen_reset(void)
 }
 
 /*
- * Entry-kind-aware resolver: given a region, look it up in the frozen crypto-v1
+ * Entry-kind-aware resolver: given a region, look it up in the frozen standalone
  * registry and, if the entry is FIXED, return a pointer to its single frozen
  * body hash.
  *
@@ -229,8 +229,8 @@ voleith_shipshape_witgen_reset(void)
  *     authenticate structurally (name + registry version), not by an exact
  *     per-instantiation hash, because each parameter value yields a distinct
  *     body hash.
- *   - REG_HASH_PARAM (crypto-v2 hash-parametric) entries: not handled here.
- *     Construction dispatch keys off the bracketed region name and cv2_valid
+ *   - REG_HASH_PARAM (hash-parametric) entries: not handled here.
+ *     Construction dispatch keys off the bracketed region name and hash_valid
  *     in voleith_shipshape_witgen_lookup (W8.5a), not the frozen body hash.
  */
 static const uint8_t *
@@ -262,14 +262,14 @@ voleith_shipshape_witgen_lookup(const voleith_shipshape_region_t *region)
         return NULL;
 
     /*
-     * Resolve the region's registry kind.  A name absent from the crypto-v1
-     * registry is either a crypto-v2 construction call (bracketed "fqn[type]",
-     * region->cv2_valid set) or an unrelated name.  For a construction region,
+     * Resolve the region's registry kind.  A name absent from the standalone
+     * registry is either a construction call (bracketed "fqn[type]",
+     * region->hash_valid set) or an unrelated name.  For a construction region,
      * match a by_name == 2 table entry on the exact bracketed name (W8.5a);
      * anything else never dispatches and the generic pass suffices.
      */
     if (registry_kind_of(region->name, &kind) != 0) {
-        if (region->cv2_valid) {
+        if (region->hash_valid) {
             for (ti = 0; ti < s_count; ti++) {
                 if (s_table[ti].by_name != 2)
                     continue;
@@ -326,9 +326,9 @@ voleith_shipshape_witgen_lookup(const voleith_shipshape_region_t *region)
     }
 
     /*
-     * REG_HASH_PARAM crypto-v2 entries are dispatched, when applicable, via the
-     * construction branch above (region->cv2_valid + bracketed name).  Reaching
-     * here means a crypto-v1 registry name of some other kind: no dispatch.
+     * REG_HASH_PARAM entries are dispatched, when applicable, via the
+     * construction branch above (region->hash_valid + bracketed name).  Reaching
+     * here means a standalone registry name of some other kind: no dispatch.
      */
     return NULL;
 }
@@ -364,7 +364,7 @@ voleith_shipshape_witgen_invoke_region(const voleith_shipshape_region_t *region,
         if (ext_scratch == NULL)
             return -1;
         for (k = 0; k < n_in; k++) {
-            gf8_wire_id wid = region->inputs[k];
+            voleith_gf8_wire_id wid = region->inputs[k];
 
             /* Guard: wire id must be in range. */
             if ((size_t)wid >= n_wires) {

@@ -48,6 +48,13 @@ main(void)
     voleith_gf16_t witness[2] = {0x0003, 0x0005};
     uint8_t fs_seed[16];
     voleith_proof_t base;
+    /* The witness is 2 elements (32 bits), under lambda, so one-shot proving
+     * needs a seed (gf16_proof.h, "seed").  Every call passes the same one:
+     * the proof is then a function of the inputs and must not depend on the
+     * thread count. */
+    static const uint8_t seed[16] = {0x5e, 0xed, 0x01, 0x02, 0x03, 0x04,
+                                     0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+                                     0x0b, 0x0c, 0x0d, 0x0e};
 
     printf("=== test_gf16_qs_thread_determinism ===\n");
     printf(
@@ -58,9 +65,9 @@ main(void)
         printf("  SKIP: circuit alloc failed\n");
         return 0;
     }
-    gf16_wire_id a = voleith_gf16_add_witness(c);
-    gf16_wire_id b = voleith_gf16_add_witness(c);
-    gf16_wire_id cur = a;
+    voleith_gf16_wire_id a = voleith_gf16_add_witness(c);
+    voleith_gf16_wire_id b = voleith_gf16_add_witness(c);
+    voleith_gf16_wire_id cur = a;
     for (int i = 0; i < n_mul; i++)
         cur = voleith_gf16_add_mul(c, cur, b);
     (void)cur;
@@ -68,8 +75,10 @@ main(void)
     memset(fs_seed, 0xCD, sizeof(fs_seed));
     memset(&base, 0, sizeof(base));
 
-    int bret = voleith_gf16_prove(&base, params, c, witness, NULL, fs_seed,
-                                  sizeof(fs_seed));
+    int bret = voleith_gf16_prove(&base, params, c, witness,
+                                  voleith_gf16_circuit_witness_len(c), NULL,
+                                  voleith_gf16_circuit_instance_len(c), fs_seed,
+                                  sizeof(fs_seed), NULL, seed);
     CHECK(bret == 0, "serial baseline prove succeeds");
 
     if (bret == 0) {
@@ -80,8 +89,10 @@ main(void)
             char msg[96];
 
             memset(&mt, 0, sizeof(mt));
-            int mret = voleith_gf16_prove_ex(&mt, params, c, witness, NULL,
-                                             fs_seed, sizeof(fs_seed), &opts);
+            int mret = voleith_gf16_prove(
+                &mt, params, c, witness, voleith_gf16_circuit_witness_len(c),
+                NULL, voleith_gf16_circuit_instance_len(c), fs_seed,
+                sizeof(fs_seed), &opts, seed);
             snprintf(msg, sizeof(msg), "threaded(n=%u) prove succeeds",
                      NTHREADS[t]);
             CHECK(mret == 0, msg);
@@ -97,8 +108,9 @@ main(void)
 
             snprintf(msg, sizeof(msg), "threaded(n=%u) proof verifies",
                      NTHREADS[t]);
-            CHECK(voleith_gf16_verify(&mt, params, c, NULL, fs_seed,
-                                      sizeof(fs_seed)) == 0,
+            CHECK(voleith_gf16_verify(&mt, params, c, NULL,
+                                      voleith_gf16_circuit_instance_len(c),
+                                      fs_seed, sizeof(fs_seed), NULL) == 0,
                   msg);
             voleith_proof_free(&mt);
         }

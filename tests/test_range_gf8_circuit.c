@@ -2,14 +2,17 @@
  * Copyright (c) 2026 Jason Crawford
  * SPDX-License-Identifier: AGPL-3.0-only
  *
- * test_range_gf8_circuit.c - tests for assert_in_range_gf8.
+ * test_range_gf8_circuit.c - tests for voleith_assert_in_range_gf8.
  *
  * Validates:
  *   - Boundary and interior values in [low, high] satisfy the circuit;
  *     values just below low or just above high make it unsatisfiable.
  *   - Coverage across widths (1, 4, 16 bytes), little-endian.
- *   - A full prove / verify round-trip: an honest in-range witness
- *     verifies; an out-of-range witness is rejected at prove time.
+ *   - A full prove / verify round-trip on the v2 prover (em_128f) and on
+ *     the v3 prover (em_128f_v3): an honest in-range witness verifies; an
+ *     out-of-range witness is rejected at prove time; a tampered proof and
+ *     a proof presented under the other prover's parameter set are rejected
+ *     at verify time.
  */
 
 #include "../circuits/range_gf8_circuit.h"
@@ -58,9 +61,9 @@ static int
 eval_range(uint64_t value, uint64_t low, uint64_t high, size_t n)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *vw = malloc(n * sizeof(gf8_wire_id));
-    gf8_wire_id *lw = malloc(n * sizeof(gf8_wire_id));
-    gf8_wire_id *hw = malloc(n * sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *vw = malloc(n * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id *lw = malloc(n * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id *hw = malloc(n * sizeof(voleith_gf8_wire_id));
     uint8_t *wit = malloc(3 * n);
     uint8_t *vals = NULL;
     size_t nwires;
@@ -82,7 +85,7 @@ eval_range(uint64_t value, uint64_t low, uint64_t high, size_t n)
         lw[i] = voleith_gf8_add_witness(c);
     for (size_t i = 0; i < n; i++)
         hw[i] = voleith_gf8_add_witness(c);
-    assert_in_range_gf8(c, vw, lw, hw, n);
+    voleith_assert_in_range_gf8(c, vw, lw, hw, n);
 
     le_encode(wit, value, n);
     le_encode(wit + n, low, n);
@@ -168,16 +171,16 @@ static voleith_gf8_circuit_t *
 build_range_circuit(size_t n)
 {
     voleith_gf8_circuit_t *c = voleith_gf8_circuit_new();
-    gf8_wire_id *vw = malloc(n * sizeof(gf8_wire_id));
-    gf8_wire_id *lw = malloc(n * sizeof(gf8_wire_id));
-    gf8_wire_id *hw = malloc(n * sizeof(gf8_wire_id));
+    voleith_gf8_wire_id *vw = malloc(n * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id *lw = malloc(n * sizeof(voleith_gf8_wire_id));
+    voleith_gf8_wire_id *hw = malloc(n * sizeof(voleith_gf8_wire_id));
     for (size_t i = 0; i < n; i++)
         vw[i] = voleith_gf8_add_witness(c);
     for (size_t i = 0; i < n; i++)
         lw[i] = voleith_gf8_add_witness(c);
     for (size_t i = 0; i < n; i++)
         hw[i] = voleith_gf8_add_witness(c);
-    assert_in_range_gf8(c, vw, lw, hw, n);
+    voleith_assert_in_range_gf8(c, vw, lw, hw, n);
     free(vw);
     free(lw);
     free(hw);
@@ -185,41 +188,76 @@ build_range_circuit(size_t n)
 }
 
 static void
-test_prove_verify(void)
+test_prove_verify(const voleith_params_t *params, const voleith_params_t *other,
+                  const char *tag)
 {
     const size_t n = 4;
-    const voleith_params_t *params = &voleith_params_em_128f;
     const char *ds = "test_range_gf8:in_range";
     voleith_gf8_circuit_t *c = build_range_circuit(n);
     size_t wit_len = voleith_gf8_circuit_witness_byte_len(c);
     size_t inst_len = voleith_gf8_circuit_instance_byte_len(c);
     uint8_t witness[3 * 4];
+    char name[80];
+    /* The witness is 12 bytes (96 bits), under lambda, so one-shot proving
+     * needs a seed (proof.h, "seed"); the same one for every prove call here,
+     * so that the out-of-range case differs from the honest one in the
+     * witness only. */
+    static const uint8_t seed[16] = {0x5e, 0xed, 0x01, 0x02, 0x03, 0x04,
+                                     0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
+                                     0x0b, 0x0c, 0x0d, 0x0e};
 
     /* Honest in-range witness: value=150 in [100, 200]. */
     le_encode(witness, 150, n);
     le_encode(witness + n, 100, n);
     le_encode(witness + 2 * n, 200, n);
 
-    TEST("4B prove + verify: in-range witness");
+    snprintf(name, sizeof(name), "%s 4B prove + verify: in-range witness", tag);
+    TEST(name);
     voleith_proof_t p = {0};
-    int prc = voleith_gf8_prove_v2(&p, params, c, witness, wit_len, NULL,
-                                   inst_len, ds, strlen(ds));
+    int prc = voleith_gf8_prove(&p, params, c, witness, wit_len, NULL, inst_len,
+                                ds, strlen(ds), NULL, seed);
     int vrc = -1;
     if (prc == 0)
-        vrc = voleith_gf8_verify_v2(&p, params, c, NULL, inst_len, ds,
-                                    strlen(ds));
+        vrc = voleith_gf8_verify(&p, params, c, NULL, inst_len, ds, strlen(ds),
+                                 NULL);
     if (prc == 0 && vrc == 0)
         PASS();
     else
         printf("FAIL: prove=%d verify=%d\n", prc, vrc);
+
+    if (prc == 0) {
+        /* A flipped byte in the middle of the proof body is rejected. */
+        snprintf(name, sizeof(name), "%s 4B verify: tampered proof rejected",
+                 tag);
+        TEST(name);
+        p.data[p.len / 2] ^= 0x01;
+        if (voleith_gf8_verify(&p, params, c, NULL, inst_len, ds, strlen(ds),
+                               NULL) != 0)
+            PASS();
+        else
+            FAIL("verify accepted a tampered proof");
+        p.data[p.len / 2] ^= 0x01;
+
+        /* The proof does not verify under the other prover's set. */
+        snprintf(name, sizeof(name),
+                 "%s 4B verify: other prover's set rejected", tag);
+        TEST(name);
+        if (voleith_gf8_verify(&p, other, c, NULL, inst_len, ds, strlen(ds),
+                               NULL) != 0)
+            PASS();
+        else
+            FAIL("verify accepted a proof under the other parameter set");
+    }
     voleith_proof_free(&p);
 
     /* Out-of-range witness: value=250 above high=200; prover must reject. */
-    TEST("4B prove: out-of-range witness rejected");
+    snprintf(name, sizeof(name), "%s 4B prove: out-of-range witness rejected",
+             tag);
+    TEST(name);
     le_encode(witness, 250, n);
     voleith_proof_t p2 = {0};
-    int trc = voleith_gf8_prove_v2(&p2, params, c, witness, wit_len, NULL,
-                                   inst_len, ds, strlen(ds));
+    int trc = voleith_gf8_prove(&p2, params, c, witness, wit_len, NULL,
+                                inst_len, ds, strlen(ds), NULL, seed);
     if (trc != 0) {
         PASS();
     } else {
@@ -242,8 +280,13 @@ main(void)
     printf("\n  Widths (1, 16 byte)\n");
     test_widths();
 
-    printf("\n  Prove / verify\n");
-    test_prove_verify();
+    printf("\n  Prove / verify (v2 prover, em_128f)\n");
+    test_prove_verify(&voleith_params_em_128f, &voleith_params_em_128f_v3,
+                      "v2");
+
+    printf("\n  Prove / verify (v3 prover, em_128f_v3)\n");
+    test_prove_verify(&voleith_params_em_128f_v3, &voleith_params_em_128f,
+                      "v3");
 
     printf("\n%d/%d tests passed\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;

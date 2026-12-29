@@ -15,9 +15,11 @@
 
 #include "rs_gf8_circuit.h"
 
-#include "aes_cmac_gf8_circuit.h"
+#include "aes_cmac_d7_gf8_circuit.h"
+#include "aes_cmac_norm_gf8_circuit.h"
 #include "indexed_merkle_vt_gf8_circuit.h"
-#include "kdf_ctr_cmac_gf8_circuit.h"
+#include "kdf_ctr_cmac_d7_gf8_circuit.h"
+#include "kdf_ctr_cmac_norm_gf8_circuit.h"
 #include "merkle_vt_gf8_circuit.h"
 #include "range_gf8_circuit.h"
 #include "rs_leaf_gf8_circuit.h"
@@ -29,6 +31,7 @@
 int
 voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
                          const voleith_rs_config_t *cfg,
+                         const voleith_params_t *params,
                          voleith_rs_layout_t *layout_out)
 {
     const voleith_rs_membership_config_t *mcfg;
@@ -57,34 +60,36 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
     size_t scope_inst_first = 0;
     size_t t_inst_first = 0;
     voleith_rs_layout_t layout;
-    gf8_wire_id *sk_wires = NULL;
-    gf8_wire_id *attr_wires = NULL;
-    gf8_wire_id *bounds_wires = NULL;
-    gf8_wire_id *idrand_wires = NULL;
-    gf8_wire_id *c_inst_wires = NULL;
-    gf8_wire_id *dir_wires = NULL;
-    gf8_wire_id *sibling_wires = NULL;
-    gf8_wire_id *root_inst_wires = NULL;
-    gf8_wire_id *scope_inst_wires = NULL;
-    gf8_wire_id *t_inst_wires = NULL;
-    gf8_wire_id *rev_low_value_wires = NULL;
-    gf8_wire_id *rev_low_next_wires = NULL;
-    gf8_wire_id *rev_next_index_wires = NULL;
-    gf8_wire_id *rev_dir_wires = NULL;
-    gf8_wire_id *rev_sibling_wires = NULL;
-    gf8_wire_id *rev_root_inst_wires = NULL;
-    gf8_wire_id *spent_low_value_wires = NULL;
-    gf8_wire_id *spent_low_next_wires = NULL;
-    gf8_wire_id *spent_next_index_wires = NULL;
-    gf8_wire_id *spent_dir_wires = NULL;
-    gf8_wire_id *spent_sibling_wires = NULL;
-    gf8_wire_id *spent_root_inst_wires = NULL;
-    gf8_wire_id leaf_node_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id computed_root_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id rev_computed_root_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id spent_computed_root_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id c_computed_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id t_computed_wires[VOLEITH_RS_NULLIFIER_MAX_BYTES];
+    voleith_gf8_wire_id *sk_wires = NULL;
+    voleith_gf8_wire_id *attr_wires = NULL;
+    voleith_gf8_wire_id *bounds_wires = NULL;
+    voleith_gf8_wire_id *idrand_wires = NULL;
+    voleith_gf8_wire_id *c_inst_wires = NULL;
+    voleith_gf8_wire_id *dir_wires = NULL;
+    voleith_gf8_wire_id *sibling_wires = NULL;
+    voleith_gf8_wire_id *root_inst_wires = NULL;
+    voleith_gf8_wire_id *scope_inst_wires = NULL;
+    voleith_gf8_wire_id *t_inst_wires = NULL;
+    voleith_gf8_wire_id *rev_low_value_wires = NULL;
+    voleith_gf8_wire_id *rev_low_next_wires = NULL;
+    voleith_gf8_wire_id *rev_next_index_wires = NULL;
+    voleith_gf8_wire_id *rev_dir_wires = NULL;
+    voleith_gf8_wire_id *rev_sibling_wires = NULL;
+    voleith_gf8_wire_id *rev_root_inst_wires = NULL;
+    voleith_gf8_wire_id *spent_low_value_wires = NULL;
+    voleith_gf8_wire_id *spent_low_next_wires = NULL;
+    voleith_gf8_wire_id *spent_next_index_wires = NULL;
+    voleith_gf8_wire_id *spent_dir_wires = NULL;
+    voleith_gf8_wire_id *spent_sibling_wires = NULL;
+    voleith_gf8_wire_id *spent_root_inst_wires = NULL;
+    voleith_gf8_wire_id leaf_node_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id computed_root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id
+        rev_computed_root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id
+        spent_computed_root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id c_computed_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id t_computed_wires[VOLEITH_RS_NULLIFIER_MAX_BYTES];
     size_t t_bytes;
     int rc = -1;
     size_t i;
@@ -102,14 +107,14 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
     size_t epoch_dirs_inst_first = 0;
     size_t epoch_leaf_invin_first = 0;
     size_t epoch_path_invin_first = 0;
-    gf8_wire_id *sk_t_wires = NULL;
-    gf8_wire_id *salt_wires = NULL;
-    gf8_wire_id *epoch_sibling_wires = NULL;
-    gf8_wire_id *epoch_dir_inst_wires = NULL;
-    gf8_wire_id *owf_tail_wires = NULL;
-    gf8_wire_id ht_wires[MERKLE_VT_MAX_NODE_BYTES];
-    gf8_wire_id epoch_root_wires[MERKLE_VT_MAX_NODE_BYTES];
-    const gf8_wire_id *prf_key_wires;
+    voleith_gf8_wire_id *sk_t_wires = NULL;
+    voleith_gf8_wire_id *salt_wires = NULL;
+    voleith_gf8_wire_id *epoch_sibling_wires = NULL;
+    voleith_gf8_wire_id *epoch_dir_inst_wires = NULL;
+    voleith_gf8_wire_id *owf_tail_wires = NULL;
+    voleith_gf8_wire_id ht_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    voleith_gf8_wire_id epoch_root_wires[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
+    const voleith_gf8_wire_id *prf_key_wires;
     size_t prf_key_bytes;
     int owf_used;
     size_t owf_preimage;
@@ -119,18 +124,30 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
     const voleith_rs_opener_argus_params_t *op_params = NULL;
     size_t id_bytes = 0;        /* = key_bytes = lambda/8 (0 when off) */
     size_t opener_id_first = 0; /* witness index of the dedicated id */
-    const gf8_wire_id *id_wires = NULL; /* the id leaf-preimage handle */
-    gf8_wire_id *opener_id_wires = NULL;
-    gf8_wire_id *opener_support_wires = NULL; /* msg_bytes packed support */
-    gf8_wire_id *opener_s_wires = NULL;       /* p syndrome bit instance */
-    gf8_wire_id *opener_tag_ct_wires = NULL;  /* key_bytes tag_ct instance */
+    const voleith_gf8_wire_id *id_wires =
+        NULL; /* the id leaf-preimage handle */
+    voleith_gf8_wire_id *opener_id_wires = NULL;
+    voleith_gf8_wire_id *opener_support_wires =
+        NULL;                                   /* msg_bytes packed support */
+    voleith_gf8_wire_id *opener_s_wires = NULL; /* p syndrome bit instance */
+    voleith_gf8_wire_id *opener_tag_ct_wires =
+        NULL; /* key_bytes tag_ct instance */
     size_t opener_support_first = 0;
     size_t opener_s_inst_first = 0;
     size_t opener_tag_ct_first = 0;
 
-    if (c == NULL || cfg == NULL || layout_out == NULL)
+    if (c == NULL || cfg == NULL || params == NULL || layout_out == NULL)
+        return -1;
+    if (params->vole_kind != VOLEITH_VOLE_V2 &&
+        params->vole_kind != VOLEITH_VOLE_V3_CRT)
         return -1;
     if (voleith_rs_config_validate(cfg) != 0)
+        return -1;
+    /*
+     * The opener relation is degree idx_bits + 1 and its key derivation uses
+     * the degree-7 S-box form; a v2 set proves neither.
+     */
+    if (cfg->enable_opener && params->vole_kind != VOLEITH_VOLE_V3_CRT)
         return -1;
 
     mcfg = &cfg->membership;
@@ -168,7 +185,7 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
     tree_vt = mcfg->tree_hash;
     owf_vt = mcfg->owf_hash ? mcfg->owf_hash : mcfg->tree_hash;
     W = tree_vt->node_bytes;
-    if (W > MERKLE_VT_MAX_NODE_BYTES)
+    if (W > VOLEITH_MERKLE_VT_MAX_NODE_BYTES)
         return -1;
 
     /* V3 attribute totals: attr_total = sum of field widths (the leaf
@@ -219,6 +236,7 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
     base_inst = voleith_gf8_circuit_instance_count(c);
 
     memset(&layout, 0, sizeof(layout));
+    layout.vole_kind = params->vole_kind;
 
     /* ---- 1. sk witness wires ---------------------------------------- */
     sk_wires = calloc(mcfg->sk_bytes, sizeof(*sk_wires));
@@ -372,7 +390,7 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
         epoch_vt->leaf_circuit(c, sk_t_wires, epoch_sk_bytes, ht_wires);
 
         epoch_path_invin_first = voleith_gf8_circuit_witness_count(c);
-        if (merkle_vt_gf8_path_from_leaf_node_public_dir(
+        if (voleith_merkle_vt_gf8_path_from_leaf_node_public_dir(
                 c, epoch_vt, ht_wires, epoch_sibling_wires,
                 epoch_dir_inst_wires, cfg->depth_e, epoch_root_wires) != 0)
             goto out;
@@ -389,7 +407,8 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
         for (i = 0; i < W; i++)
             leaf_node_wires[i] = epoch_root_wires[i];
     } else {
-        const gf8_wire_id *head = epoch_enabled ? epoch_root_wires : sk_wires;
+        const voleith_gf8_wire_id *head =
+            epoch_enabled ? epoch_root_wires : sk_wires;
         size_t head_bytes = epoch_enabled ? W : mcfg->sk_bytes;
         size_t tail = attr_total + salt_bytes + id_bytes;
         size_t off = 0;
@@ -402,15 +421,15 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
             owf_tail_wires[off++] = salt_wires[i];
         for (i = 0; i < id_bytes; i++) /* id_bytes == 0 unless opener on */
             owf_tail_wires[off++] = id_wires[i];
-        if (rs_leaf_gf8_build_circuit(c, owf_vt, head, head_bytes,
-                                      owf_tail_wires, tail,
-                                      leaf_node_wires) != 0)
+        if (voleith_rs_leaf_gf8_build_circuit(c, owf_vt, head, head_bytes,
+                                              owf_tail_wires, tail,
+                                              leaf_node_wires) != 0)
             goto out;
     }
 
     /* ---- B. merkle path from leaf_node to computed root ------------- */
     path_invin_first_wit = voleith_gf8_circuit_witness_count(c);
-    if (merkle_vt_gf8_path_from_leaf_node_secret_dir(
+    if (voleith_merkle_vt_gf8_path_from_leaf_node_secret_dir(
             c, tree_vt, leaf_node_wires, sibling_wires, dir_wires,
             mcfg->depth_m, computed_root_wires) != 0)
         goto out;
@@ -476,17 +495,34 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
     }
 
     /* ---- E. [V2] nullifier ------------------------------------------ */
+    /*
+     * The PRF's S-box form follows the prover: the norm twin on a v2 set,
+     * the degree-7 twin on a v3 set.  A v2 set does not prove degree 7 and a
+     * v3 set does not prove norm.  All twins compute the same T.
+     */
     if (nullifier_enabled) {
         size_t nullifier_invin_first = voleith_gf8_circuit_witness_count(c);
+        int d7 = (params->vole_kind == VOLEITH_VOLE_V3_CRT);
 
         if (t_bytes == VOLEITH_RS_NULLIFIER_BYTES) {
             /* <= 128-bit-CR tree: raw 16-byte tag T = AES-CMAC(sk, scope). */
-            aes_cmac_gf8_circuit(c, prf_key_wires, prf_key_bytes,
-                                 scope_inst_wires, cfg->scope_bytes,
-                                 t_computed_wires);
-            layout.nullifier_invin_bytes =
-                aes_cmac_gf8_witness_bytes(prf_key_bytes, cfg->scope_bytes) -
-                prf_key_bytes;
+            if (d7) {
+                voleith_aes_cmac_d7_gf8_circuit(
+                    c, prf_key_wires, prf_key_bytes, scope_inst_wires,
+                    cfg->scope_bytes, t_computed_wires);
+                layout.nullifier_invin_bytes =
+                    voleith_aes_cmac_d7_gf8_witness_bytes(prf_key_bytes,
+                                                          cfg->scope_bytes) -
+                    prf_key_bytes;
+            } else {
+                voleith_aes_cmac_norm_gf8_circuit(
+                    c, prf_key_wires, prf_key_bytes, scope_inst_wires,
+                    cfg->scope_bytes, t_computed_wires);
+                layout.nullifier_invin_bytes =
+                    voleith_aes_cmac_norm_gf8_witness_bytes(prf_key_bytes,
+                                                            cfg->scope_bytes) -
+                    prf_key_bytes;
+            }
         } else {
             /*
              * >= 256-bit-CR tree: T = SP 800-108 KDF-CTR-CMAC(sk, ...) at
@@ -495,7 +531,7 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
              * public instance wires.
              */
             const char *label = VOLEITH_RS_NULLIFIER_KDF_LABEL;
-            gf8_wire_id *fi = NULL;
+            voleith_gf8_wire_id *fi = NULL;
             size_t fi_bytes;
             size_t l_bits;
             size_t p = 0;
@@ -520,15 +556,22 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
             fi[p++] = voleith_gf8_add_const(c, (uint8_t)((l_bits >> 8) & 0xFF));
             fi[p++] = voleith_gf8_add_const(c, (uint8_t)(l_bits & 0xFF));
 
-            kdf_rc =
-                kdf_ctr_cmac_gf8_circuit(c, prf_key_wires, prf_key_bytes, fi,
-                                         fi_bytes, t_computed_wires, t_bytes);
+            if (d7)
+                kdf_rc = voleith_kdf_ctr_cmac_d7_gf8_circuit(
+                    c, prf_key_wires, prf_key_bytes, fi, fi_bytes,
+                    t_computed_wires, t_bytes);
+            else
+                kdf_rc = voleith_kdf_ctr_cmac_norm_gf8_circuit(
+                    c, prf_key_wires, prf_key_bytes, fi, fi_bytes,
+                    t_computed_wires, t_bytes);
             free(fi);
             if (kdf_rc != 0)
                 goto out;
             layout.nullifier_invin_bytes =
-                kdf_ctr_cmac_gf8_witness_bytes(prf_key_bytes, t_bytes,
-                                               fi_bytes) -
+                (d7 ? voleith_kdf_ctr_cmac_d7_gf8_witness_bytes(
+                          prf_key_bytes, t_bytes, fi_bytes)
+                    : voleith_kdf_ctr_cmac_norm_gf8_witness_bytes(
+                          prf_key_bytes, t_bytes, fi_bytes)) -
                 prf_key_bytes;
         }
 
@@ -556,7 +599,7 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
 
         for (i = 0; i < schema->n_fields; i++) {
             size_t w = schema->fields[i].width_bytes;
-            const gf8_wire_id *field = attr_wires + attr_cursor;
+            const voleith_gf8_wire_id *field = attr_wires + attr_cursor;
 
             switch (schema->fields[i].pred) {
             case VOLEITH_RS_ATTR_PRED_EQ:
@@ -566,8 +609,9 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
                 bound_cursor += w;
                 break;
             case VOLEITH_RS_ATTR_PRED_RANGE:
-                assert_in_range_gf8(c, field, bounds_wires + bound_cursor,
-                                    bounds_wires + bound_cursor + w, w);
+                voleith_assert_in_range_gf8(c, field,
+                                            bounds_wires + bound_cursor,
+                                            bounds_wires + bound_cursor + w, w);
                 bound_cursor += 2 * w;
                 break;
             case VOLEITH_RS_ATTR_PRED_NONE:
@@ -648,7 +692,7 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
             rev_root_inst_wires[i] = voleith_gf8_add_instance(c);
 
         rev_leaf_invin_first_wit = voleith_gf8_circuit_witness_count(c);
-        if (merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
+        if (voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
                 c, tree_vt, leaf_node_wires, W, rev_low_value_wires,
                 rev_low_next_wires, rev_next_index_wires, IDX,
                 rev_sibling_wires, rev_dir_wires, mcfg->depth_r,
@@ -749,7 +793,7 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
         /* Target is the published nullifier T (bound to CMAC(sk, scope)
          * by the nullifier branch's assert_equal). */
         spent_leaf_invin_first = voleith_gf8_circuit_witness_count(c);
-        if (merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
+        if (voleith_merkle_vt_gf8_indexed_nonmember_circuit_secret_dir(
                 c, tree_vt, t_inst_wires, TV, spent_low_value_wires,
                 spent_low_next_wires, spent_next_index_wires, IDX,
                 spent_sibling_wires, spent_dir_wires, cfg->depth_s,
@@ -846,30 +890,22 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
          * inv_in); capture the range so the packer can fill it. */
         kdf_invin_first = voleith_gf8_circuit_witness_count(c);
         if (op_params->prim_default == VOLEITH_RS_OPENER_ARGUS_PRIM_AESDM) {
-            int r = cfg->opener_otp_d7
-                        ? voleith_rs_opener_dem_aesdm_d7_gf8(
-                              c, opener_support_wires, op_params->msg_bytes,
-                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
-                              key_bytes)
-                        : voleith_rs_opener_dem_aesdm_gf8(
-                              c, opener_support_wires, op_params->msg_bytes,
-                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
-                              key_bytes);
+            int r = voleith_rs_opener_dem_aesdm_d7_gf8(
+                c, opener_support_wires, op_params->msg_bytes, op_params->ds_iv,
+                id_wires, opener_tag_ct_wires, key_bytes);
             if (r != 0)
                 goto out;
         } else if (op_params->prim_default ==
                    VOLEITH_RS_OPENER_ARGUS_PRIM_GROSTL256) {
-            int r = cfg->opener_otp_d7
-                        ? voleith_rs_opener_dem_grostl256_d7_gf8(
-                              c, opener_support_wires, op_params->msg_bytes,
-                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
-                              key_bytes)
-                        : voleith_rs_opener_dem_grostl256_gf8(
-                              c, opener_support_wires, op_params->msg_bytes,
-                              op_params->ds_iv, id_wires, opener_tag_ct_wires,
-                              key_bytes);
+            int r = voleith_rs_opener_dem_grostl256_d7_gf8(
+                c, opener_support_wires, op_params->msg_bytes, op_params->ds_iv,
+                id_wires, opener_tag_ct_wires, key_bytes);
             if (r != 0)
                 goto out;
+        } else {
+            /* No gadget for this primitive: fail instead of returning a
+             * circuit without the KDF + DEM relation. */
+            goto out;
         }
 
         layout.inst_opener_tag_ct_off = opener_tag_ct_first - base_inst;
@@ -878,6 +914,13 @@ voleith_rs_build_circuit(voleith_gf8_circuit_t *c,
         layout.opener_kdf_invin_bytes =
             voleith_gf8_circuit_witness_count(c) - kdf_invin_first;
     }
+
+    /* A gadget whose allocation failed leaves the circuit short and not ok.
+     * The totals below are read from the wire counts, so a layout built from
+     * such a circuit is smaller than what the witness packer writes.  Refuse
+     * it here, as the GF(2) builders do. */
+    if (!voleith_gf8_circuit_ok(c))
+        goto out;
 
     /* ---- finalize totals ------------------------------------------- */
     layout.witness_bytes = voleith_gf8_circuit_witness_count(c) - base_wit;

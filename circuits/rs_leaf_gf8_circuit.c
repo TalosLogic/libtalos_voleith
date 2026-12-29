@@ -12,6 +12,7 @@
 
 #include "rs_leaf_gf8_circuit.h"
 
+#include "../core/stack_scrub.h"
 #include "../core/util.h"
 
 #include <stdint.h>
@@ -19,13 +20,15 @@
 #include <string.h>
 
 int
-rs_leaf_gf8_build_circuit(voleith_gf8_circuit_t *c,
-                          const voleith_node_hash_vt *owf_vt,
-                          const gf8_wire_id *sk_wires, size_t sk_bytes,
-                          const gf8_wire_id *attr_wires,
-                          size_t attr_total_bytes, gf8_wire_id *out_leaf_node)
+voleith_rs_leaf_gf8_build_circuit(voleith_gf8_circuit_t *c,
+                                  const voleith_node_hash_vt *owf_vt,
+                                  const voleith_gf8_wire_id *sk_wires,
+                                  size_t sk_bytes,
+                                  const voleith_gf8_wire_id *attr_wires,
+                                  size_t attr_total_bytes,
+                                  voleith_gf8_wire_id *out_leaf_node)
 {
-    gf8_wire_id *pre;
+    voleith_gf8_wire_id *pre;
     size_t total;
 
     if (c == NULL || owf_vt == NULL || out_leaf_node == NULL)
@@ -35,6 +38,10 @@ rs_leaf_gf8_build_circuit(voleith_gf8_circuit_t *c,
     if (attr_total_bytes > 0 && attr_wires == NULL)
         return -1;
     if (sk_bytes > SIZE_MAX - attr_total_bytes)
+        return -1;
+    /* No leaf is the hash of an empty preimage: the hash and the witness
+     * twin refuse it, and a circuit of it would bind no secret. */
+    if (sk_bytes == 0 && attr_total_bytes == 0)
         return -1;
 
     total = sk_bytes + attr_total_bytes;
@@ -67,8 +74,8 @@ rs_leaf_gf8_build_circuit(voleith_gf8_circuit_t *c,
 }
 
 size_t
-rs_leaf_gf8_invin_bytes(const voleith_node_hash_vt *owf_vt, size_t sk_bytes,
-                        size_t attr_total_bytes)
+voleith_rs_leaf_gf8_invin_bytes(const voleith_node_hash_vt *owf_vt,
+                                size_t sk_bytes, size_t attr_total_bytes)
 {
     if (owf_vt == NULL)
         return 0;
@@ -113,11 +120,14 @@ assemble_preimage(const uint8_t *sk, size_t sk_bytes, const uint8_t *attrs,
     return 0;
 }
 
-int
-rs_leaf_gf8_build_witness(const voleith_node_hash_vt *owf_vt, const uint8_t *sk,
-                          size_t sk_bytes, const uint8_t *attrs,
-                          size_t attr_total_bytes, uint8_t *inv_out)
+VOLEITH_SECRET_BODY static int
+voleith_rs_leaf_gf8_build_witness_body(const voleith_node_hash_vt *owf_vt,
+                                       const uint8_t *sk, size_t sk_bytes,
+                                       const uint8_t *attrs,
+                                       size_t attr_total_bytes,
+                                       uint8_t *inv_out)
 {
+    voleith_builder_enter();
     uint8_t *pre = NULL;
     size_t total = 0;
     int rc;
@@ -135,11 +145,29 @@ rs_leaf_gf8_build_witness(const voleith_node_hash_vt *owf_vt, const uint8_t *sk,
     return rc;
 }
 
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
 int
-rs_leaf_gf8_hash(const voleith_node_hash_vt *owf_vt, const uint8_t *sk,
-                 size_t sk_bytes, const uint8_t *attrs, size_t attr_total_bytes,
-                 uint8_t *out_node)
+voleith_rs_leaf_gf8_build_witness(const voleith_node_hash_vt *owf_vt,
+                                  const uint8_t *sk, size_t sk_bytes,
+                                  const uint8_t *attrs, size_t attr_total_bytes,
+                                  uint8_t *inv_out)
 {
+    int rc;
+
+    rc = voleith_rs_leaf_gf8_build_witness_body(owf_vt, sk, sk_bytes, attrs,
+                                                attr_total_bytes, inv_out);
+    voleith_builder_leave();
+    return rc;
+}
+
+VOLEITH_SECRET_BODY static int
+voleith_rs_leaf_gf8_hash_body(const voleith_node_hash_vt *owf_vt,
+                              const uint8_t *sk, size_t sk_bytes,
+                              const uint8_t *attrs, size_t attr_total_bytes,
+                              uint8_t *out_node)
+{
+    voleith_builder_enter();
     uint8_t *pre = NULL;
     size_t total = 0;
     int rc;
@@ -154,5 +182,20 @@ rs_leaf_gf8_hash(const voleith_node_hash_vt *owf_vt, const uint8_t *sk,
 
     voleith_secure_zero(pre, total);
     free(pre);
+    return rc;
+}
+
+/* Public entry of the body above; the stack it used is wiped on the way
+ * out (core/stack_scrub.h). */
+int
+voleith_rs_leaf_gf8_hash(const voleith_node_hash_vt *owf_vt, const uint8_t *sk,
+                         size_t sk_bytes, const uint8_t *attrs,
+                         size_t attr_total_bytes, uint8_t *out_node)
+{
+    int rc;
+
+    rc = voleith_rs_leaf_gf8_hash_body(owf_vt, sk, sk_bytes, attrs,
+                                       attr_total_bytes, out_node);
+    voleith_builder_leave();
     return rc;
 }

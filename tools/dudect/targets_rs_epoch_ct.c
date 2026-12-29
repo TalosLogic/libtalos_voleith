@@ -79,7 +79,7 @@ static void
 rs_epoch_ct_fill_cfg(voleith_rs_config_t *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
-    cfg->membership.tree_hash = &voleith_node_hash_hirose;
+    cfg->membership.tree_hash = &voleith_node_hash_hirose_norm;
     cfg->membership.sk_bytes = 0; /* V6: leaf = epoch root, no static sk */
     cfg->membership.depth_m = RS_EPOCH_CT_DEPTH_M;
     cfg->depth_e = RS_EPOCH_CT_DEPTH_E;
@@ -118,7 +118,7 @@ keygen_run(const void *state)
 {
     const keygen_state_t *s = (const keygen_state_t *)state;
     voleith_rs_epoch_state_t out;
-    uint8_t root[MERKLE_VT_MAX_NODE_BYTES];
+    uint8_t root[VOLEITH_MERKLE_VT_MAX_NODE_BYTES];
 
     memset(&out, 0, sizeof(out));
     if (voleith_rs_epoch_keygen(&s->cfg, s->master, NULL, &out, root) == 0) {
